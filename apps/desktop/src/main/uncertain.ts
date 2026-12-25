@@ -103,12 +103,12 @@ export function afterLostAnswer(known: OrderIntent, error: string): OrderIntent 
 
 /**
  * The server still shows a review whose send this app got no answer to: that
- * is not proof it was not sent, until the review has expired (the server
- * refuses to send it from then on).
+ * is not proof it was not sent, until the server itself says that the review
+ * has expired (it refuses to send it from then on). This computer's clock
+ * says nothing about that: it can be ahead of the server's.
  */
-export function withLostAnswer(prev: OrderIntent | undefined, next: OrderIntent, now = Date.now()): OrderIntent {
+export function withLostAnswer(prev: OrderIntent | undefined, next: OrderIntent): OrderIntent {
   if ((prev?.outcome !== 'unknown' && !prev?.wasUnknown) || next.outcome !== 'reviewed') return next
-  if (now > next.expiresAt) return { ...next, outcome: 'expired', error: 'The server never sent it.' }
   return { ...next, dispatch: 'unknown', outcome: 'unknown', error: prev.error }
 }
 
@@ -119,8 +119,8 @@ export function withLostAnswer(prev: OrderIntent | undefined, next: OrderIntent,
  * `sent`: this computer sent it, maybe as the device it was before it was paired again;
  * what was dismissed then stays dismissed.
  */
-export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, sent: SentAction | undefined, now = Date.now()): OrderIntent {
-  const i = withLostAnswer(prev, raw, now)
+export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, sent: SentAction | undefined): OrderIntent {
+  const i = withLostAnswer(prev, raw)
   const ack = acknowledgement(i, me)
   const own = !!sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
   const dismissed = [sent?.dismissed, prev?.acknowledgedAt ? dismissal(prev, prev.acknowledgedAt) : undefined].find((d) => covers(d, i))

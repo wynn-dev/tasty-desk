@@ -942,6 +942,8 @@ export interface OrderIntent {
   acknowledgedBy?: string
   /** set by the apps: this device's own action was shown as unknown before, so a failure must still be reported */
   wasUnknown?: boolean
+  /** set by the desktop: Stop was pressed while it was being sent */
+  stopped?: boolean
   /** set by the desktop: this computer still follows what comes of its send, so a failure must still be reported */
   followed?: boolean
   /** set by the desktop: the exits this bracket of this computer lost, not dismissed yet */

@@ -11,6 +11,9 @@ export function Confirm({
   danger,
   busy,
   sending,
+  offline,
+  onStop,
+  unsent = 'Nothing sent yet…',
   terms,
   onConfirm,
   onCancel
@@ -24,6 +27,12 @@ export function Confirm({
   busy?: boolean
   /** confirmed and on its way: too late to keep, so nothing here can be pressed until the answer is in */
   sending?: boolean
+  /** confirming needs the server: why it can't now (see useOffline) */
+  offline?: string
+  /** gives up what is on its way, while that is still possible (see useStop) */
+  onStop?: () => void
+  /** what the button says while that is possible and there is no connection to send over */
+  unsent?: string
   /** everything confirming sends (see ActButton) */
   terms: string
   onConfirm: (terms: string) => void
@@ -36,11 +45,11 @@ export function Confirm({
       {children}
       <div className="modal-actions">
         <span className="spacer" />
-        <button data-safe disabled={sending} onClick={keep}>
-          {keepLabel}
+        <button data-safe disabled={sending && !onStop} onClick={onStop ?? keep}>
+          {onStop ? 'Stop' : keepLabel}
         </button>
-        <ActButton className={danger ? 'primary sell' : 'primary'} disabled={busy || sending} terms={terms} onAct={onConfirm}>
-          {busy || sending ? 'Waiting…' : confirmLabel}
+        <ActButton className={danger ? 'primary sell' : 'primary'} disabled={busy || sending || !!offline} title={offline} terms={terms} onAct={onConfirm}>
+          {sending ? (onStop ? (offline ? unsent : 'Sending…') : 'Waiting…') : offline ? 'Offline' : busy ? 'Waiting…' : confirmLabel}
         </ActButton>
       </div>
     </Modal>

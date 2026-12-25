@@ -23,7 +23,7 @@ import type {
   Settings,
   StagedOrder
 } from '@shared/types'
-import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
+import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
 import { bracketExits } from '@tasty-desk/core/brackets'
@@ -157,9 +157,13 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const me = link?.client?.deviceId
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
-  const i = shownIntent(prev, raw, me, sentHere().find((a) => a.id === raw.id))
+  const i = { ...shownIntent(prev, raw, me, sentHere().find((a) => a.id === raw.id)), stopped: givenUp.has(raw.id) || undefined }
   if (i.own) store.updateSent(i.id, (a) => keptSend(a, i, store.server?.serverId))
   intents.set(i.id, i)
+  if (i.outcome === 'unknown' && raw.outcome === 'reviewed') {
+    unsettled.add(i.id)
+    askAgain()
+  } else unsettled.delete(i.id)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
       .filter((x) => !unresolved(x))
@@ -171,6 +175,27 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   noteResult(prev, i)
   if (i.operation !== 'place') lookAtExits()
   return i
+}
+
+/** Lost sends of which the server has only the review: not sent so far, but until the server says that it expired they still may be. */
+const unsettled = new Set<string>()
+const ASK_AGAIN_MS = 5000
+let askTimer: NodeJS.Timeout | undefined
+/** Read them again every few seconds until the server settles each. Not while locked or offline: unlocking and the next connection go on with it. */
+function askAgain() {
+  if (askTimer || !unsettled.size || lock.isLocked || link.client?.state !== 'ready') return
+  askTimer = setTimeout(async () => {
+    askTimer = undefined
+    const c = link.client
+    if (lock.isLocked || c?.state !== 'ready') return
+    const ids = [...unsettled].filter((id) => intents.get(id)?.outcome === 'unknown')
+    // what is still not settled comes back with its answer
+    unsettled.clear()
+    await fourAtATime(ids, async (id) => {
+      await ask(c, id, 'intents.get').catch(() => unsettled.add(id))
+    })
+    askAgain()
+  }, ASK_AGAIN_MS)
 }
 
 /** Has everything the server knows of the actions so far arrived on this connection? */
@@ -408,6 +433,7 @@ const lock = new AppLock(
       const visible = results.filter((r) => (resultFadeAt(r) ?? 0) > start)
       for (const r of visible) r.unlockedAt = unlockedAt
       if (visible.length) broadcast(EVT.results, resultsHere())
+      askAgain()
     }
     for (const item of deskCommands) item.enabled = !s.locked
     broadcast(EVT.lock, s)
@@ -503,6 +529,11 @@ const sameServer = (c: TastyDeskClient) => !!link.client && !!c.server && c.serv
 /** Store an intent `c` answered with, unless the app moved to another server meanwhile. */
 const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIntent(i) : i)
 
+/** Sends that are tried again because every attempt so far surely came back unsent: how to give each up, by intent id. */
+const waiting = new Map<string, () => void>()
+/** Sends the owner pressed Stop for: what is under way is not tried again, and what has not started does not start. */
+const givenUp = new Set<string>()
+
 /**
  * Send a reviewed intent through `c`, the connection it was authorized on. It
  * is written down first, so its result is still looked for after a restart. A
@@ -512,11 +543,23 @@ const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIn
 async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Promise<OrderIntent> {
   grant.assertValid()
   if (!sameServer(c)) throw new Error('This app was paired with another server meanwhile. Nothing was sent.')
+  givenUp.delete(i.id)
   store.addSent(sentAction(i, c.server?.id, c.deviceId ?? '', Date.now()))
   try {
     // The SDK retries with the same intent id across reconnects (never sends
     // twice), and only while the grant holds (locking stops it).
-    return noteFrom(c, await c.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, { beforeRetry: () => grant.assertValid() }))
+    const onHeld = (stop?: () => void) => {
+      if (stop && givenUp.has(i.id)) return stop()
+      if (stop) waiting.set(i.id, stop)
+      else waiting.delete(i.id)
+      broadcast(EVT.waiting, [...waiting.keys()])
+    }
+    const beforeRetry = () => {
+      grant.assertValid()
+      // of a list whose Stop was pressed: this one may have gone out before
+      if (givenUp.has(i.id)) throw new Error('Stopped.')
+    }
+    return noteFrom(c, await c.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, { beforeRetry, onHeld }))
   } catch (e) {
     const message = (e as Error).message
     if (notSent(e)) {
@@ -631,6 +674,7 @@ function setupLink() {
       for (const i of [...intents.values()])
         if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || unseenFailure(i) || ((ownWorkingOrder(i) || (i.followed && i.operation === 'bracket')) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
+      askAgain()
       pushStatus()
     })
     c.on('account', (a) => c === link.client && noteAccount(a))
@@ -836,6 +880,15 @@ function registerIpc() {
     }
   }
   handle(IPC.submitIntent, (_e, p: SubmitParams, said?: string) => submitIntent(p, said))
+  handle(IPC.stopSends, (_e, ids: string[]) => {
+    for (const id of ids) {
+      givenUp.add(id)
+      waiting.get(id)?.()
+      // pressed: an attempt under way decides now
+      waiting.delete(id)
+    }
+    broadcast(EVT.waiting, [...waiting.keys()])
+  })
   // Every cancel, step 1: the server reviews each target. Its lists are what the dialog and Touch ID show, and all that is cancelled.
   handle(IPC.planCancels, async (e, raw: unknown): Promise<CancelPlan> => {
     const items: CancelItem[] = cancelTargets(raw).map((target) => ({ target }))
@@ -878,11 +931,15 @@ function registerIpc() {
     })
     await fourAtATime(reviewed, async ({ item, intent }) => {
       try {
+        // Stop is for the whole list: it also ends the ones whose turn had not come.
+        if (givenUp.has(intent.id)) throw new Error(STOPPED)
         item.intent = await send(c, intent, grant)
       } catch (err) {
         item.error = (err as Error).message
       }
     })
+    // one that may have gone out is still looked up
+    for (const { intent } of reviewed) if (intents.get(intent.id)?.outcome !== 'unknown') givenUp.delete(intent.id)
     // as they are now: the first may have changed while the last was sent
     const now = plan.items.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) }))
     tell(now)

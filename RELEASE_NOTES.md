@@ -1,17 +1,26 @@
-**Server update only.** Update `tdsrv` to 0.2.4 and keep using the 0.2.3 apps. You can keep your login, pairings, permissions and settings.
+**Tasty Desk 0.2.5** adds four looks to the Mac app. Click **Look** in the status bar to try them. Every window changes at once, including charts and panels you’ve popped out. Your unfinished ticket stays open and the app remembers your choice when you quit.
 
-- **Mac 0.2.3** · [Apple silicon](https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.3/Tasty-Desk-0.2.3-arm64.dmg) · [Intel](https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.3/Tasty-Desk-0.2.3-x64.dmg) · [Checksums](https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.3/SHA256SUMS)
-- **[iPhone 0.2.3](https://github.com/wynn-dev/tasty-desk/tree/v0.2.3/apps/mobile#release-testflight)** · Keep your existing TestFlight build.
+- **Graphite** keeps the original dark desk and is still the default.
+- **Workstation** fits more rows on screen with compact controls and clear borders.
+- **Terminal** uses amber text on black.
+- **Daylight** gives you a light desk and light charts.
 
-**Sending live orders is still not recommended.** Keep the server read-only and devices at `read` + `preview`. Use tastytrade’s own app for real orders.
+## Update the apps
 
-## What changed
+- **Mac** — Download the signed and notarized disk image for [Apple silicon](https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.5/Tasty-Desk-0.2.5-arm64.dmg) or [Intel](https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.5/Tasty-Desk-0.2.5-x64.dmg). Quit Tasty Desk, open the disk image and drag Tasty Desk into Applications. Choose **Replace**.
+- **iPhone** — Open TestFlight and tap **Update** next to Tasty Desk. Keep the existing app installed. The reminder to check an unanswered order at tastytrade before dismissing it is now larger and easier to read.
 
-- **Charts stuck on “Loading history…”** The server now recognizes the short names dxFeed returns for 1-minute, hourly, daily and weekly bars. This also fixes missing bars in volatility calculations and the daily cache.
-- **Orange Account light.** The server now accepts a confirmation that matches the request but omits the account list. This matches a captured tastytrade message. We haven’t confirmed on a live account that it caused the orange light. Look for `Account stream: connected.` in the server log. If it stays orange, look for `Account stream:` followed by the reason and `Trying again.`
-- **Login refused.** When tastytrade gives a reason, `tdsrv login` shows it and explains when to recopy the refresh token.
+**Sending live orders is not release-ready.** Keep the server read-only and devices at `read` + `preview`. Use tastytrade’s own app for real orders.
 
-## Upgrade from 0.2.3
+## What changed on the server
+
+- **Account light.** If tastytrade reports an error after the account stream connects, the light no longer stays green. The server reconnects and refreshes the account before allowing orders or cancellations again.
+- **Simulator.** It now confirms an account connection the same way tastytrade does, without repeating the account list.
+- **Coming from 0.2.3?** You also get the [0.2.4 fixes](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.4) for charts stuck on “Loading history…”, account connections and login errors.
+
+## Upgrade the server from 0.2.4 or 0.2.3
+
+You can update the apps or the server first. Your login, pairings, permissions and settings stay in place.
 
 For a Linux x64 user service with `tdsrv` in `/usr/local/bin`, run this as the user who runs the service. Check `tdsrv status` first for the right data folder and `readOnly on`. Skip `init` and `login`.
 
@@ -19,8 +28,8 @@ For a Linux x64 user service with `tdsrv` in `/usr/local/bin`, run this as the u
 (
   set -e
   cd "$(mktemp -d)"
-  curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.4/tdsrv-linux-x64
-  curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.4/SHA256SUMS
+  curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.5/tdsrv-linux-x64
+  curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.5/SHA256SUMS
   sha256sum -c --ignore-missing SHA256SUMS
   sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv
   tdsrv service restart
@@ -29,8 +38,8 @@ For a Linux x64 user service with `tdsrv` in `/usr/local/bin`, run this as the u
 )
 ```
 
-Look for `tdsrv-linux-x64: OK`, version `0.2.4`, `server running`, the same device count and `readOnly on`. Use `tdsrv service logs` to follow the account connection.
+Look for `tdsrv-linux-x64: OK`, version `0.2.5`, `server running`, the same device count and `readOnly on`. Use `tdsrv service logs` to follow the account connection.
 
-For Linux arm64, substitute `tdsrv-linux-arm64`. On Apple silicon, use `tdsrv-darwin-arm64` and `shasum -a 256 -c --ignore-missing SHA256SUMS`. For a new server, a foreground process or a system-wide service, see the [setup and restart instructions](https://github.com/wynn-dev/tasty-desk/blob/v0.2.4/README.md#install-the-server). From 0.2.2 or earlier, read the [0.2.3 upgrade notes](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.3) first.
+For Linux arm64, substitute `tdsrv-linux-arm64`. On Apple silicon, use `tdsrv-darwin-arm64` and `shasum -a 256 -c --ignore-missing SHA256SUMS`. For a new server, a foreground process or a system-wide service, see the [setup and restart instructions](https://github.com/wynn-dev/tasty-desk/blob/v0.2.5/README.md#install-the-server). From 0.2.2 or earlier, read the [0.2.3 upgrade notes](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.3) first.
 
 Not affiliated with tastytrade, Inc. Trading involves risk.

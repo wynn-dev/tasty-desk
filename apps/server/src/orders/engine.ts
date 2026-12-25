@@ -810,9 +810,21 @@ export class OrderEngine {
   }
 
   private toView(r: IntentRow): OrderIntent {
-    const v = toView(r, this.intents.cancelsAgain(r, Date.now() - this.ttl))
+    return this.counted(r, toView(r, this.intents.cancelsAgain(r, Date.now() - this.ttl)))
+  }
+
+  /** The view of an intent, saying whether it still counts as a close. Never throws: the broker's answer is shown with it. */
+  private counted(r: IntentRow, v: OrderIntent): OrderIntent {
+    if (!stillCounts(r)) return v
     // Whoever may trade now is still to acknowledge it: what they hid before they could lifts nothing.
-    return stillCounts(r) ? { ...v, stillCounts: true, acknowledgements: v.acknowledgements?.filter((a) => !this.opts.mayTrade(a.by)) } : v
+    const mayTrade = (by: string) => {
+      try {
+        return this.opts.mayTrade(by)
+      } catch {
+        return true // shown once too often rather than hidden
+      }
+    }
+    return { ...v, stillCounts: true, acknowledgements: v.acknowledgements?.filter((a) => !mayTrade(a.by)) }
   }
 
   /**
@@ -1674,7 +1686,8 @@ export class OrderEngine {
     } catch (e) {
       this.opts.log?.(`could not raise the alarm of ${r.id}: ${(e as Error).message}`)
     }
-    const view: OrderIntent = { ...toView({ ...r, dispatch, broker, error }), dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
+    const answered = { ...r, dispatch, broker, error }
+    const view: OrderIntent = { ...this.counted(answered, toView(answered)), dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
     const outcome = view.outcome
     // Everything below is bookkeeping after the broker answered: none of it
     // may turn the broker's answer into an error for the caller (M2).

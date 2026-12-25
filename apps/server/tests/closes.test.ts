@@ -112,8 +112,15 @@ async function lostClose() {
   await waitFor(() => session.brokerage!.store(accountNumber).order(bought.broker!.orderId!)?.status === 'Filled')
 
   session.sim!.faults.push({ on: 'submit', kind: 'fail-before' })
+  const told: OrderIntent[] = []
+  const off = trader.on('intent', (i) => told.push(i))
   const lost = await submit(market('Sell'), true)
-  expect(lost.outcome).toBe('unknown')
+  // The first answer, the first word of it and a later look at it all say that it counts.
+  expect(lost).toMatchObject({ outcome: 'unknown', stillCounts: true })
+  await waitFor(() => told.some((i) => i.id === lost.id && i.outcome === 'unknown'))
+  expect(told.find((i) => i.id === lost.id && i.outcome === 'unknown')!.stillCounts).toBe(true)
+  expect((await trader.call('intents.get', { intentId: lost.id })).stillCounts).toBe(true)
+  off()
   const close = (by = trader) => submit(market('Sell'), true, by)
   /** as both apps dismiss it */
   const dismiss = (by: typeof trader, i = lost) => by.call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome })
@@ -283,6 +290,41 @@ describe('the server holds a close to the position it closes', () => {
     hold(4, 'AAPL')
     expect((await send(i)).error).toMatch(/You now hold 4 AAPL/)
     expect(f.broker.transmits).toHaveLength(0)
+  })
+
+  it('a dismissal by an older server lifts nothing after the upgrade, whatever that device may do by then; dismissed again, it does', async () => {
+    hold(1)
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    const lost = await send(await close())
+    f.broker.script = null
+    expect(lost).toMatchObject({ outcome: 'unknown', stillCounts: true })
+    // As 0.2.2 saves it, on a file that the new version has opened already (a `tdsrv` command does).
+    f.store.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, acks = ? WHERE id = ?').run('dev_a', Date.now(), JSON.stringify([{ by: 'dev_a', at: Date.now(), seen: 0, outcome: 'unknown' }]), lost.id)
+    const e = f.restart()
+    const again = () => e.preview(me, { accountNumber: 'A1', order: order('Sell'), closes: true })
+    await expect(again()).rejects.toThrow(/an order whose outcome is unknown .* may already close 1/)
+    // It may trade now, so it is shown the notice again.
+    expect(e.view(lost.id)).toMatchObject({ stillCounts: true, acknowledgements: [] })
+    expect(e.acknowledge(lost.id, 'dev_a', 0, 'unknown').stillCounts).toBeUndefined()
+    expect((await again()).review).toBe('reviewed')
+  })
+
+  it('a dismissal while the close is still being sent lifts nothing once its answer is lost', async () => {
+    hold(1)
+    const asked = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<void>()
+    f.broker.script = async () => {
+      asked.resolve()
+      await answer.promise
+      return { kind: 'unknown', reason: 'timeout' }
+    }
+    const i = await close()
+    const sending = send(i)
+    await asked.promise
+    f.engine.acknowledge(i.id, 'dev_a', 0)
+    answer.resolve()
+    expect(await sending).toMatchObject({ outcome: 'unknown', stillCounts: true, acknowledgements: [] })
+    await expect(close()).rejects.toThrow(/may already close 1/)
   })
 
   it('other working closes count, a partly filled one with what is left', async () => {

@@ -5,7 +5,6 @@ import { blankSecrets } from '@tasty-desk/core'
 import type { AgentAuditEntry, Candle, DeviceInfo, DevicePermission } from '@tasty-desk/core/types'
 import type { UserStateEntry } from '@tasty-desk/protocol'
 import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
-import { mayTrade } from './auth'
 import { ensureDir } from './config'
 import { IntentStore } from './orders/intents'
 import { DB_FILE } from './paths'
@@ -93,6 +92,7 @@ CREATE TABLE IF NOT EXISTS intents (
   request_fingerprint TEXT,
   acks TEXT,
   working_ids TEXT,
+  released_at INTEGER,
   UNIQUE (principal_kind, principal_id, client_request_id)
 );
 CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
@@ -327,6 +327,9 @@ export class Store {
     if (!intents.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
     // An unknown cancel: the orders the last complete recheck showed working (JSON list), less those that anything since says otherwise of.
     if (!intents.has('working_ids')) this.db.exec('ALTER TABLE intents ADD COLUMN working_ids TEXT')
+    // When a device that could trade right then stopped an unknown order from counting as a close. Older servers let any
+    // device do that, in ack_by and ack_at, which don't say what it could do: nothing reads those any more.
+    if (!intents.has('released_at')) this.db.exec('ALTER TABLE intents ADD COLUMN released_at INTEGER')
     // The biometric trade key a device signs its order actions with (NULL: it has none, e.g. the desktop).
     const devices = cols('devices')
     if (!devices.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')
@@ -339,14 +342,6 @@ export class Store {
     if (this.getKv('agent_token_seen') === undefined)
       this.db.exec(`INSERT OR IGNORE INTO kv (key, value) SELECT 'agent_token_seen', json_group_array(DISTINCT a.device_id)
         FROM audit a JOIN secrets s ON s.name = 'mcp_token' AND a.time >= s.updated_at WHERE a.action = 'agent.token' AND a.device_id IS NOT NULL`)
-    // Any device's acknowledgement stopped an unknown order from counting as a close. Once: keep that only where one of them may trade now.
-    if (!this.meta('acks_of_traders')) {
-      this.db
-        .query(`UPDATE intents SET ack_by = NULL, ack_at = NULL WHERE ack_at IS NOT NULL AND NOT EXISTS (
-          SELECT 1 FROM json_each(?) d WHERE d.value = intents.ack_by OR d.value IN (SELECT json_extract(value, '$.by') FROM json_each(intents.acks)))`)
-        .run(JSON.stringify(this.devices().filter(mayTrade).map((d) => d.id)))
-      this.setMeta('acks_of_traders', '1')
-    }
   }
 
   /** Run a check and the change it allows under one write lock: no other process can write in between. */

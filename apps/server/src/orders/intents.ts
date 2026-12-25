@@ -114,8 +114,8 @@ export interface IntentRow {
   lastCheckAt?: number
   lastCheckComplete?: boolean
   checks: number
-  ackBy?: string
-  ackAt?: number
+  /** when a device that could trade right then stopped it from counting as a close */
+  releasedAt?: number
   /** per-device acknowledgements, each of the version (`broker.updatedAt`) and the outcome that device was shown */
   acks?: NonNullable<OrderIntent['acknowledgements']>
   alarm?: string
@@ -166,8 +166,7 @@ interface Raw {
   last_check_at: number | null
   last_check_complete: number | null
   checks: number
-  ack_by: string | null
-  ack_at: number | null
+  released_at: number | null
   alarm: string | null
   request_fingerprint: string | null
   acks: string | null
@@ -204,8 +203,7 @@ function fromRaw(r: Raw): IntentRow {
     lastCheckAt: u(r.last_check_at),
     lastCheckComplete: r.last_check_complete === null ? undefined : r.last_check_complete === 1,
     checks: r.checks,
-    ackBy: u(r.ack_by),
-    ackAt: u(r.ack_at),
+    releasedAt: u(r.released_at),
     acks: j(r.acks),
     alarm: u(r.alarm)
   }
@@ -305,7 +303,7 @@ const UNRESOLVED = `(dispatch = 'dispatching'
   OR (dispatch = 'acknowledged' AND operation = 'cancel' AND json_extract(broker, '$.cancelResult') IS NULL))`
 
 /** An order with an unknown outcome that may still close a position, for the server: until a device that may trade acknowledged it. */
-export const stillCounts = (r: Pick<IntentRow, 'operation' | 'dispatch' | 'ackAt'>): boolean => r.operation !== 'cancel' && r.dispatch === 'unknown' && !r.ackAt
+export const stillCounts = (r: Pick<IntentRow, 'operation' | 'dispatch' | 'releasedAt'>): boolean => r.operation !== 'cancel' && r.dispatch === 'unknown' && !r.releasedAt
 
 /** What another cancel of an order needs to be able to read of it. */
 export const CANCEL_AGAIN = [...PROGRESS, 'cancellable'] as const
@@ -789,7 +787,7 @@ export class IntentStore {
    * newer, and any other outcome, is unseen again. A client that does not say
    * saw no result. Per device: nobody else's view changes, nothing is erased.
    * Only from a device that may send orders itself right then (`mayTrade`) does
-   * it also set `ackBy` and `ackAt`: an unknown order no longer counts as a close.
+   * it also set `releasedAt` of an order that counts as a close: it no longer does.
    */
   acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome, mayTrade = false) {
     const now = Date.now()
@@ -805,7 +803,7 @@ export class IntentStore {
       const newest = before?.seen ?? before?.at ?? 0
       // one that comes late, for an older version, changes nothing
       acks.push(covered < newest ? { ...before!, at: now, seen: newest } : { by, at: now, seen: covered, outcome })
-      this.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, acks = ?, updated_at = ? WHERE id = ?').run(...(mayTrade ? [by, now] : [cur.ackBy ?? null, cur.ackAt ?? null]), JSON.stringify(acks), now, id)
+      this.db.query('UPDATE intents SET released_at = ?, acks = ?, updated_at = ? WHERE id = ?').run(mayTrade && stillCounts(cur) ? now : (cur.releasedAt ?? null), JSON.stringify(acks), now, id)
     }).immediate()
   }
 

@@ -94,6 +94,17 @@ describe('an order action whose answer was lost (finding 13)', () => {
     for (const me of ['me', 'new device']) expect(shownIntent(trader, unknown({ updatedAt: 9, ...mark('me') }), me, hidden).acknowledgedAt).toBe(7)
   })
 
+  for (const [whose, sent] of [['its own order', { ...action, dismissed: { at: 7, outcome: 'unknown' as const, filled: 0 } }], ["another device's order", undefined]] as const)
+    it(`dismissed here at a server from before stillCounts, ${whose}: shown again once that server is upgraded, and hidden when dismissed again`, () => {
+      const by = sent ? {} : { principal: { kind: 'device', id: 'other' } }
+      const mark = { acknowledgements: [{ by: 'me', at: 7, seen: 0, outcome: 'unknown' }] }
+      const before = shownIntent(undefined, intent({ outcome: 'unknown', ...by, ...mark }), 'me', sent)
+      expect(before.acknowledgedAt).toBe(7)
+      const after = shownIntent(before, intent({ outcome: 'unknown', ...by, stillCounts: true, acknowledgements: [] }), 'me', sent)
+      expect(after.acknowledgedAt).toBeUndefined()
+      expect(shownIntent(after, intent({ outcome: 'unknown', ...by, ...mark }), 'me', sent).acknowledgedAt).toBe(7)
+    })
+
   it('belongs to the server it went to, however often this computer is paired', () => {
     const [here, there] = ['s1', 's2'].map((serverId) => ({ ...action, id: serverId, serverId }))
     expect(sentTo([here, there, action], 's1')).toEqual([here, action])

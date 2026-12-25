@@ -8,6 +8,8 @@ import { Store } from '../src/db'
 import { createMasterKey, loadMasterKey } from '../src/secrets'
 import { DeskServer } from '../src/server'
 import { saveCredentials } from '../src/session'
+import { MockMarket } from '../src/sim/market'
+import { MockStreamServer } from '../src/sim/streamServer'
 import { installEchoBroker } from './echoBroker'
 import { pairClient, waitFor, type Harness } from './helpers'
 
@@ -18,6 +20,25 @@ import { pairClient, waitFor, type Harness } from './helpers'
 const undo: (() => unknown)[] = []
 afterEach(async () => {
   for (const f of undo.splice(0).reverse()) await f()
+})
+
+it('the simulator confirms connect as captured in tastytrade-api-js#71 and answers heartbeats as documented', async () => {
+  const streamer = new MockStreamServer(new MockMarket())
+  await streamer.start()
+  undo.push(() => streamer.stop())
+  const ws = new WebSocket(`ws://127.0.0.1:${streamer.port}/account`)
+  undo.push(() => ws.close())
+  const replies: unknown[] = []
+  ws.onmessage = (event) => replies.push(JSON.parse(event.data))
+  await waitFor(() => ws.readyState === WebSocket.OPEN)
+  ws.send(JSON.stringify({ action: 'connect', value: ['A1'], 'auth-token': 'Bearer mock', 'request-id': 2 }))
+  await waitFor(() => replies.length === 1)
+  expect(replies[0]).toEqual({
+    'web-socket-session-id': expect.any(String), action: 'connect', status: 'ok', 'request-id': '2', 'ws-sequence': 1
+  })
+  ws.send(JSON.stringify({ action: 'heartbeat', 'auth-token': 'Bearer mock', 'request-id': 3 }))
+  await waitFor(() => replies.length === 2)
+  expect(replies[1]).toEqual({ 'web-socket-session-id': expect.any(String), action: 'heartbeat', status: 'ok', 'request-id': 3 })
 })
 
 it('a refused account stream is explained on the device and once in the log, until it connects', async () => {

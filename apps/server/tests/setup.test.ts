@@ -13,6 +13,13 @@ it('prints its version for --version', () => {
   expect(run.stdout.toString()).toBe(`${VERSION}\n`)
 })
 
+it('points update at releases with server binaries and checksums', () => {
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'update'])
+  expect(run.exitCode).toBe(0)
+  expect(run.stdout.toString()).toContain('SHA256SUMS')
+  expect(run.stdout.toString()).toMatch(/https:\/\/github.com\/wynn-dev\/tasty-desk\/releases\s/)
+})
+
 describe('server setup diagnostics', () => {
   it('names the config file and invalid field before resolving paths', () => {
     const dir = mkdtempSync(join(tmpdir(), 'tdsrv-config-'))

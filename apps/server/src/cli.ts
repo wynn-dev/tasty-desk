@@ -879,8 +879,8 @@ async function cmdService(a: Args) {
 function cmdUpdate() {
   out(`tdsrv ${VERSION}`)
   out('Self-update is not implemented yet (stub).')
-  out(`Download the binary for your platform from the rolling edge release:\n  ${RELEASES_URL}/tag/edge`)
-  out('then replace this binary and run: tdsrv service restart')
+  out(`Download tdsrv for your platform and SHA256SUMS from the newest stable release with server binaries:\n  ${RELEASES_URL}`)
+  out('Verify the checksum, replace this binary and run: tdsrv service restart')
 }
 
 // ------------------------------------------------------------------ main

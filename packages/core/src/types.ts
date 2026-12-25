@@ -270,6 +270,8 @@ export interface Order {
   rejectReason?: string
   /** server-local: when this version was merged (never sent by tastytrade) */
   localAt?: number
+  /** server-local: what the newest report that has `cancellable` said, of which status and when (its updated-at) */
+  cancelSaid?: { can: boolean; status?: string; at?: number }
   /** server-local: two conflicting versions were settled as this one (never sent by tastytrade) */
   settled?: boolean
   /** set by the account store and the apps (replaced.ts), never by tastytrade: it ended, and another report showed that tastytrade had taken it on */

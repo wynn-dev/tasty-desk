@@ -723,7 +723,7 @@ export class Brokerage {
     const r = await this.need(this.api).ordersSince(acct, easternDate())
     if (!r.complete) throw new Error(`Could not load every order for today: ${r.error ?? 'incomplete'}`)
     for (const o of r.orders) store.observeOrder(o, asOf, true)
-    return r.orders.map((o) => store.shown(o))
+    return r.orders.map((o) => store.inList(o))
   }
 
   // ------------------------------------------------------------ orders

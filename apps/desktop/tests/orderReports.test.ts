@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import { orderLines } from '../src/renderer/src/panels/chart/data'
-import { noLegReports, legReports, option, neighbor, reports } from '../../../packages/core/tests/orderReports'
+import { noLegReports, legReports, option, neighbor, reports, thenLive } from '../../../packages/core/tests/orderReports'
 import { Orders } from '../src/renderer/src/panels/Orders'
 import type { Order } from '../src/shared/types'
 
@@ -34,6 +34,16 @@ it.each(reports)('$status order with $field $how leaves both rows intact', ({ wo
   if (field === 'status' && working) expect(row).toContain('Status unknown')
   if (field === 'price') expect(row).toContain('limit unknown')
   if (field === 'stop-trigger') expect(row).toContain('stop unknown')
+})
+
+it('a working order keeps its Cancel when its last report leaves out whether it can be cancelled', () => {
+  const said = thenLive({ cancellable: false })
+  const leftOut = thenLive({ cancellable: undefined })
+  expect(rows(said)[0]).not.toContain('Cancel</button>')
+  expect(rows(leftOut)[0]).toContain('Cancel</button>')
+  const line = (o: Order) => orderLines([o], option, { canModify: true, readOnly: false, locked: false })[0]
+  expect(line(said)).toMatchObject({ id: '84', cancellable: false })
+  expect(line(leftOut)).toMatchObject({ id: '84', cancellable: true })
 })
 
 it.each(legReports)('first report with $field $how leaves the other row and chart line alone', ({ field, order, other }) => {

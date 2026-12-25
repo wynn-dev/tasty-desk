@@ -537,6 +537,39 @@ describe('S5: a change is never sent over a known fill', () => {
     }
   })
 
+  it('an order keeps its Cancel when a report leaves out whether it can be cancelled, until one says no or that it ended', async () => {
+    const o = rawOrder({ status: 'Received' })
+    const at = o['updated-at']
+    d = await desk([o])
+    const listed = () => {
+      const { status, cancellable, editable } = d!.brokerage.snapshot('A1').orders.find((x) => x.id === String(o.id))!
+      return { status, cancellable, editable }
+    }
+    const report = (n: number, over: object) => d!.socket().push('Order', { ...o, status: 'Live', ...over, 'updated-at': at + n })
+    report(1, { cancellable: undefined })
+    expect(listed()).toEqual({ status: 'Live', cancellable: true, editable: true })
+    // A change needs both said, as before. What a send reads is the report itself.
+    report(2, { cancellable: null, editable: undefined })
+    expect(listed()).toEqual({ status: 'Live', cancellable: true, editable: false })
+    expect(d.brokerage.store('A1').recordOf(String(o.id))).toMatchObject({ cancellable: false })
+    report(3, { cancellable: false })
+    expect(listed()).toMatchObject({ status: 'Live', cancellable: false })
+    // Leaving it out does not take that back either, also after a restart.
+    report(4, { cancellable: undefined })
+    expect(listed()).toMatchObject({ cancellable: false })
+    await restart([{ ...o, status: 'Live', cancellable: undefined, 'updated-at': at + 4 }])
+    expect(listed()).toMatchObject({ cancellable: false })
+    report(5, { cancellable: true })
+    expect(listed()).toMatchObject({ cancellable: true })
+    // The no to a cancel's status isn't one to the order that works on, also after a restart.
+    report(6, { status: 'Cancel Requested', cancellable: false })
+    expect(listed()).toMatchObject({ status: 'Cancel Requested', cancellable: false })
+    await restart([{ ...o, status: 'Live', cancellable: undefined, 'updated-at': at + 7 }])
+    expect(listed()).toMatchObject({ status: 'Live', cancellable: true })
+    report(8, { status: 'Cancelled', cancellable: undefined })
+    expect(listed()).toMatchObject({ status: 'Cancelled', cancellable: false })
+  })
+
   /** Send an intent whose answer never arrives. */
   async function unanswered(params: any) {
     const me = device()

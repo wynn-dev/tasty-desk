@@ -61,6 +61,17 @@ export const noLegReports = [false, true].flatMap((replacement) =>
   }))
 )
 
+// Received with everything said, then Live without what `over` leaves out.
+export function thenLive(over: object) {
+  const store = new AccountStore('A1', {} as never, {} as never, () => [], () => {})
+  const data = { id: 84, 'account-number': 'A1', status: 'Received', 'order-type': 'Limit', 'time-in-force': 'Day', price: 2, 'price-effect': 'Debit', editable: true, cancellable: true, legs: [leg] }
+  store.apply({ type: 'Order', data: { ...data, 'updated-at': 100 } })
+  store.apply({ type: 'Order', data: { ...data, status: 'Live', 'updated-at': 101, ...over } })
+  const [order] = store.snapshot().orders
+  store.dispose()
+  return order!
+}
+
 // Both legs filled one contract, but the partial fill report omitted the buy.
 export function partialVertical(omitBuy: boolean) {
   const store = new AccountStore('A1', {} as never, {} as never, () => [], () => {})

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { nameOf } from '@shared/symbols'
+import { nameOf, underlyingSymbol } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
 import { newYorkDate } from '@tasty-desk/core/pnl'
 import { bare, cached, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, shownFor, watchItem } from '../actions'
@@ -326,6 +326,9 @@ function useSame(list: readonly string[]): readonly string[] {
   return was.current
 }
 
+/** What the linked panels show for a position: an option's underlying, and for a future the very contract, never just its product's front month. */
+const shownOf = (p: Position) => underlyingSymbol(shownFor(p, p.underlying))
+
 const NONE: string[] = []
 const NO_POSITIONS: Position[] = []
 
@@ -388,18 +391,19 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
 
   // ------------------------------------------------------- the linked symbol
   const linked = useLinked(link)
-  const isLinked = (p: Position) => !!linked && (p.underlying === linked.symbol || (linked.instrumentType === 'Future' && p.underlying === linked.underlying) || p.symbol === linked.symbol)
+  const isLinked = (p: Position) => !!linked && (shownOf(p) === linked.symbol || p.symbol === linked.symbol || p.underlying === linked.symbol)
   // The same functions until what they do changes, so that only the rows that changed redraw.
-  const select = useCallback((p: Position) => linkTo(link, p.underlying), [link])
-  const underlyingAt = (at: number) => {
-    const l = lines[at]
-    return l.p ? l.p.underlying : l.name
+  const select = useCallback((p: Position) => linkTo(link, shownOf(p)), [link])
+  /** A heading shows what its first position does: of two contracts of a future, one that is held. */
+  const shownUnder = (name: string) => {
+    const first = groups.get(name)?.[0]
+    return first ? shownOf(first) : name
   }
   /** Opening an underlying is looking at it, so the linked panels show it, as with any other row. Folding it is not. */
   const press = (name: string) => {
     const was = folded.includes(name)
     if (!finding) fold(name, !was)
-    if (finding || was) linkTo(link, name)
+    if (finding || was) linkTo(link, shownUnder(name))
   }
   const latest = useRef(press)
   useLayoutEffect(() => {
@@ -436,8 +440,9 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
     row.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     // and clear of the column names
     box.scrollTop -= Math.max(0, box.querySelector('th')!.getBoundingClientRect().bottom - row.getBoundingClientRect().top)
-    const underlying = underlyingAt(to)
-    if (link !== 'none' && underlying !== linked?.symbol) linkTo(link, underlying)
+    const l = lines[to]
+    const symbol = l.p ? shownOf(l.p) : shownUnder(l.name)
+    if (link !== 'none' && symbol !== linked?.symbol) linkTo(link, symbol)
   }
 
   // The menu key is for the row the arrows are on, also from a header: the list keeps the focus, as a row can go.
@@ -492,7 +497,7 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
           closeThis(p, link),
           { label: 'Add to position in ticket', hint: long ? 'buy' : 'sell', disabled: cached(p) ? 'Waiting for live account data: this position may have changed' : undefined, act: () => fillNew(link, instrument, long ? 'buy' : 'sell') },
           'line',
-          ...showItems(link, shownFor(p, p.underlying)),
+          ...showItems(link, shownOf(p)),
           watchItem(instrument),
           'line',
           copyItem(p.symbol),
@@ -502,11 +507,11 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
     })
   }, [link])
   const onGroupMenu = useCallback((e: MouseEvent, underlying: string) => {
-    const accountNumber = shown.current.groups.get(underlying)?.[0].accountNumber
+    const first = shown.current.groups.get(underlying)?.[0]
     openMenu(e, () =>
-      !accountBox.get().positions.some((p) => p.accountNumber === accountNumber && underlyingOf(p) === underlying)
+      !accountBox.get().positions.some((p) => p.accountNumber === first?.accountNumber && underlyingOf(p) === underlying)
         ? `${underlying} is no longer among your positions.`
-        : { title: underlying, items: [...showItems(link, underlying), watchItem(bare(underlying)), 'line', ...copyItems(() => sums(underlying), table)] }
+        : { title: underlying, items: [...showItems(link, first ? shownOf(first) : underlying), watchItem(bare(underlying)), 'line', ...copyItems(() => sums(underlying), table)] }
     )
   }, [link])
   const onHeadMenu = (e: MouseEvent) => {

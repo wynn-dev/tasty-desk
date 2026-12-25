@@ -6,6 +6,7 @@ import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import { commaRefused, parsePrice, plainText, USE_POINT } from '@tasty-desk/core/typed'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
+import { underlyingSymbol } from '@shared/symbols'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, PriceEffect, TimeInForce } from '@shared/types'
 import { showItems, shownFor } from '../actions'
@@ -34,6 +35,9 @@ export interface OrdersParams extends BaseParams {
   filter?: 'working' | 'filled' | 'all'
   sort?: Sort<OrderColumn>
 }
+
+/** What the linked panels show for an order: an option's underlying, and for a future the very contract, never just its product's front month. */
+const shownOf = (o: Order) => underlyingSymbol(shownFor(wholeOrder(o).legs[0], o.underlying))
 
 function legText(o: Order) {
   return wholeOrder(o)
@@ -306,7 +310,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
         working && o.cancellable && { label: 'Cancel order…', disabled: noChanges, danger: true, act: cancelThis },
         working && !!o.complexOrderId && { label: 'Cancel the whole bracket…', disabled: noChanges, danger: true, act: cancelBracket },
         'line',
-        ...showItems(link, shownFor(o.legs[0], o.underlying)),
+        ...showItems(link, shownOf(o)),
         'line',
         { label: 'Copy order number', act: () => tasty.copyText(o.id) },
         ...copyTableItems(row)
@@ -330,7 +334,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
         {link === 'none' ? (
           <Legs o={o} />
         ) : (
-          <span key={`${link}:${o.underlying}`} className="link-symbol" title={`Show ${o.underlying} in linked panels`} onClick={() => linkTo(link, o.underlying)}>
+          <span key={`${link}:${shownOf(o)}`} className="link-symbol" title={`Show ${shownOf(o)} in linked panels`} onClick={() => linkTo(link, shownOf(o))}>
             <Legs o={o} />
           </span>
         )}
@@ -734,7 +738,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const all: CancelTarget[] = finding ? cancelsFor(working, orders.filter(works)) : working.map((o) => ({ accountNumber: o.accountNumber, ...(o.complexOrderId ? { complexOrderId: o.complexOrderId } : { orderId: o.id }) }))
 
   const linked = useLinked(params.link)
-  const isLinked = (o: Order) => !!linked && (o.underlying === linked.symbol || (linked.instrumentType === 'Future' && o.underlying === linked.underlying) || legSymbols(o).includes(linked.symbol))
+  const isLinked = (o: Order) => !!linked && (shownOf(o) === linked.symbol || o.underlying === linked.symbol || legSymbols(o).includes(linked.symbol))
   /** the row the arrow keys are on: the last one pressed or gone to */
   const [current, setCurrent] = useState<string>()
   /** the row a key is about: the one the focus is in, as on its Cancel, or else the marked one */
@@ -761,8 +765,8 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     // and clear of the column names
     const under = Math.max(0, ...[...box.querySelectorAll('th')].map((th) => th.getBoundingClientRect().bottom))
     box.scrollTop -= Math.max(0, under - row.getBoundingClientRect().top)
-    const { underlying } = rows.get(keys[to])!
-    if (params.link !== 'none' && underlying !== linked?.symbol) linkTo(params.link, underlying)
+    const symbol = shownOf(rows.get(keys[to])!)
+    if (params.link !== 'none' && symbol !== linked?.symbol) linkTo(params.link, symbol)
   }
   // The menu key is for the row the arrows are on, also from a heading: the list keeps the focus, as a row can go.
   useLayoutEffect(() => {

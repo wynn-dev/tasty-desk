@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, panel, showTab, type LaunchOptions, type Launched } from './app'
+import { expectConnected, launch, panel, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
 
 // Finding one's way in many positions: sort, totals for each underlying, fold,
 // find, and a list that stays put while prices change under it many times a
@@ -401,6 +401,61 @@ test('Positions: the arrow keys go through it with the linked panels, fold and o
   }
   await expect.poll(symbol).toMatch(/^\/ES/)
   expect(await intents()).toBe(0)
+})
+
+test('Positions and Orders: a later month of a future is what the linked chart and ticket show, not the front month', async () => {
+  const page = await open()
+  const front = await page.evaluate(async () => (await window.tasty.resolve('/ES')).symbol)
+  const later = (await inAccount()).find((p) => p.symbol.startsWith('/ES') && p.symbol !== front)!.symbol
+  const option = (await inAccount()).find((p) => p.symbol.startsWith('./ES'))!.symbol.replaceAll(front.slice(1), later.slice(1))
+  const order = (instrumentType: string, symbol: string, price: number) => ({ orderType: 'Limit', timeInForce: 'Day', price, priceEffect: 'Debit', legs: [{ instrumentType, symbol, quantity: 1, action: instrumentType === 'Future' ? 'Buy' : 'Buy to Open' }] })
+  const shows = async (s: string) => {
+    for (const kind of ['chart', 'ticket']) await expect(panel(page, kind).locator('.symbol-input input').first(), kind).toHaveValue(s)
+    expect(await symbol()).toBe(s)
+  }
+  const other = async () => {
+    await page.evaluate(async () => window.tasty.setLink('red', await window.tasty.resolve('AMD')))
+    await shows('AMD')
+  }
+
+  await row(later).locator('td.sym').click()
+  await shows(later)
+  // marked is what the panels show: the front month and its option are not
+  await expect(box().locator('tr.linked:not(.group-row)')).toHaveText([new RegExp(`^${later}`)])
+  await row(front).locator('td.sym').click()
+  await shows(front)
+  await expect(box().locator('tr.linked:not(.group-row)')).toHaveCount(2)
+  // the option is on that month, and the arrow keys go by the contract too
+  await other()
+  await row(later).locator('td.sym').click()
+  await page.keyboard.press('ArrowUp')
+  await shows(front)
+  await page.keyboard.press('ArrowDown')
+  await shows(later)
+  // without the front month, the heading shows the one held
+  await churn((positions) => positions.filter((p) => p.underlying !== '/ES' || p.quantity !== 2))
+  await away()
+  await box().blur()
+  await expect(row(front)).toHaveCount(0)
+  await other()
+  await heading('/ES').click()
+  await heading('/ES').click()
+  await shows(later)
+
+  const ids = [await placeOrder(page, order('Future', later, 5000)), await placeOrder(page, order('Future Option', option, 1))].map((r) => r.intent.broker.orderId)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  for (const id of ids) {
+    await other()
+    const link = orders.locator(`tr[data-key="${ACCOUNT}:${id}"] .link-symbol`)
+    await expect(link).toHaveAttribute('title', `Show ${later} in linked panels`)
+    await link.click()
+    await shows(later)
+    await expect(orders.locator('tr.linked')).toHaveCount(2)
+  }
+  await page.evaluate(async () => window.tasty.setLink('red', await window.tasty.resolve('/ES')))
+  await shows(front)
+  await expect(orders.locator('tr.linked')).toHaveCount(0)
 })
 
 test('Positions: narrow, Tab reaches the headers that are out of sight, brings each into view and sorts by it', async () => {

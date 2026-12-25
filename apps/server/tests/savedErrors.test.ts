@@ -102,6 +102,7 @@ async function desk(dir: string, broker?: ReturnType<typeof echoBroker>) {
     quotes: { executable: () => ({ reason: 'missing' }), snapshotQuotes: async () => new Map() },
     guardTrading: () => {},
     publish: () => {},
+    mayTrade: () => true,
     alarm: () => {},
     audit: (row) => db.audit(row)
   })

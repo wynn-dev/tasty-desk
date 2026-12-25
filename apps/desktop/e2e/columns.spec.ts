@@ -19,6 +19,9 @@ const openColumns = async (page: Page, kind: string) => {
 const drawn = (page: Page) => panel(page, 'watchlist').locator('canvas.grid-canvas').evaluate((el: any) => el.__grid.columns() as { id: string; x: number; w: number }[])
 const ids = async (page: Page) => (await drawn(page)).map((c) => c.id)
 
+/** The same width on every screen: how wide a panel starts depends on it. */
+const setWidth = (page: Page, kind: string, px: number) => panel(page, kind).locator('.panel').evaluate((el, px) => (el.style.width = `${px}px`), px)
+
 const DEFAULTS = ['Symbol', 'Qty', 'Avg', 'Mark', 'Day P/L', 'Open P/L', 'Δ', '']
 
 test('a choice for Positions applies in every window at once and is there after a restart', async () => {
@@ -80,9 +83,16 @@ test('with more columns than fit, the symbol and Close stay in view and only who
   await showTab(page, 'Positions')
   const pos = panel(page, 'positions')
   const menu = await openColumns(page, 'positions')
+  // where all of them fit every heading shows, however often the panel is measured
+  const hidden = () => pos.locator('th').evaluateAll((all) => all.filter((th) => th.classList.contains('under') || getComputedStyle(th).visibility !== 'visible').map((th) => th.textContent))
+  for (const px of [780, 770, 760, 750]) {
+    await setWidth(page, 'positions', px)
+    await page.waitForTimeout(100)
+    expect(await hidden(), `${px} px`).toEqual([])
+  }
   await expect(menu.getByText('no room')).toHaveCount(0)
   for (const box of await menu.getByRole('checkbox').all()) await box.check()
-  await pos.locator('.panel').evaluate((el) => (el.style.width = '420px'))
+  await setWidth(page, 'positions', 420)
   await expect(menu.getByText('no room')).not.toHaveCount(0)
   await expect(menu).toContainText('Scroll sideways to see them all')
   await page.keyboard.press('Escape')
@@ -125,14 +135,15 @@ test("the watchlist shows the chosen columns, says which have no room, and a cli
   const { page } = a
   await expectConnected(page)
   const wl = panel(page, 'watchlist')
-  const before = await ids(page)
-  expect(before).toEqual(['sym', 'last', 'chg', 'pct', 'bid', 'ask', 'act'])
+  const before = ['sym', 'last', 'chg', 'pct', 'bid', 'ask', 'act']
   const menu = await openColumns(page, 'watchlist')
+  await setWidth(page, 'watchlist', 370)
+  await expect.poll(() => ids(page)).toEqual(before)
   await expect(menu.getByText('no room')).toHaveCount(3)
   for (const name of ['Bid', 'Ask', 'Change']) await menu.getByLabel(name, { exact: true }).uncheck()
   await expect.poll(() => ids(page)).toEqual(['sym', 'last', 'pct', 'vol', 'high', 'low', 'act'])
   await expect(menu.getByText('no room')).toHaveCount(0)
-  await wl.locator('.panel').evaluate((el) => (el.style.width = '270px'))
+  await setWidth(page, 'watchlist', 270)
   await expect.poll(() => ids(page)).toEqual(['sym', 'last', 'pct', 'vol', 'act'])
   await expect(menu.getByText('no room')).toHaveCount(2)
   await expect(menu).toContainText('Widen the panel to see them all')
@@ -151,11 +162,12 @@ test("the watchlist shows the chosen columns, says which have no room, and a cli
   await canvas.click({ position: { x: at('act').x + 4, y } })
   await expect.poll(rows).toBe(n - 1)
 
-  await wl.locator('.panel').evaluate((el) => (el.style.width = ''))
   await page.waitForTimeout(1000)
   await page.reload()
   await expectConnected(page)
+  await openColumns(page, 'watchlist')
+  await setWidth(page, 'watchlist', 370)
   await expect.poll(() => ids(page)).toEqual(['sym', 'last', 'pct', 'vol', 'high', 'low', 'act'])
-  await (await openColumns(page, 'watchlist')).getByRole('button', { name: 'Reset' }).click()
+  await menu.getByRole('button', { name: 'Reset' }).click()
   await expect.poll(() => ids(page)).toEqual(before)
 })

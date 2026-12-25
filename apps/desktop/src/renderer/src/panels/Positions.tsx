@@ -155,7 +155,8 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
     const place = () => {
       at = el.scrollLeft
       const under = places.map((p) => p.from - at < start - 1 || p.to - at > end + 1)
-      between.forEach((th, i) => th.classList.toggle('under', under[i]))
+      // none of them is where all fit: a toggle without a yes or no would flip it
+      between.forEach((th, i) => th.classList.toggle('under', !!under[i]))
       table.dataset.under = under.flatMap((u, i) => (u ? [i + 2] : [])).join(' ')
       table.toggleAttribute('data-scrolled', at > 0)
     }

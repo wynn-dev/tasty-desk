@@ -1,0 +1,38 @@
+import type { OrderIntent } from '@tasty-desk/core/types'
+import { createElement } from 'react'
+import { createRequire } from 'node:module'
+import { expect, it, vi } from 'vitest'
+import { IntentNotice } from '../app/IntentNotice'
+import { intentOf } from './intents'
+
+const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-dom/server')
+const world = vi.hoisted(() => ({ device: {} as object }))
+vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', tradeKey: 'ready', device: world.device }) } }))
+vi.mock('../lib/store', async (real) => ({ ...(await real<object>()), useStore: (s: { get(): unknown }) => s.get() }))
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
+vi.mock('../lib/orders', () => ({}))
+vi.mock('../lib/orderSheet', () => ({}))
+vi.mock('../lib/textScale', () => ({ pt: (n: number) => n }))
+vi.mock('../app/IntentView', () => ({ IntentOutcome: () => null, Summary: () => null }))
+
+const trader = { id: 'dev_1', permissions: ['read', 'preview', 'trade'], tradeKey: true }
+const notice = (device: object, x: Partial<OrderIntent> = {}) => {
+  world.device = device
+  return renderToStaticMarkup(createElement(IntentNotice, { intent: intentOf({ outcome: 'unknown', stillCounts: true, ...x }), testID: 'n' }))
+}
+
+it('says what hiding an order does when that lets another close go out, else that it is hidden here', () => {
+  const lifts = notice(trader)
+  expect(lifts).toContain('it no longer holds back another order that closes the same position')
+  expect(lifts).toContain('>I checked, dismiss<')
+  expect(lifts).not.toContain('Hide on this iPhone')
+  for (const only of [
+    notice(trader, { stillCounts: undefined }),
+    notice(trader, { gone: true }),
+    notice({ ...trader, permissions: ['read', 'preview', 'modify'] }),
+    notice({ ...trader, tradeKey: false })
+  ]) {
+    expect(only).toContain('>Hide on this iPhone<')
+    expect(only).not.toMatch(/I checked|no longer holds back/)
+  }
+})

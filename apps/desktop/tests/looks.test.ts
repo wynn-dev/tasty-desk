@@ -67,6 +67,10 @@ describe('looks', () => {
 
   it('the small white words on red are readable in Graphite too', () => {
     for (const [ink, ground] of [['live-ink', 'live'], ['sell-on', 'sell']]) expect(contrast(base[`--${ink}`], base[`--${ground}`], base['--panel']), ground).toBeGreaterThanOrEqual(4.5)
+    // the terms on the red Send button, with the opacity they are drawn at
+    const terms = css('styles.css').match(/\.ticket-actions \.primary\.sell small \{[^}]*?opacity: ([\d.]+);/)?.[1] ?? '0.85'
+    const [r, g, b] = rgba(base['--sell-on'])
+    expect(contrast(`rgba(${r}, ${g}, ${b}, ${terms})`, base['--sell'], base['--panel']), 'terms').toBeGreaterThanOrEqual(4.5)
   })
 
   // Graphite is otherwise as it was before there was a choice, with some text under 4.5.

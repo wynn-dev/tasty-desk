@@ -1895,6 +1895,9 @@ dl.facts dd {
   opacity: 0.85;
   font-variant-numeric: tabular-nums;
 }
+.ticket-actions .primary.sell small {
+  opacity: 1; /* 4.5:1 on the red needs all of it */
+}
 button.ghost {
   background: transparent;
   border-color: transparent;

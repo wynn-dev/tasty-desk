@@ -5,10 +5,11 @@
 // It says only what is known now: which exits work, and which orders ended.
 // Which of those was the stop, and why it ended, is left to who reads it.
 import { QTY_EPS, executedOf, isDone, isUnconfirmed, orderStatus, orderStatusText, sameAction, sizeOf, wholeOrder, type OrderVersion } from './orderStatus'
-import { plainWords } from './orderWords'
+import { orderPrice, plainWords } from './orderWords'
+import { isBuyAction } from './pricing'
 import { replacements, type Successor } from './replaced'
 import { nameOf } from './symbols'
-import type { InstrumentType, IntentBrokerOrder, Order, OrderIntent } from './types'
+import type { InstrumentType, IntentBrokerOrder, Order, OrderIntent, OrderRequest } from './types'
 
 export type ExitName = 'take profit' | 'stop loss'
 const EXITS: ExitName[] = ['take profit', 'stop loss']
@@ -257,4 +258,25 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     filled,
     facts: { entries: [...entries], replacedBy, cancelled: [...cancelled], kinds, waiting }
   }
+}
+
+/** What an exit makes (+) or loses (−) against its entry, before fees. */
+export interface ExitResult {
+  dollars: number
+  /** of the entry price: 0.071 is 7.1% */
+  part: number
+}
+
+/**
+ * A bracket's exit at `exit`, from the price its entry was ordered at (a stop
+ * entry's trigger). Undefined when any of it is not known: never a guess.
+ * `multiplier`: dollars per point of one share or contract.
+ */
+export function exitResult(entry: Pick<OrderRequest, 'orderType' | 'price' | 'stopTrigger' | 'legs'>, exit: number | undefined, multiplier: number | undefined): ExitResult | undefined {
+  const [leg, ...others] = entry.legs
+  const from = entry.orderType === 'Market' ? undefined : orderPrice(entry)
+  const known = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v) && v > 0
+  if (!leg || others.length || !known(from) || !known(exit) || !known(multiplier) || !known(leg.quantity)) return undefined
+  const move = (isBuyAction(leg.action) ? 1 : -1) * (exit - from)
+  return { dollars: Number((move * leg.quantity * multiplier).toFixed(8)), part: move / from }
 }

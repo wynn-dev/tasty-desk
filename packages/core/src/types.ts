@@ -602,6 +602,8 @@ export interface StagedOrder {
   id?: string
   /** replace current legs (true) or append (false) */
   replace: boolean
+  /** nobody chose a size: a new order starts with the usual one of its kind, not with `ratio` */
+  usualSize?: true
   /**
    * Derived from a position (Close): the ticket drops the draft as soon as
    * that position changes or the account stops being live (H3).

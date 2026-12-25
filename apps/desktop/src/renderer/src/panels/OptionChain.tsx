@@ -255,6 +255,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       tasty.stage({
         color: params.link,
         replace: !append,
+        usualSize: true,
         legs: [
           {
             instrument: {

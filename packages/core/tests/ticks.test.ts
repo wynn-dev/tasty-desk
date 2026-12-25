@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decimalsIn, parseTickSizes, roundToTick, tickFor } from '../src/orders'
+import { decimalsIn, parseTickSizes, roundToTick, stepPrice, tickFor } from '../src/orders'
 import { futureOptionMultiplier } from '../src/api/tasty'
 
 // Tables as returned by production on 2026-12-21.
@@ -69,5 +69,21 @@ describe('futures option multiplier', () => {
   it('falls back to notional-value / display-factor', () => {
     expect(futureOptionMultiplier({ 'notional-value': '0.5', 'display-factor': '0.01' })).toBe(50)
     expect(futureOptionMultiplier({})).toBeUndefined()
+  })
+})
+
+describe('stepPrice', () => {
+  const nickel = { tickSizes: [{ value: 0.05, threshold: 3 }, { value: 0.1 }] }
+  const at = (inst: object) => (p: number) => tickFor(inst, p)
+  it('goes through the tiers of a tick table one tick at a time', () => {
+    expect(stepPrice(2.9, 10, at(nickel))).toBe(3.8)
+    expect(stepPrice(3.8, -10, at(nickel))).toBe(2.9)
+    expect(stepPrice(3, -1, at(nickel))).toBe(2.95)
+    expect(stepPrice(3, 1, at(nickel))).toBe(3.1)
+  })
+  it('keeps every decimal of the tick, and stops at zero', () => {
+    expect(stepPrice(118.5, 1, () => 0.03125)).toBe(118.53125)
+    expect(stepPrice(118.5, -10, () => 0.03125)).toBe(118.1875)
+    expect(stepPrice(0.05, -10, () => 0.01)).toBe(0)
   })
 })

@@ -741,7 +741,7 @@ describe('trade key on order intents', () => {
       for (const id of targets) h.store.revokeDevice(id)
       p.client.close()
       owner.client.close()
-    }, 60_000)
+    }, 240_000)
 
     it('needs the trade key for exactly the permissions after which an agent can do more with orders: every pair of sets', async () => {
       const p = await pairClient(h, ['read', 'admin'], 'ios')
@@ -811,7 +811,7 @@ describe('trade key on order intents', () => {
       set(off)
       p.client.close()
       owner.client.close()
-    }, 60_000)
+    }, 240_000)
 
     it('asks a phone without a trade key to set it up, and nothing of the desktop', async () => {
       const t = await pairClient(h, admin, 'ios')

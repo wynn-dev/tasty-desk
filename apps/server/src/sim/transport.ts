@@ -800,7 +800,7 @@ export class MockTransport implements Transport {
           const n = this.createOrder(acct, { ...body, legs: this.corrected(acct, { ...body, legs: remaining }).legs }, { 'replaces-order-id': o.id, ...(cid && { 'complex-order-id': cid, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco }) })
           for (const x of this.orders.values()) if (x['trigger-id'] === o.id) x['trigger-id'] = n.id
           if (this.orders.get(trigger)?.status === 'Live') this.setStatus(n, 'Contingent')
-          if (n['order-type'] === 'Market') setTimeout(() => this.matchOrders(), 150)
+          if (n['order-type'] === 'Market') setTimeout(() => this.matching && this.matchOrders(), 150)
           if (fault === 'place-then-fail') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
           return r(n)
         }

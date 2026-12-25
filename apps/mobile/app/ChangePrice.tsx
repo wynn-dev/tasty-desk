@@ -66,6 +66,8 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const shown = canSend(phase) || sending ? phase.intent : undefined
   // From the review on, everything here is what the server stored: this phone's copy of the order can be behind it.
   const stored = shown ?? (phase.kind === 'sent' ? phase.intent : undefined)
+  // until there is a review, what keeps it off comes first
+  const why = (stored ? undefined : gate.previewReason) ?? gate.modifyReason
 
   // with large text the box takes a line of its own, and the steps stand under it, both whole
   const large = useTextScale() > 1.3
@@ -110,7 +112,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
             {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="down">{plainWords(m)}</span>) : null}
             {'note' in phase && phase.note ? <span className="accent">{plainWords(phase.note)}</span> : null}
             {!working && phase.kind !== 'sent' ? <span className="accent">This order is no longer working.</span> : null}
-            {gate.modifyReason ? <span className="bannerWarn">{gate.modifyReason}</span> : null}
+            {why ? <span className="bannerWarn">{why}</span> : null}
             {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" sheets={1} text={changeHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="change-keep">

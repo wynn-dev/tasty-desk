@@ -12,7 +12,7 @@ import { account } from '../lib/data'
 
 const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-dom/server')
 
-const permissions = vi.hoisted(() => ({ now: ['modify'] }))
+const permissions = vi.hoisted(() => ({ now: ['modify'], readOnly: false }))
 
 // Render the screen with a paired device, synchronous snapshots and plain swipe controls.
 vi.mock('one', () => ({ One: {} }))
@@ -22,7 +22,7 @@ vi.mock('one/ui', () => ({
   Swipeable: { Root: 'section', Actions: 'aside', Action: ({ children }: { children: string }) => createElement('button', {}, children) }
 }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, stored: (key: string) => key }))
-vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { id: 'dev_1', permissions: permissions.now }, tradeKey: 'ready' }) } }))
+vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { id: 'dev_1', permissions: permissions.now }, tradeKey: 'ready', status: { hasCredentials: true, api: 'connected', readOnly: permissions.readOnly } }) } }))
 vi.mock('../lib/store', async (real) => ({ ...await real(), useStore: (store: { get(): unknown }, select = (x: unknown) => x) => select(store.get()) }))
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet: () => {} }))
 vi.mock('../lib/orders', () => ({ bracketMates: () => [], changePhase: { get: () => ({ kind: 'editing' }) } }))
@@ -101,6 +101,25 @@ it('with orders open, a phone that can send but not cancel says why its buttons 
     expect(renderToStaticMarkup(createElement(ChangePrice, { order: neighbor }))).toContain(why)
     expect(screen()).not.toContain(why)
   } finally {
+    permissions.now = ['modify']
+  }
+})
+
+it('a phone that can change orders but not review them says why Review change is off', () => {
+  const sheet = () => renderToStaticMarkup(createElement(ChangePrice, { order: neighbor }))
+  try {
+    permissions.now = ['read', 'trade', 'modify']
+    const why = 'This device cannot preview orders. On the server: tdsrv devices grant dev_1 preview'
+    expect(sheet()).toContain(why)
+    permissions.readOnly = true
+    expect(sheet()).toContain(why)
+    expect(sheet()).not.toContain('Review still works')
+    permissions.now = ['read', 'preview', 'trade', 'modify']
+    expect(sheet()).toContain('Review still works')
+    permissions.readOnly = false
+    expect(sheet()).not.toContain('tdsrv devices grant')
+  } finally {
+    permissions.readOnly = false
     permissions.now = ['modify']
   }
 })

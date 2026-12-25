@@ -75,16 +75,21 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
 }
 
 /** Sent before the app was closed or left this server, which has not said yet what became of it. This phone knows no more than when it went out. */
+export const sentWords = (a: SentAction) => `Order action · sent ${new Date(a.sentAt).toLocaleString()} · ${envLabel(a.env)}`
+export function UnansweredOutcome({ sent: a }: { sent: SentAction }) {
+  const lost = useStore(noRecord, (l) => l.includes(a.id))
+  return (
+    <span className={a.notSent ? 'down' : 'accent'} style={{ fontSize: pt(12.5), fontWeight: 600 }}>
+      {a.notSent ? `Never went out: ${plainWords(a.notSent)}` : lost ? NO_RECORD : 'Outcome unknown until the server answers. It is never resent.'}
+    </span>
+  )
+}
 export function UnansweredNotice({ sent: a }: { sent: SentAction }) {
   const lost = useStore(noRecord, (l) => l.includes(a.id))
   return (
     <div className="section" style={{ gap: 6 }} data-testid={`sent-${a.id}`}>
-      <span className="lbl accent">
-        Order action · sent {new Date(a.sentAt).toLocaleString()} · {envLabel(a.env)}
-      </span>
-      <span className={a.notSent ? 'down' : 'accent'} style={{ fontSize: pt(12.5), fontWeight: 600 }}>
-        {a.notSent ? `Never went out: ${plainWords(a.notSent)}` : lost ? NO_RECORD : 'Outcome unknown until the server answers. It is never resent.'}
-      </span>
+      <span className="lbl accent">{sentWords(a)}</span>
+      <UnansweredOutcome sent={a} />
       {lost ? (
         <button type="button" className="btn btnSm" style={{ alignSelf: 'flex-start' }} onClick={() => letGo(a.id)} data-testid={`sent-${a.id}-hide`}>
           Hide on this iPhone

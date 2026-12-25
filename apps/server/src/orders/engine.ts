@@ -1798,11 +1798,11 @@ export class OrderEngine {
     return this.view(id)!
   }
 
-  /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. */
-  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome): OrderIntent {
+  /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. `hideOnly`: it never lifts the block on another close, whatever the device may do. */
+  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome, hideOnly = false): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
-    this.intents.acknowledge(id, by, seen, outcome, this.opts.mayTrade(by))
+    this.intents.acknowledge(id, by, seen, outcome, !hideOnly && this.opts.mayTrade(by))
     return this.publishById(id)!
   }
 

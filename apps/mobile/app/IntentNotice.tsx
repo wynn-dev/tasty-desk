@@ -8,7 +8,7 @@ import { conn } from '../lib/conn'
 import { tradeGate } from '../lib/gate'
 import { isOpen, NO_RECORD } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { acknowledge, letGo, noRecord, recheck } from '../lib/orders'
+import { acknowledge, hide, letGo, noRecord, recheck } from '../lib/orders'
 import { openCancel } from '../lib/orderSheet'
 import type { SentAction } from '../lib/sent'
 import { useStore } from '../lib/store'
@@ -74,7 +74,8 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
           </button>
         ) : null}
         {canHide ? (
-          <button type="button" className="btn btnSm" disabled={busy} onClick={() => void act(acknowledge)} data-testid={`${testID}-hide`}>
+          // a button of its own for each, so that a tap never ends on the other one
+          <button key={releases ? 'dismiss' : 'hide'} type="button" className="btn btnSm" disabled={busy} onClick={() => void act(releases ? acknowledge : hide)} data-testid={`${testID}-hide`}>
             {releases ? 'I checked, dismiss' : 'Hide on this iPhone'}
           </button>
         ) : null}

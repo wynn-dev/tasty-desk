@@ -151,6 +151,34 @@ it('only a device that may send the close lifts the block of an unknown one, for
   expect((await close()).outcome).toBe('accepted')
 }, 30_000)
 
+it('hiding an unknown close never lifts its block, also when the device is given trade just before or just after; the warned dismissal does (simulator)', async () => {
+  const { lost, close, dismiss, blocked } = await lostClose()
+  const hide = (by: Awaited<ReturnType<typeof pairClient>>['client']) => by.call('intents.acknowledge', { intentId: lost.id, seen: shownVersion(lost), outcome: lost.outcome, hideOnly: true })
+  const phones = []
+  for (const given of ['before', 'after', 'never']) {
+    const phone = await pairClient(h!, ['read', 'preview'], 'ios')
+    h!.store.setTradeKey(phone.deviceId, 'a key')
+    const grant = () => h!.store.setPermissions(phone.deviceId, ['read', 'preview', 'trade'])
+    if (given === 'before') grant()
+    const seen = await hide(phone.client)
+    expect(seen).toMatchObject({ outcome: 'unknown', stillCounts: true })
+    if (given === 'after') grant()
+    await expect(close()).rejects.toThrow(blocked)
+    // Hidden there, unless it may trade now: then the notice is back, with its warning.
+    const now = await phone.client.call('intents.get', { intentId: lost.id })
+    expect(now.stillCounts).toBe(true)
+    expect(!!acknowledgement(now, phone.deviceId)).toBe(given === 'never')
+    phones.push(phone.client)
+  }
+  const [trader, , reader] = phones
+  await expect(trader.call('intents.acknowledge', { intentId: lost.id, hideOnly: 'yes' } as never)).rejects.toThrow('hideOnly must be true or false')
+  // Without trade not even the dismissal lifts it.
+  expect((await dismiss(reader)).stillCounts).toBe(true)
+  await expect(close()).rejects.toThrow(blocked)
+  expect((await dismiss(trader)).stillCounts).toBeUndefined()
+  expect((await close()).outcome).toBe('accepted')
+}, 30_000)
+
 it('a device that dismissed an unknown close before it might trade is shown it again once it may, and lifts the block then (simulator)', async () => {
   const { trader, traderId, lost, close, dismiss, blocked } = await lostClose()
   // The server looks for changed permissions now and then: two changes between two looks are none to it.

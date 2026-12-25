@@ -341,8 +341,8 @@ export interface Methods {
   'intents.list': { params: { accountNumber?: string; limit?: number; since?: number; unresolved?: boolean } | void; result: OrderIntent[] }
   /** look for evidence of an unknown outcome now */
   'intents.recheck': { params: { intentId: string }; result: OrderIntent }
-  /** the user saw the unknown-outcome warning or a cancel's result (kept, not erased); `seen` is the `broker.updatedAt` they were shown (0 without one), and without it no result is acknowledged; `outcome` is the one they were shown (an app's own "unknown" while an answer is lost counts), and any other one is unseen again */
-  'intents.acknowledge': { params: { intentId: string; seen?: number; outcome?: IntentOutcome }; result: OrderIntent }
+  /** the user saw the unknown-outcome warning or a cancel's result (kept, not erased); `seen` is the `broker.updatedAt` they were shown (0 without one), and without it no result is acknowledged; `outcome` is the one they were shown (an app's own "unknown" while an answer is lost counts), and any other one is unseen again; `hideOnly` hides it for this device and never lifts the block on another close */
+  'intents.acknowledge': { params: { intentId: string; seen?: number; outcome?: IntentOutcome; hideOnly?: boolean }; result: OrderIntent }
   'server.setReadOnly': { params: { readOnly: boolean }; result: ConnectionStatus }
   'devices.list': { params: void; result: DeviceInfo[] }
   'devices.grant': { params: { deviceId: string; permissions: DevicePermission[] }; result: DeviceInfo }

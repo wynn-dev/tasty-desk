@@ -10,6 +10,7 @@ import type {
   Position,
   Watchlist
 } from '../types'
+import { holdSecret } from '../blank'
 import { parseTickSizes } from '../orders'
 import { mapMarketMetricsResponse } from '../options/metrics'
 import type { MarketMetrics } from '../types'
@@ -430,6 +431,7 @@ export class TastyApi {
 
   async quoteToken(): Promise<{ token: string; url: string; level: string }> {
     const r = await this.t.request('GET', '/api-quote-tokens')
+    holdSecret('quote token', r.data.token)
     return { token: r.data.token, url: r.data['dxlink-url'], level: r.data.level }
   }
 

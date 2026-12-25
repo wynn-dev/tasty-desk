@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { chmodSync, existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { blankSecrets } from '@tasty-desk/core'
 import type { AgentAuditEntry, Candle, DeviceInfo, DevicePermission } from '@tasty-desk/core/types'
 import type { UserStateEntry } from '@tasty-desk/protocol'
 import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
@@ -282,7 +283,9 @@ export class Store {
     try {
       this.db.exec('PRAGMA busy_timeout = 5000')
       this.useWal()
-      this.db.exec('PRAGMA synchronous = FULL')
+      // secure_delete: a deleted row (a login removed by `tdsrv logout`) is
+      // overwritten with zeros in the file, not just unlinked.
+      this.db.exec('PRAGMA synchronous = FULL; PRAGMA secure_delete = ON')
       this.exclusive(() => {
         const empty = !this.db.query('SELECT 1 FROM sqlite_master LIMIT 1').get()
         if (world && !empty) this.refuseOther(world)
@@ -524,9 +527,37 @@ export class Store {
     this.bump('secrets_rev')
   }
 
+  /** The slots that hold a secret whose name starts with `prefix`. */
+  secretNames(prefix: string): string[] {
+    return (this.db.query('SELECT name FROM secrets ORDER BY name').all() as { name: string }[]).map((r) => r.name).filter((n) => n.startsWith(prefix))
+  }
+
   deleteSecret(name: string) {
     this.db.query('DELETE FROM secrets WHERE name = ?').run(name)
     this.bump('secrets_rev')
+  }
+
+  /**
+   * Makes what was deleted unreadable in the files too. `secure_delete` has
+   * zeroed the rows deleted by this version; the rebuild drops the free space,
+   * which may hold a login deleted by a version before it, and the checkpoint
+   * moves all of that into the database file and empties the write-ahead log,
+   * which held a copy. False when it could not finish: the disk is full, or
+   * another connection kept reading.
+   */
+  eraseDeleted(): boolean {
+    let done = true
+    try {
+      this.db.exec('PRAGMA temp_store = MEMORY; VACUUM;')
+    } catch {
+      done = false
+    }
+    try {
+      const r = this.db.query('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number } | null
+      return done && !r?.busy
+    } catch {
+      return false
+    }
   }
 
   // ------------------------------------------------------------ pairing codes
@@ -636,7 +667,7 @@ export class Store {
   audit(row: AuditRow) {
     this.db
       .query('INSERT INTO audit (time, actor, device_id, action, permission, args, outcome, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(new Date().toISOString(), row.actor, row.deviceId ?? null, row.action, row.permission ?? null, row.args ?? null, row.outcome, row.detail?.slice(0, 500) ?? null)
+      .run(new Date().toISOString(), row.actor, row.deviceId ?? null, row.action, row.permission ?? null, row.args != null ? blankSecrets(row.args) : null, row.outcome, row.detail != null ? blankSecrets(row.detail).slice(0, 500) : null)
   }
 
   recentAudit(actor: AuditRow['actor'] | undefined, limit = 20): (AgentAuditEntry & { actor: string; deviceId?: string })[] {

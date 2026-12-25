@@ -1836,6 +1836,29 @@ select.sell,
   color: var(--text);
   gap: 6px;
 }
+/* one exit a line: its name, its box, what it is worth */
+.form-grid.exits {
+  grid-template-columns: max-content minmax(64px, 96px) minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: center;
+}
+.exits > div,
+.form-grid.exits label {
+  display: contents;
+}
+.exit-worth {
+  font-variant-numeric: tabular-nums;
+}
+/* no room beside the box: under it */
+@container (max-width: 300px) {
+  .form-grid.exits {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+  .exits .exit-worth {
+    grid-column: 1 / -1;
+    text-align: right;
+  }
+}
 dl.facts {
   display: grid;
   grid-template-columns: 1fr auto;

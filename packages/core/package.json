@@ -12,6 +12,7 @@
     "./replaced": "./src/replaced.ts",
     "./pnl": "./src/pnl.ts",
     "./brackets": "./src/brackets.ts",
+    "./usualSize": "./src/usualSize.ts",
     "./agentSettings": "./src/agentSettings.ts",
     "./symbols": "./src/symbols.ts",
     "./orders": "./src/orders.ts",

@@ -23,6 +23,12 @@ function transport(steps: Step[]) {
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
 describe('HttpTransport mutations', () => {
+  it('does not interpret an order error as a token refusal', async () => {
+    const { t } = transport([() => json(400, { error_description: 'Invalid JWT' })])
+    await expect(t.request('POST', '/accounts/A/orders', { body: {} })).rejects.toMatchObject({ message: 'HTTP 400', uncertain: false })
+    expect(t.loginError).toBeNull()
+  })
+
   it('never retries a POST after a 401 (finding #3)', async () => {
     const { t, api } = transport([() => json(401, { error: { code: 'token_invalid', message: 'expired' } })])
     const err = await t.request('POST', '/accounts/A/orders', { body: {} }).catch((e) => e)
@@ -89,6 +95,24 @@ describe('HttpTransport reads', () => {
     expect(refused.loginError!.message).toBe(`tastytrade refused the stored login (HTTP ${status}). Run \`tdsrv login\` on the server.`)
   })
 
+
+  it.each([
+    [400, 'Invalid JWT'],
+    [401, 'Token lacks grant ID']
+  ] as const)('keeps the token refusal (%i) without retrying or repeating secrets: %s', async (status, reason) => {
+    const creds = { clientSecret: 'made-up-client-secret', refreshToken: 'made-up-refresh-token' }
+    let calls = 0
+    const t = new HttpTransport('sandbox', creds, () => {}, {
+      fetch: async () => {
+        calls++
+        return json(status, { error_code: 'invalid_grant', error_description: `${reason}: ${creds.refreshToken} ${creds.clientSecret}` })
+      }
+    })
+    const message = `${reason}: [refresh token hidden] [client secret hidden]`
+    await expect(t.accessToken()).rejects.toMatchObject({ message: `tastytrade refused the stored login (${message}). Run \`tdsrv login\` on the server.`, cause: { message } })
+    await expect(t.accessToken()).rejects.toBe(t.loginError)
+    expect(calls).toBe(1)
+  })
 
   it('retries a GET once with a fresh token after a 401', async () => {
     const { t, api } = transport([() => json(401, {}), () => json(200, { data: { ok: 1 } })])

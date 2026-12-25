@@ -416,7 +416,11 @@ async function cmdLogin(a: Args) {
     } catch (e) {
       out('failed')
       // The cause is what tastytrade said; the message itself is about a stored login.
-      throw new Error(`tastytrade refused these credentials: ${(((e as Error).cause ?? e) as Error).message}. Nothing was saved.`)
+      const reason = (((e as Error).cause ?? e) as Error).message
+      const hint = reason === 'Invalid JWT' || reason === 'Token lacks grant ID'
+        ? '\nThe refresh token looks wrong or cut off. Copy the whole token from Create Grant on my.tastytrade.com. Enter the client secret first, then the refresh token.'
+        : ''
+      throw new Error(`tastytrade refused these credentials: ${reason}. Nothing was saved.${hint}`)
     }
   }
   const store = openStore(a, { ...cfg, env })

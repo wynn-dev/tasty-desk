@@ -30,6 +30,7 @@ export function installEchoBroker() {
     if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return real(input, init)
     if (url.hostname !== API) throw new Error(`test: no request leaves this machine (${url.host})`)
     if (url.pathname === '/oauth/token') {
+      if (process.env.TDSRV_TEST_TOKEN_ERROR) return Response.json(JSON.parse(process.env.TDSRV_TEST_TOKEN_ERROR), { status: 400 })
       const body = String(init?.body)
       if (String(JSON.parse(body).refresh_token).startsWith(REFUSED)) return refuse(401, `Grant refused for request ${body}`)
       broker.accessTokens.push(`made-up-access-token-${broker.accessTokens.length + 1}-0123456789abcdef`)

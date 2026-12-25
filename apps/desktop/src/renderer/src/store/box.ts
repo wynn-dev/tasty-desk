@@ -14,6 +14,6 @@ export class Box<T> {
     return () => this.ls.delete(l)
   }
   use(): T {
-    return useSyncExternalStore(this.subscribe, this.get)
+    return useSyncExternalStore(this.subscribe, this.get, this.get)
   }
 }

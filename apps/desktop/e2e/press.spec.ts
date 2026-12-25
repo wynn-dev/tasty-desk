@@ -153,7 +153,8 @@ async function ordersWith(page: Page, prices: number[]) {
   for (const p of prices) ids.push(await place(page, 'MSFT', p))
   await showTab(page, 'Orders')
   const orders = panel(page, 'orders')
-  const row = (n: number) => orders.locator('tbody tr', { hasText: 'MSFT' }).nth(n)
+  // not one that ended and only stays until the pointer leaves the list
+  const row = (n: number) => orders.locator('tbody tr:not(.dim)', { hasText: 'MSFT' }).nth(n)
   await expect(row(prices.length - 1)).toBeVisible()
   return { ids, orders, row, before: prices.map((p) => `place ${p}`) }
 }
@@ -198,7 +199,7 @@ for (const press of ['double click', 'held Enter'] as const)
     const { orders, row, ids, before } = await ordersWith(page, [1, 3, 4])
     const twice = press === 'double click' ? doubleClick : heldEnter
     const cancel = (n: number) => row(n).getByRole('button', { name: 'Cancel', exact: true })
-    const rows = orders.locator('tbody tr', { hasText: 'MSFT' })
+    const rows = orders.locator('tbody tr:not(.dim)', { hasText: 'MSFT' })
     const dialog = page.getByRole('alertdialog')
     const single = dialog.getByRole('button', { name: 'Cancel order', exact: true })
     await twice(page, cancel(0), () => expect(single).toBeEnabled(), single)

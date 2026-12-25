@@ -350,5 +350,6 @@ export function useThrottledQuotes(symbols: string[], ms = 250): number {
     },
     [key, ms]
   )
-  return useSyncExternalStore(subscribe, () => version.current)
+  const now = () => version.current
+  return useSyncExternalStore(subscribe, now, now)
 }

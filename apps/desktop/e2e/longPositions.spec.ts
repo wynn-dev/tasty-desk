@@ -145,21 +145,23 @@ test('a press on Cancel while other orders change asks about the order that was 
   await page.mouse.down()
   await trade('QAA', 'Buy to Open', 1)
   await expect.poll(() => page.evaluate(async () => (await window.tasty.accountSnapshot()).orders.map((o) => o.status).sort())).toEqual(['Filled', 'Live', 'Live', 'Live'])
-  await expect(orders.locator('tbody tr')).toHaveCount(3)
+  await expect(orders.locator('tbody tr:not(.dim)')).toHaveCount(3)
   await page.mouse.up()
   await expect(dialog).toContainText('QAB')
   await expect(dialog).not.toContainText('QAC')
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 
-  // a new one comes above it: another row is under the pointer at the release
+  // a new one, first in the list, waits below while the pointer is here: the pressed row stays under it
   await cancel(ids[1]).hover()
+  const at = (await cancel(ids[1]).boundingBox())!
   await page.mouse.down()
   const added = await order('QAD')
   await expect(cancel(added)).toBeVisible()
+  await expect.poll(async () => (await cancel(ids[1]).boundingBox())!.y).toBe(at.y)
   await page.mouse.up()
-  await page.waitForTimeout(300)
-  await expect(dialog).toHaveCount(0)
+  await expect(dialog).toContainText('QAB')
+  await expect(dialog).not.toContainText('QAD')
 })
 
 test('scroll place and focus survive an update, and a scroll away from the focus; Tab goes on to the next row', async () => {

@@ -46,19 +46,30 @@ export const closeOrder = (p: Position, color: LinkColor): Omit<StagedOrder, 'id
 /** Closing what the account holds of a symbol; nothing when it holds none. */
 export function closeItem(link: LinkColor, symbol: string): MenuItem | false {
   const p = accountBox.get().positions.find((x) => x.symbol === symbol)
-  return !!p?.quantity && {
-    label: 'Close position in ticket',
-    hint: `${p.quantity > 0 ? 'sell' : 'buy'} ${fmtQty(Math.abs(p.quantity))}`,
-    disabled: !freshnessBox.get().live || p.stale ? 'Waiting for live account data: a cached position cannot be closed from here' : undefined,
-    act: () => fillTicket(closeOrder(p, link))
-  }
+  return !!p?.quantity && closeThis(p, link)
 }
+export const closeThis = (p: Position, link: LinkColor): MenuItem => ({
+  label: 'Close position in ticket',
+  hint: `${p.quantity > 0 ? 'sell' : 'buy'} ${fmtQty(Math.abs(p.quantity))}`,
+  disabled: !freshnessBox.get().live || p.stale ? 'Waiting for live account data: a cached position cannot be closed from here' : undefined,
+  act: () => fillTicket(closeOrder(p, link))
+})
+
+/** Fills the ticket with a new order for one symbol, at its usual size. */
+export const fillNew = (color: LinkColor, instrument: Instrument, side: 'buy' | 'sell', at: Pick<StagedOrder, 'price' | 'stop'> = {}) =>
+  fillTicket({ color, replace: true, usualSize: true, legs: [{ instrument, side, ratio: 1 }], ...at })
 
 /** Opens the list of columns the panel around `at` has a button for. */
 export const columnsItem = (at: Element): MenuItem => {
   const button = at.closest('.panel')?.querySelector<HTMLElement>('.col-picker > button[aria-expanded]')
   return { label: 'Choose columns…', act: () => button?.getAttribute('aria-expanded') !== 'true' && button?.click() }
 }
+
+/** The menu of a column's heading. `hide`: absent for one that always stays. */
+export const columnMenu = (at: Element, name = 'Columns', hide?: () => void): MenuView => ({
+  title: name,
+  items: [!!hide && { label: 'Hide this column', act: hide }, columnsItem(at)]
+})
 
 /** Shows a symbol in the chart or chain linked to this panel: the one there is, in whichever window, or a new one. */
 export async function showIn(kind: PanelKind, link: LinkColor, symbol: string) {

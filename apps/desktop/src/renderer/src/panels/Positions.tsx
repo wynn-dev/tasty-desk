@@ -1,16 +1,19 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react'
 import { nameOf } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
 import { newYorkDate } from '@tasty-desk/core/pnl'
+import { bare, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { ActButton } from '../components/ActButton'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
+import { openMenu, tableKeys } from '../components/ContextMenu'
 import { useRowWindow } from '../components/rowWindow'
-import { fmtMoney, signClass } from '../format'
-import { linkTo, stageOrder, useAccount, useFreshness } from '../store/app'
+import { fmtMoney, fmtQty, signClass } from '../format'
+import { accountBox, linkTo, stageOrder, useAccount, useFreshness } from '../store/app'
 import { positionColumns } from '../store/columns'
 import { usePositionTotals } from '../store/positionTotals'
 import { getQuote, subscribeQuote, useThrottledQuotes } from '../store/quotes'
+import { copyItems } from '../tableText'
 import { POSITION_COLUMNS, POSITION_GROUPS, positionFigures, type PositionColumn } from './positionColumns'
 import type { PanelProps } from './types'
 
@@ -27,10 +30,11 @@ interface RowProps {
   today: string
   onClose: (p: Position) => void
   onSelect: (p: Position) => void
+  onMenu: (e: MouseEvent, p: Position) => void
   live: boolean
 }
 
-const Row = memo(function Row({ p, columns, today, onClose, onSelect, live }: RowProps) {
+const Row = memo(function Row({ p, columns, today, onClose, onSelect, onMenu, live }: RowProps) {
   const row = useRef<HTMLTableRowElement>(null)
 
   useLayoutEffect(() => {
@@ -70,7 +74,7 @@ const Row = memo(function Row({ p, columns, today, onClose, onSelect, live }: Ro
 
   return (
     // A press crossing from Close into another cell clicks their common ancestor (the row).
-    <tr ref={row} className={p.stale ? 'not-current' : undefined} onClick={(e) => (e.target as Element).closest('td:not(.actions)') && onSelect(p)}>
+    <tr ref={row} tabIndex={-1} className={p.stale ? 'not-current' : undefined} onContextMenu={(e) => onMenu(e, p)} onClick={(e) => (e.target as Element).closest('td:not(.actions)') && onSelect(p)}>
       <td className="sym" title={p.symbol}>
         {nameOf(p.symbol, p.instrumentType)}
       </td>
@@ -234,17 +238,49 @@ export function Positions({ params, update }: PanelProps) {
 
   const close = useCallback((p: Position) => {
     if (!live) return
-    const instrument = { symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? p.symbol }
-    stageOrder(
-      {
-        color: params.link,
-        replace: true,
-        legs: [{ instrument, side: p.quantity > 0 ? 'sell' : 'buy', ratio: Math.abs(p.quantity) }],
-        source: { kind: 'close', positionKey: p.key, quantity: p.quantity }
-      },
-      (taken) => setNoTicket(!taken)
-    )
+    stageOrder(closeOrder(p, params.link), (taken) => setNoTicket(!taken))
   }, [live, params.link])
+
+  /** the table as it is on screen, for what is copied: most rows of a long one are not drawn */
+  const shown = useRef({ lines, columns, today })
+  shown.current = { lines, columns, today }
+  const cells = (p: Position) => [nameOf(p.symbol, p.instrumentType), ...shown.current.columns.map((c) => c.text(positionFigures(p, getQuote(p.streamerSymbol), shown.current.today)))]
+  const table = () => [['Symbol', ...shown.current.columns.map((c) => c.head)], ...shown.current.lines.flatMap((l) => (typeof l === 'string' ? [] : [cells(l)]))]
+
+  // About the position as the account has it now, wherever its row went meanwhile.
+  const onMenu = useCallback((e: MouseEvent, { key, accountNumber, symbol, instrumentType }: Position) => {
+    const title = nameOf(symbol, instrumentType)
+    openMenu(e, () => {
+      const p = accountBox.get().positions.find((x) => x.key === key && x.accountNumber === accountNumber)
+      if (!p?.quantity) return `${title} is no longer among your positions.`
+      const long = p.quantity > 0
+      const instrument = bare(p.symbol, p.instrumentType, p.streamerSymbol)
+      return {
+        title,
+        detail: `${long ? 'long' : 'short'} ${fmtQty(Math.abs(p.quantity))}`,
+        items: [
+          closeThis(p, params.link),
+          { label: 'Add to position in ticket', hint: long ? 'buy' : 'sell', act: () => fillNew(params.link, instrument, long ? 'buy' : 'sell') },
+          'line',
+          ...showItems(params.link, p.underlying || p.symbol),
+          watchItem(instrument),
+          'line',
+          copyItem(p.symbol),
+          ...copyItems(() => cells(p), table)
+        ]
+      }
+    })
+  }, [params.link])
+  const onGroupMenu = (e: MouseEvent, underlying: string) =>
+    openMenu(e, () =>
+      !accountBox.get().positions.some((p) => (p.underlying || p.symbol) === underlying)
+        ? `${underlying} is no longer among your positions.`
+        : { title: underlying, items: [...showItems(params.link, underlying), watchItem(bare(underlying)), 'line', copyItems(() => [], table)[1]] }
+    )
+  const onHeadMenu = (e: MouseEvent, c?: PositionColumn) => {
+    const at = e.currentTarget
+    openMenu(e, () => columnMenu(at, c?.name, c && (() => positionColumns.set(shown.current.columns.flatMap((x) => (x.id === c.id ? [] : [x.id]))))))
+  }
 
   return (
     <div className="panel">
@@ -275,12 +311,12 @@ export function Positions({ params, update }: PanelProps) {
         <Empty>No open positions</Empty>
       ) : (
         <div className="scroll" ref={list}>
-          <table className="grid positions">
+          <table className="grid positions" {...tableKeys}>
             <thead>
               <tr>
-                <th>Symbol</th>
+                <th onContextMenu={(e) => onHeadMenu(e)}>Symbol</th>
                 {columns.map((c) => (
-                  <th key={c.id} className="num" title={c.title}>
+                  <th key={c.id} className="num" title={c.title} onContextMenu={(e) => onHeadMenu(e, c)}>
                     {c.head}
                   </th>
                 ))}
@@ -297,13 +333,13 @@ export function Positions({ params, update }: PanelProps) {
                   )
                 const l = lines[r.at]
                 return typeof l === 'string' ? (
-                  <tr key={keys[r.at]} className="group-row">
+                  <tr key={keys[r.at]} tabIndex={-1} className="group-row" onContextMenu={(e) => onGroupMenu(e, l)}>
                     <td colSpan={columns.length + 2}>
                       <span>{l}</span>
                     </td>
                   </tr>
                 ) : (
-                  <Row key={keys[r.at]} p={l} columns={columns} today={today} onClose={close} onSelect={select} live={canClose(l)} />
+                  <Row key={keys[r.at]} p={l} columns={columns} today={today} onClose={close} onSelect={select} onMenu={onMenu} live={canClose(l)} />
                 )
               })}
             </tbody>

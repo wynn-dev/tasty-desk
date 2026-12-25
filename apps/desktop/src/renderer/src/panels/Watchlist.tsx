@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Instrument, Quote, WatchItem } from '@shared/types'
+import { nameOfSymbol } from '@shared/symbols'
 import { mergeImported, newListError, renamedTo, type WatchlistEdit } from '@shared/watchlists'
+import { bare, closeItem, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
 import {
   COLOR_CELL,
@@ -18,12 +20,14 @@ import {
 } from '../components/canvasGrid'
 import { bindCanvasPress } from '../components/canvasPress'
 import { ColumnPicker } from '../components/ColumnPicker'
+import { atMenuPlace, menuPlace, openMenu } from '../components/ContextMenu'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { useLook } from '../look'
 import { setLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
 import { watchlistColumns } from '../store/columns'
 import { getQuote, onQuoteFlush, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
+import { copyItems, rowsText } from '../tableText'
 import type { BaseParams, PanelProps } from './types'
 import { layoutCols, WATCHLIST_COLUMNS, type ColSpec, type TextWidths, type WatchlistColumnId } from './watchlistLayout'
 
@@ -82,6 +86,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       return false
     }
   }
+  const removeSymbol = (item: WatchItem) => current && void edit({ op: 'remove', list: current.name, symbol: item.symbol })
   const add = (inst: Instrument) => void edit({ op: 'add', list: current?.name ?? 'Main', item: toItem(inst) })
 
   useEffect(() => {
@@ -146,8 +151,53 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     relayoutRef.current()
   }, [columns])
 
+  const shown = useRef({ items, visible, removeSymbol })
+  shown.current = { items, visible, removeSymbol }
+  /** a row as it is drawn, for what is copied */
+  const cells = (item: WatchItem) => ['sym' as const, ...shown.current.visible].map((id) => watchText(id, item.symbol, getQuote(item.streamerSymbol)))
+  const table = () => [['Symbol', ...WATCHLIST_COLUMNS.filter((c) => shown.current.visible.includes(c.id)).map((c) => c.name)], ...shown.current.items.map(cells)]
+
+  /** On a row, or without one on a heading. About the symbol in its list, wherever its row goes meanwhile. */
+  const onMenu = (e: MouseEvent, item?: WatchItem, column?: ColSpec['id']) => {
+    if (!item) {
+      const at = e.target as Element
+      const c = WATCHLIST_COLUMNS.find((c) => c.id === column)
+      return openMenu(e, () => columnMenu(at, column === 'sym' ? 'Symbol' : c?.name, c && (() => watchlistColumns.set(watchlistColumns.get().filter((id) => id !== c.id)))))
+    }
+    const list = current!.name
+    const { symbol } = item
+    const instrument = bare(symbol, item.instrumentType, item.streamerSymbol)
+    openMenu(e, () => {
+      const now = watchlistsBox.get()
+      if (!now.lists.find((l) => l.name === list)?.items.some((i) => i.symbol === symbol)) return `${nameOfSymbol(symbol)} is no longer in ${list}.`
+      return {
+        title: nameOfSymbol(symbol),
+        items: [
+          { label: 'Buy in ticket', act: () => fillNew(params.link, instrument, 'buy') },
+          { label: 'Sell in ticket', act: () => fillNew(params.link, instrument, 'sell') },
+          closeItem(params.link, symbol),
+          'line',
+          ...showItems(params.link, symbol),
+          'line',
+          watchItem(instrument, list),
+          { label: `Remove from ${list}`, disabled: now.locked, act: () => shown.current.removeSymbol(item) },
+          'line',
+          copyItem(symbol),
+          ...copyItems(() => cells(item), table)
+        ]
+      }
+    })
+  }
+  const menuRef = useRef(onMenu)
+  menuRef.current = onMenu
+
   /** ↑ and ↓ pick the row above or below the picked one, as a click on it would; from no row, the first or the last. */
   const onKey = (e: React.KeyboardEvent) => {
+    if (e.metaKey && e.key === 'c' && !e.altKey && !e.ctrlKey && !e.shiftKey) {
+      const picked = items.find((i) => i.symbol === selectedSymRef.current)
+      if (picked) tasty.copyText(rowsText([cells(picked)]))
+      return
+    }
     if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     // Without a link no row is ever picked: the keys scroll.
     if (params.link === 'none' || !items.length) return
@@ -155,12 +205,15 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     const down = e.key === 'ArrowDown'
     const at = items.findIndex((i) => i.symbol === selectedSymRef.current)
     const r = at < 0 ? (down ? 0 : items.length - 1) : Math.min(items.length - 1, Math.max(0, at + (down ? 1 : -1)))
-    // The whole row comes into view, below the heading.
+    showRow(r)
+    if (r !== at) pickRow(items[r])
+  }
+  /** The whole row comes into view, below the heading. */
+  const showRow = (r: number) => {
     const box = scrollRef.current!
     const { row: ROW_H, head: HEADER_H } = getGridTheme()
     const top = r * ROW_H
     box.scrollTop = Math.min(top, Math.max(box.scrollTop, top + HEADER_H + ROW_H - box.clientHeight))
-    if (r !== at) pickRow(items[r])
   }
   const pickRow = ({ symbol, instrumentType, streamerSymbol }: WatchItem) => setLinked(params.link, { symbol, instrumentType, streamerSymbol })
 
@@ -331,10 +384,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         }
       }
 
-      const ref = q?.prevClose
-      const last = q?.last ?? (q?.bid !== undefined && q?.ask !== undefined ? (q.bid + q.ask) / 2 : undefined)
-      const chg = last !== undefined && ref ? last - ref : q?.change
-      const pct = chg !== undefined && ref ? chg / ref : undefined
+      const { chg } = moveOf(q)
       const dir = chg === undefined || !Number.isFinite(chg) ? 0 : Math.sign(chg)
       const dirColor = dir === 0 ? theme.text : dir > 0 ? theme.up : theme.down
       const dirColorRow = dir === 0 ? COLOR_TEXT : dir > 0 ? COLOR_UP : COLOR_DOWN
@@ -363,7 +413,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           continue
         }
 
-        let txt = '—'
+        const txt = watchText(c.id, item.symbol, q)
         let color = theme.text
         let colorRow = COLOR_TEXT
         let bold = false
@@ -374,59 +424,50 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         switch (c.id) {
           case 'sym':
             slot = 0
-            txt = item.symbol
             bold = true
             own = theme.symBg && isSelected ? theme.accent : theme.symBg
             color = theme.symInk
             break
           case 'last':
             slot = 1
-            txt = fmtPrice(last)
             color = dirColor
             colorRow = dirColorRow
             fDir = flashDir[base]
             break
           case 'chg':
             slot = 2
-            txt = fmtSigned(chg)
             color = dirColor
             colorRow = dirColorRow
             own = dir > 0 ? theme.upCell : dir < 0 ? theme.downCell : ''
             break
           case 'pct':
             slot = 3
-            txt = fmtPct(pct)
             color = dirColor
             colorRow = dirColorRow
             own = dir > 0 ? theme.upCell : dir < 0 ? theme.downCell : ''
             break
           case 'bid':
             slot = 4
-            txt = fmtPrice(q?.bid)
             own = theme.bidBg
             fDir = flashDir[base + 1]
             break
           case 'ask':
             slot = 5
-            txt = fmtPrice(q?.ask)
             own = theme.askBg
             fDir = flashDir[base + 2]
             break
           case 'vol':
             slot = 6
-            txt = fmtInt(q?.volume)
             color = theme.muted
             colorRow = COLOR_MUTED
             break
           case 'high':
             slot = 7
-            txt = q?.high !== undefined ? q.high.toFixed(2) : '—'
             color = theme.muted
             colorRow = COLOR_MUTED
             break
           case 'low':
             slot = 8
-            txt = q?.low !== undefined ? q.low.toFixed(2) : '—'
             color = theme.muted
             colorRow = COLOR_MUTED
             break
@@ -647,10 +688,31 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       return {
         key: JSON.stringify([item.symbol, item.instrumentType, remove]),
         act: () => {
-          if (remove && current) void edit({ op: 'remove', list: current.name, symbol: item.symbol })
+          if (remove) removeSymbol(item)
           else pickRow(item)
         }
       }
+    }
+
+    /** the picked symbol's row, or without one the first that is all in view */
+    const keyRow = () => {
+      const picked = items.findIndex((i) => i.symbol === selectedSymRef.current)
+      return picked < 0 ? Math.min(n - 1, Math.ceil(scrollEl.scrollTop / ROW_H)) : picked
+    }
+    menuPlace(scrollEl, canvas, (pointer) => {
+      const r = keyRow()
+      if (pointer && items[r].symbol !== selectedSymRef.current) return
+      showRow(r)
+      const box = canvas.getBoundingClientRect()
+      return { x: box.left + PAD_X, y: box.top + HEADER_H + (r + 0.5) * ROW_H - scrollEl.scrollTop }
+    })
+    const onContextMenu = (e: MouseEvent) => {
+      if (atMenuPlace()) return menuRef.current(e, items[keyRow()])
+      onMove(e)
+      const box = canvas.getBoundingClientRect()
+      const r = rowAt(e.clientY)
+      if (r >= 0) menuRef.current(e, items[r])
+      else if (e.clientY < box.top + HEADER_H) menuRef.current(e, undefined, cols.find((c) => e.clientX - box.left < c.x + c.w)?.id)
     }
 
     // Expose read-only inspection handle for tests/startup probe (mirrors Chart's __engine).
@@ -670,6 +732,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
     canvas.addEventListener('mousemove', onMove)
     canvas.addEventListener('mouseleave', onLeave)
+    canvas.addEventListener('contextmenu', onContextMenu)
     const unbind = bindCanvasPress(canvas, pick, onLeave)
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
@@ -684,6 +747,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       scrollEl.removeEventListener('scroll', onScroll)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mouseleave', onLeave)
+      canvas.removeEventListener('contextmenu', onContextMenu)
       unbind()
       ro.disconnect()
     }
@@ -779,6 +843,36 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       )}
     </div>
   )
+}
+
+/** The last price, or the middle without one, and how far it is from the close before. */
+function moveOf(q: Quote | undefined) {
+  const ref = q?.prevClose
+  const last = q?.last ?? (q?.bid !== undefined && q?.ask !== undefined ? (q.bid + q.ask) / 2 : undefined)
+  const chg = last !== undefined && ref ? last - ref : q?.change
+  return { last, chg, pct: chg !== undefined && ref ? chg / ref : undefined }
+}
+
+/** What a cell says. */
+function watchText(id: 'sym' | WatchlistColumnId, symbol: string, q: Quote | undefined): string {
+  switch (id) {
+    case 'sym':
+      return symbol
+    case 'last':
+      return fmtPrice(moveOf(q).last)
+    case 'chg':
+      return fmtSigned(moveOf(q).chg)
+    case 'pct':
+      return fmtPct(moveOf(q).pct)
+    case 'bid':
+    case 'ask':
+      return fmtPrice(q?.[id])
+    case 'vol':
+      return fmtInt(q?.volume)
+    case 'high':
+    case 'low':
+      return q?.[id]?.toFixed(2) ?? '—'
+  }
 }
 
 function toItem(i: Instrument): WatchItem {

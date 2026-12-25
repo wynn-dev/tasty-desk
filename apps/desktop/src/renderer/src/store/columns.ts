@@ -31,6 +31,7 @@ function columnChoice<Id extends string>(key: string, normalize: (saved: unknown
   return {
     /** The chosen columns in display order; the same array until the choice changes. */
     use: () => useSyncExternalStore(subscribe, read),
+    get: read,
     /** `undefined` goes back to the default columns. They are saved as a choice: a deletion made offline is lost when the app quits. */
     set: (ids: readonly Id[] | undefined) => {
       setUserState(key, normalize(ids))

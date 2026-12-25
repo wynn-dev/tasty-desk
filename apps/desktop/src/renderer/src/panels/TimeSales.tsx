@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { instrumentTypeOfSymbol, nameOfSymbol } from '@shared/symbols'
-import { bare, copyItem, fillTicket, showItems, watchItem } from '../actions'
+import { bare, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
 import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
@@ -363,7 +363,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     // as exact as the ticket will have it
     const price = fmtPrice(print.price, priceDecimals(print.price, 8))
     const instrument = linked ?? bare(symbol, instrumentTypeOfSymbol(symbol), streamer)
-    const fill = (side: 'buy' | 'sell') => fillTicket({ color: params.link, replace: true, legs: [{ instrument, side, ratio: 1 }], price: print.price })
+    const fill = (side: 'buy' | 'sell') => fillNew(params.link, instrument, side, { price: print.price })
     openMenu(e, () =>
       now.current !== symbol ? `Time & Sales now shows ${now.current ?? 'nothing'}.` : {
         title: `${nameOfSymbol(symbol)} ${price}`,

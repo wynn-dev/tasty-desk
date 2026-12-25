@@ -17,13 +17,19 @@ function shownRows(table: HTMLTableElement, rows: Iterable<HTMLTableRowElement>)
   return [...rows].filter((tr) => !heads || tr.cells.length === heads.length).map(cells)
 }
 
+/** For a table that draws only some of its rows, or draws them itself. */
+export const copyItems = (row: () => string[], table: () => string[][]): MenuItem[] => [
+  { label: 'Copy row', hint: '⌘C', act: () => tasty.copyText(rowsText([row()])) },
+  { label: 'Copy table', act: () => tasty.copyText(rowsText(table())) }
+]
+
+/** The cells of one row of an HTML table; none for what is not a row of it, as a group's name. */
+export const rowCells = (tr: HTMLTableRowElement): string[] | undefined => shownRows(tr.closest('table')!, [tr])[0]
+
 /** "Copy row" and "Copy table" for a row of an HTML table. */
 export function copyTableItems(row: Element | undefined): MenuItem[] {
   const tr = row as HTMLTableRowElement | undefined
   const table = tr?.closest('table')
   if (!tr || !table) return []
-  return [
-    { label: 'Copy row', hint: '⌘C', act: () => tasty.copyText(rowsText(shownRows(table, [tr]))) },
-    { label: 'Copy table', act: () => tasty.copyText(rowsText(shownRows(table, table.rows))) }
-  ]
+  return copyItems(() => rowCells(tr) ?? [], () => shownRows(table, table.rows))
 }

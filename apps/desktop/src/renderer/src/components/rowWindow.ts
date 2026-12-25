@@ -11,8 +11,8 @@ export type Drawn = { at: number } | { after: string; height: number }
 
 /**
  * Which rows of a long table to draw: those in view and a few around them.
- * Also always the one with the focus, and the rows Tab can go to next: the
- * nearest before and after it, and the first and the last of all. So Tab goes
+ * Also always the one with the focus, its neighbours, for the arrows, and the rows Tab can go to next:
+ * the nearest before and after it, and the first and the last of all. So Tab goes
  * from row to row as if all were drawn, and the focus survives a scroll.
  * `stops` says whether Tab stops in a row: not at a heading, or where the button is off.
  *
@@ -39,7 +39,7 @@ export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[],
     return i
   }
   const always = new Set([0, keys.length - 1, stop(0, 1), stop(keys.length - 1, -1)])
-  if (focus >= 0) for (const i of [focus, stop(focus - 1, -1), stop(focus + 1, 1)]) always.add(i)
+  if (focus >= 0) for (const i of [focus - 1, focus, focus + 1, stop(focus - 1, -1), stop(focus + 1, 1)]) always.add(i)
   const rows: Drawn[] = []
   let last = ''
   let left = 0

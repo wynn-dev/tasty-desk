@@ -3,7 +3,7 @@ import { quoteMid } from '@shared/orders'
 import { CHAIN_COLUMNS, chainMarks, chosenExpiration, easternDateOf, expirationKey, expirationMarks, expirationViews, isFixedColumn, legMarksOn, metricsIvFor, nearestStrikeIndex, type ChainColumn, type ChainColumnId, type ExpirationChoice, type LegMark } from '@shared/options'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain as Chain, Quote } from '@shared/types'
 import { nameOfSymbol } from '@shared/symbols'
-import { bare, closeItem, columnsItem, copyItem, fillTicket, watchItem } from '../actions'
+import { bare, closeItem, columnMenu, copyItem, fillTicket, watchItem } from '../actions'
 import { tasty } from '../api'
 import { getGridTheme } from '../components/canvasGrid'
 import { ColumnPicker } from '../components/ColumnPicker'
@@ -310,13 +310,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       const at = e.target as Element
       if (!s) {
         const fixed = !!column && isFixedColumn(column.id)
-        return openMenu(e, () => ({
-          title: column?.name ?? 'Columns',
-          items: [
-            column && !fixed && { label: 'Hide this column', act: () => chainColumns.set(now.current.columns.filter((c) => c !== column.id)) },
-            columnsItem(at)
-          ]
-        }))
+        return openMenu(e, () => columnMenu(at, column?.name, column && !fixed ? () => chainColumns.set(now.current.columns.filter((c) => c !== column.id)) : undefined))
       }
       const fill = (kind: Right, side: 'buy' | 'sell', append = false) => {
         const o = now.current.order(s, kind, side, append)

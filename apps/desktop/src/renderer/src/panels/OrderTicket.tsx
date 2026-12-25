@@ -326,7 +326,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const { size, from } = startSize(
       legs.map((l) => {
         const [action, held] = [legAction(l, legs.length === 1), positionQty(l.instrument.symbol)]
-        return { instrumentType: l.instrument.instrumentType, ratio: l.ratio, held: action.endsWith('to Open') ? 0 : Math.max(0, isBuy(action) ? -held : held) }
+        return { symbol: l.instrument.symbol, instrumentType: l.instrument.instrumentType, ratio: l.ratio, held: action.endsWith('to Open') ? 0 : Math.max(0, isBuy(action) ? -held : held) }
       }),
       usual
     )

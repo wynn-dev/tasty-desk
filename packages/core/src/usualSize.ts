@@ -1,15 +1,30 @@
 // The size a new order starts with: that of the last order of its kind that
-// opened something. Every kind has its own; a mix of kinds has none.
+// opened something. Every kind has its own; a mix of kinds has none. Shares are
+// one kind and stock options another. Every futures product is its own, and so
+// are the options on it: 10 /MES are the money of one /ES.
 import { partsOf } from './orderWords'
 import { spreadUnits } from './pricing'
+import { parseFutureContract } from './symbols'
 import type { InstrumentType, OrderIntent } from './types'
 
-const KINDS: Partial<Record<InstrumentType, SizeKind>> = { Equity: 'stock', 'Equity Option': 'option', 'Future Option': 'option', Future: 'future' }
-export type SizeKind = 'stock' | 'option' | 'future'
+/** `/MES`: that future in any month. `./MES`: the options on it. */
+export type SizeKind = 'stock' | 'option' | `/${string}` | `./${string}`
 export type UsualSizes = Partial<Record<SizeKind, number>>
 
-function kindOf(legs: { instrumentType: InstrumentType }[]): SizeKind | undefined {
-  const [kind, ...others] = new Set(legs.map((l) => KINDS[l.instrumentType]))
+type Contract = { symbol: string; instrumentType: InstrumentType }
+
+function legKind({ symbol, instrumentType }: Contract): SizeKind | undefined {
+  if (instrumentType === 'Equity') return 'stock'
+  if (instrumentType === 'Equity Option') return 'option'
+  // a future option starts with its future: `./ESZ2 E1AZ2 221205P3720`
+  const option = instrumentType === 'Future Option'
+  if (!option && instrumentType !== 'Future') return undefined
+  const future = parseFutureContract(option ? symbol.slice(1).split(' ')[0] : symbol)
+  return future ? `${option ? './' : '/'}${future.product}` : undefined
+}
+
+function kindOf(legs: Contract[]): SizeKind | undefined {
+  const [kind, ...others] = new Set(legs.map(legKind))
   return others.length ? undefined : kind
 }
 
@@ -34,7 +49,7 @@ export function sentSize(i: OrderIntent): UsualSizes | undefined {
  * the leg's contract the account holds that this leg would close, 0 when it
  * opens. Never more than that is offered for closing.
  */
-export function startSize(legs: { instrumentType: InstrumentType; ratio: number; held: number }[], usual: UsualSizes): { size: number; from?: 'last' | 'held' } {
+export function startSize(legs: (Contract & { ratio: number; held: number })[], usual: UsualSizes): { size: number; from?: 'last' | 'held' } {
   const kind = kindOf(legs)
   const last = kind && usual[kind]
   if (!last) return { size: 1 }
@@ -46,9 +61,9 @@ export function startSize(legs: { instrumentType: InstrumentType; ratio: number;
 export function readSizes(stored: unknown): UsualSizes {
   const sizes: UsualSizes = {}
   if (!stored || typeof stored !== 'object') return sizes
-  for (const kind of new Set(Object.values(KINDS))) {
-    const v = (stored as Record<string, unknown>)[kind]
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0 && (kind === 'stock' || Number.isInteger(v))) sizes[kind] = v
+  for (const [kind, v] of Object.entries(stored)) {
+    if (!/^(stock|option|\.?\/[A-Z0-9]+)$/.test(kind)) continue
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0 && (kind === 'stock' || Number.isInteger(v))) sizes[kind as SizeKind] = v
   }
   return sizes
 }

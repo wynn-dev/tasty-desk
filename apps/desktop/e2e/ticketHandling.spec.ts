@@ -107,12 +107,18 @@ test('a new order starts with the size last sent of its kind, Day, also after a 
   await clickCalls(page, [{ strike: 1, side: 'buy' }, { strike: 2, side: 'sell' }])
   await expect(t.qty).toHaveValue('3')
   await expect(t.review).toContainText('BUY 3 SPY')
-  // a future too, and its size is no share's
+  // every future has its own: ten /MES are one /ES, so /ES starts at one
   await pick(t, '/MES')
   await expect(t.qty).toHaveValue('1')
-  await send(t, '2', '5000')
-  await pick(t, '/CL')
-  await expect(t.qty).toHaveValue('2')
+  await send(t, '10', '5000')
+  await expect(t.ticket.locator('.ok-box')).toContainText('Sent')
+  await pick(t, '/ES')
+  await expect(t.qty).toHaveValue('1')
+  await expect(t.size).toHaveText('Quantity')
+  await expect(t.review).toContainText('BUY 1 /ES')
+  await pick(t, '/MES')
+  await expect(t.qty).toHaveValue('10')
+  await expect(t.size).toHaveText('Quantity as last sent')
 
   await a.close({ keepHome: true, keepServer: true })
   page = await open({ server, home: a.home })

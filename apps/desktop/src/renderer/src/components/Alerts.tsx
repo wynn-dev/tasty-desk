@@ -259,7 +259,7 @@ function NewAlert({ on: first }: { on?: On }) {
       : !ready || price === last
         ? `${name} last traded at ${lastText(last)}.`
         : `Says so once, when ${name} trades at ${priceText(price)} or ${price > last ? 'above' : 'below'}. Last ${lastText(last)}.`
-  const hours = on && on.instrumentType !== 'Future' && on.instrumentType !== 'Cryptocurrency' && on.instrumentType !== 'Future Option'
+  const allHours = on && (on.instrumentType === 'Future' || on.instrumentType === 'Cryptocurrency' || on.instrumentType === 'Future Option')
   return (
     <form
       ref={form}
@@ -292,7 +292,7 @@ function NewAlert({ on: first }: { on?: On }) {
       </button>
       <p className={err ? 'alert-words bad' : 'alert-words'} role={err ? 'alert' : undefined}>
         {err ?? words}
-        {!err && hours && ' Regular trading hours.'}
+        {!err && !allHours && (on ? ' Only trades in regular hours count.' : ' For stocks and options, only trades in regular hours count.')}
       </p>
     </form>
   )

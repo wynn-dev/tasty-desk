@@ -3,6 +3,8 @@ import { decimalsIn } from '@tasty-desk/core/orders'
 import { leftOf } from '@tasty-desk/core/orderWords'
 import type { Order, OrderLeg } from '@shared/types'
 
+export { fmtAsOf } from '@shared/time'
+
 function fmtFixed(v: number, decimals: number): string {
   const s = v.toFixed(decimals)
   const neg = s.charCodeAt(0) === 45 ? 1 : 0
@@ -94,13 +96,5 @@ export const signClass = (v: number | undefined) => (v === undefined || !Number.
 const etTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 /** The one clock of the trading panels: market time, whatever the computer is set to. */
 export const fmtTimeET = (ms: number) => etTime.format(ms)
-const ET_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const ET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' })
-
-/** "14:32 ET", or "Dec 19 14:32 ET" when not today (same zone as the clock). */
-export const fmtAsOf = (t: number) => {
-  const day = ET_DAY.format(t)
-  return `${day === ET_DAY.format(Date.now()) ? '' : `${day} `}${ET_TIME.format(t)} ET`
-}
 const localTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 export const fmtTime = (ms: number) => localTime.format(ms)

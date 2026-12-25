@@ -722,6 +722,8 @@ export class ChartEngine {
 
   setAlerts(list: AlertLine[]): void {
     this.alerts = list.slice()
+    // as for orders: the app took the drag, or gave the price back
+    for (const a of list) if (!(this.drag?.kind === 'order' && this.drag.id === a.id)) this.pending.delete(a.id)
     this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 

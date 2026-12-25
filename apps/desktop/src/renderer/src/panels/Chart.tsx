@@ -7,7 +7,9 @@ import {
   newId,
   SERIES_TYPES,
   US_EQUITY_SESSION,
+  type AlertLine,
   type ChartEngine,
+  type CrosshairInfo,
   type DrawingType,
   type IndicatorConfig,
   type MagnetMode,
@@ -16,7 +18,7 @@ import {
   type SeriesType,
   type SymbolChartState
 } from '@tasty-desk/charts'
-import { chartStateKey } from '@tasty-desk/core/symbols'
+import { chartStateKey, instrumentTypeOfSymbol } from '@tasty-desk/core/symbols'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
 import { positionLines } from '@tasty-desk/core/pnl'
 import type { CancelTarget } from '@shared/cancels'
@@ -25,6 +27,7 @@ import { intentTerms } from '@shared/terms'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
+import { openAlerts } from '../components/Alerts'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { Modal } from '../components/Modal'
@@ -32,10 +35,11 @@ import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '
 import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
 import { lookBox, useLook } from '../look'
-import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
+import { putIntent, setLinked, testHooks, useAccount, useAlerts, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
 import { onUndo } from '../undo'
+import { AlertAtPrice, onTick } from './chart/AlertAtPrice'
 import { chartThemes } from './chart/chartThemes'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import { shareCrosshair } from './chart/crosshairs'
@@ -159,6 +163,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const ordersRef = useRef(orders)
   ordersRef.current = orders
   const linesRef = useRef<OrderLine[]>([])
+  const alertsRef = useRef<AlertLine[]>([])
+  const crosshairMoved = useRef<(info: CrosshairInfo | null) => void>(() => {})
 
   useEffect(() => setTitle(symbol ? `${symbol} · ${INTERVAL_LABEL[interval]}` : 'Chart'), [symbol, interval, setTitle])
 
@@ -244,11 +250,21 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     else domRef.current?.engine.setOrders(linesRef.current)
   }
 
+  // ---------------------------------------------------------------- price alerts (never an order)
+
+  const { alerts, locked: alertsLocked } = useAlerts()
+  const on = symbol && streamer ? { symbol, streamerSymbol: streamer, instrumentType: linked?.instrumentType ?? instrumentTypeOfSymbol(symbol), tickSize: tick } : undefined
+  const setAlert = (price: number) => {
+    if (on) tasty.addAlert({ symbol: on.symbol, instrumentType: on.instrumentType, streamerSymbol: on.streamerSymbol, price }).catch((e) => setNotice(cleanError(e)))
+  }
+
   // Engine callbacks read the latest closures through this ref.
   const handlers = useRef({
     stateChange: () => {},
     orderDrag: (_id: string, _price: number, _at: string[]) => {},
     orderCancel: (_ids: string[]) => {},
+    alertDrag: (_id: string, _price: number) => {},
+    alertAt: (_price: number | undefined) => {},
     editText: (_id: string) => {}
   })
   handlers.current = {
@@ -263,6 +279,14 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     },
     orderDrag: (_id, price, at) => pick(at, price),
     orderCancel: (ids) => pick(ids),
+    alertDrag: (id, price) => {
+      tasty.moveAlert(id, price).catch((e) => {
+        // back to where it is
+        engine?.setAlerts(alertsRef.current)
+        setNotice(cleanError(e))
+      })
+    },
+    alertAt: (price) => (price === undefined || alertsLocked ? openAlerts(hostRef.current, on) : setAlert(price)),
     editText: (id) => {
       const d = domRef.current?.engine.getDrawings().find((x) => x.id === id)
       if (d?.type === 'text') setEditText({ id, text: d.text ?? '' })
@@ -284,6 +308,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       onStateChange: () => handlers.current.stateChange(),
       onOrderDrag: (id, price, at) => handlers.current.orderDrag(id, price, at),
       onOrderCancel: (ids) => handlers.current.orderCancel(ids),
+      onAlertDrag: (id, price) => handlers.current.alertDrag(id, price),
       onSelectionChange: (id) => setSelected(id),
       onLatestInView: setLatestInView,
       onToolDone: (type) => {
@@ -296,6 +321,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       onCrosshairMove: (info) => {
         crosshair.current = info && { time: info.time, price: info.price, pane: info.pane }
         shareTo.current(info && { time: info.time, daily: info.daily, price: info.pane === 0 ? info.line : undefined })
+        crosshairMoved.current(info)
       },
       onDrawingDoubleClick: (id) => handlers.current.editText(id)
     })
@@ -321,6 +347,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           setTool(type)
         }
         const actions: Record<string, () => void> = {
+          KeyA: () => handlers.current.alertAt(crosshair.current?.pane === 0 ? onTick(eng, crosshair.current.price) : undefined),
           KeyH: () => place('hline'),
           KeyJ: () => place('hray'),
           KeyV: () => place('vline'),
@@ -474,8 +501,10 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   linesRef.current = ordLines
   useEffect(() => engine?.setPositions(posLines), [engine, posKey]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => engine?.setOrders(ordLines), [engine, ordKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  // TODO(alerts): the server has no price alerts yet. When it does, map them to
-  // engine.setAlerts() here and handle onAlertDrag like order drags.
+  const alertLines = alerts.filter((a) => !a.reached && a.streamerSymbol === streamer).map((a): AlertLine => ({ id: a.id, price: a.price, draggable: !alertsLocked }))
+  const alertKey = JSON.stringify(alertLines)
+  alertsRef.current = alertLines
+  useEffect(() => engine?.setAlerts(alertsRef.current), [engine, alertKey])
 
   useEffect(() => {
     if (!notice) return
@@ -688,6 +717,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
         />
         <div className={`chart-host${staleBars ? ' stale' : ''}${streamer ? '' : ' no-symbol'}`} data-drawings={ui.drawings}>
           <div className="chart-canvas" ref={hostRef} />
+          {engine && on && !alertsLocked && <AlertAtPrice engine={engine} moves={crosshairMoved} busy={!!tool} onSet={setAlert} />}
           {!streamer && <Empty>Enter a symbol</Empty>}
           {streamer && loading && <div className="overlay-note">Loading history…</div>}
           {notice && <div className="chart-notice">{notice}</div>}

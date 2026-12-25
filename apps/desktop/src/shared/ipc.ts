@@ -13,6 +13,7 @@ import type {
   OrderIntent,
   PanelSeed,
   PerfStats,
+  PriceAlert,
   QuoteBatch,
   ServerLinkStatus,
   Settings,
@@ -22,6 +23,7 @@ import type {
   VolSurface,
   Watchlist,
 } from './types'
+import type { AlertsView } from './alerts'
 import type { WatchlistEdit, WatchlistsView } from './watchlists'
 import type { CancelItem, CancelTarget } from './cancels'
 import type { Look } from './looks'
@@ -62,6 +64,9 @@ export const IPC = {
   openNews: 'news:open',
   remoteWatchlists: 'wl:remote',
   editWatchlists: 'wl:edit',
+  addAlert: 'alert:add',
+  moveAlert: 'alert:move',
+  removeAlerts: 'alert:remove',
   linkGet: 'link:get',
   perf: 'perf:get',
   agentStatus: 'agent:status',
@@ -121,6 +126,7 @@ export const EVT = {
   lock: 'lock:update',
   userState: 'ustate:update',
   watchlists: 'wl:update',
+  alerts: 'alert:update',
   freshness: 'fresh:update',
   unsaved: 'state:unsaved',
   intent: 'intent:update',
@@ -128,6 +134,7 @@ export const EVT = {
   news: 'news:update',
   newsSound: 'news:sound',
   showOrders: 'win:showOrders',
+  showAlerts: 'win:showAlerts',
   waiting: 'intent:waiting',
   alarm: 'server:alarm',
   metrics: 'an:metrics',
@@ -209,15 +216,20 @@ export interface TastyApi {
   /** These results were seen: this app shows them nowhere any more. By intent id, or the id a quick send asked with. */
   dismissResults(ids: string[]): Promise<void>
   resultsShown(ids: string[]): void
-  /** Clicked: this order news leaves the line in every window, and a window with an Orders panel shows its orders. */
+  /** Clicked: what the line says first leaves it in every window. Orders are shown in a window with an Orders panel, alerts in their list. */
   openNews(ids: string[]): Promise<void>
-  /** No sound for order news on this computer. */
+  /** No sound for orders and alerts on this computer. */
   muteNews(muted: boolean): void
 
   /** The owner's lists at tastytrade, to import. */
   remoteWatchlists(): Promise<Watchlist[]>
   /** Change the server's watchlists, on every device. Rejects, with the reason, when the change was not saved. */
   editWatchlists(edit: WatchlistEdit): Promise<void>
+
+  /** Say so, once, when the last trade reaches `price`. Rejects, with the reason, when it was not set. Never an order. */
+  addAlert(on: Pick<PriceAlert, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'price'>): Promise<PriceAlert>
+  moveAlert(id: string, price: number): Promise<PriceAlert>
+  removeAlerts(ids: string[]): Promise<void>
 
   linkState(): Promise<LinkState>
   setLink(color: LinkColor, instrument: Instrument): void
@@ -278,14 +290,17 @@ export interface TastyApi {
   on(evt: 'lock', cb: (p: LockState) => void): () => void
   on(evt: 'userState', cb: (p: UserStateEntry) => void): () => void
   on(evt: 'watchlists', cb: (p: WatchlistsView) => void): () => void
+  on(evt: 'alerts', cb: (p: AlertsView) => void): () => void
   on(evt: 'freshness', cb: (p: Freshness) => void): () => void
   on(evt: 'unsaved', cb: (unsaved: boolean) => void): () => void
   on(evt: 'intent', cb: (p: OrderIntent) => void): () => void
   on(evt: 'results', cb: (p: OrderResult[]) => void): () => void
   on(evt: 'news', cb: (p: NewsState) => void): () => void
-  /** to one window: play the sound of order news */
+  /** to one window: play the sound of orders and alerts */
   on(evt: 'newsSound', cb: () => void): () => void
   on(evt: 'showOrders', cb: (p: OrdersToShow) => void): () => void
+  /** to one window: a reached alert was clicked */
+  on(evt: 'showAlerts', cb: () => void): () => void
   /** the sends that stopSends can still give up */
   on(evt: 'waiting', cb: (ids: string[]) => void): () => void
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void

@@ -359,6 +359,7 @@ const ICONS: Record<string, string> = {
   lock: 'M4 7.5h8v6H4zM5.75 7.5V5.25a2.25 2.25 0 0 1 4.5 0V7.5',
   sound: 'M2.5 6v4h2.5l3.5 3V3L5 6zM10.75 6.25a2.5 2.5 0 0 1 0 3.5M12.5 4.25a5.3 5.3 0 0 1 0 7.5',
   soundoff: 'M2.5 6v4h2.5l3.5 3V3L5 6zM11 6.25l3.5 3.5M14.5 6.25L11 9.75',
+  bell: 'M4.5 11V7a3.5 3.5 0 0 1 7 0v4l1.5 1H3zM8 3.5V2M6.75 14h2.5',
   // chart tools
   latest: 'M3.5 4l4 4-4 4M8.5 4l4 4-4 4',
   cursor: 'M4.5 2.5v10l2.6-2.4 1.8 4 1.5-.7-1.8-3.9h3.4z',

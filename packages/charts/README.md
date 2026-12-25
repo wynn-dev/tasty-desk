@@ -272,7 +272,7 @@ Indicators over 100k bars take 0.5–9 ms for a full compute; Ichimoku takes 27 
   - Sessions have no holiday calendar.
   - `1M` uses a nominal month to extrapolate drawing times into the future.
 - **Demo data:** the demo makes intraday data from 1-minute bars only, so the engine's `1s` support is exercised in unit tests but not in the demo.
-- **Desktop:** wired into the desktop's Chart panel (`apps/desktop/src/renderer/src/panels/Chart.tsx`). Price alerts are not, because the server has no alerts yet.
+- **Desktop:** wired into the desktop's Chart panel (`apps/desktop/src/renderer/src/panels/Chart.tsx`). Price alerts too: a line per alert that waits, dragged to another price.
 
 ## Repo notes
 

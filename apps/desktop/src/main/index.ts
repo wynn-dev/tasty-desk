@@ -21,6 +21,7 @@ import type {
   PanelKind,
   PanelSeed,
   PerfStats,
+  PriceAlert,
   Quote,
   Settings,
   StagedOrder
@@ -32,6 +33,7 @@ import { bracketExits } from '@tasty-desk/core/brackets'
 import { unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { orderWords } from '@tasty-desk/core/orderWords'
 import { keepTakenOn } from '@tasty-desk/core/replaced'
+import { AlertSync } from './alerts'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
@@ -254,28 +256,40 @@ const news = new OrderNews({
 })
 let screenLocked = false
 
-/** Shows one account's, that of the first; what another account has to say stays in the line. */
-function openNews(items: NewsItem[], from?: number) {
+/** Shows the orders of one account, or the alerts: what the first is of. The rest stays in the line. */
+async function openNews(items: NewsItem[], from?: number) {
   const shown = ofFirst(items)
   news.dismiss(shown.map((n) => n.id))
-  return showOrders({ accountNumber: shown[0].accountNumber, orderIds: shown.map((n) => n.orderId) }, from)
+  if (shown[0].kind === 'alert') showAlerts(from)
+  else await showOrders({ accountNumber: shown[0].accountNumber, orderIds: shown.map((n) => n.orderId) }, from)
 }
 
 /** asked for behind the lock: shown once it opens */
-let ordersToShow: OrdersToShow | undefined
+let showUnlocked: (() => void) | undefined
 /** Bring a window with an Orders panel to the front, on these orders. `from`: the window that asks. */
 async function showOrders(to: OrdersToShow, from?: number) {
-  ordersToShow = lock.isLocked ? to : undefined
-  if (ordersToShow) void lock.unlock()
+  showUnlocked = lock.isLocked ? () => void showOrders(to) : undefined
+  if (showUnlocked) void lock.unlock()
   // An account that cannot be read now stays as it is: its orders are then not found, and Orders opens all the same.
   else if (to.accountNumber !== selected) await selectAccount(to.accountNumber).catch(() => {})
-  const w = windows.withPanel('orders', from)
+  bringUp(windows.withPanel('orders', from), EVT.showOrders, to)
+}
+
+/** Bring a window to the front with the list of price alerts open. */
+function showAlerts(from?: number) {
+  showUnlocked = lock.isLocked ? () => showAlerts() : undefined
+  if (showUnlocked) void lock.unlock()
+  const all = windows.all()
+  bringUp(all.find((w) => w.webContents.id === from) ?? all.find((w) => w.isFocused()) ?? all[0], EVT.showAlerts)
+}
+
+function bringUp(w: BrowserWindow | undefined, channel: string, payload?: unknown) {
   if (!w) return
   if (w.isMinimized()) w.restore()
   w.show()
   w.focus()
   if (process.platform === 'darwin') app.focus({ steal: true })
-  if (!lock.isLocked) w.webContents.send(EVT.showOrders, to)
+  if (!lock.isLocked) w.webContents.send(channel, payload)
 }
 
 /** The exits `i` lost, as shown everywhere. */
@@ -451,6 +465,8 @@ const watchlists = new WatchlistSync(
   }
 )
 
+const alerts = new AlertSync({ notify: (v) => broadcast(EVT.alerts, v), heard: (list) => news.alerts(list) })
+
 // ------------------------------------------------------------------ freshness
 
 let freshness: Freshness = { live: false, asOf: cached.savedAt || undefined }
@@ -485,7 +501,7 @@ const lock = new AppLock(
     broadcast(EVT.lock, s)
     // after the windows know that they are open
     if (s.locked) return
-    if (ordersToShow) void showOrders(ordersToShow)
+    if (showUnlocked) showUnlocked()
     else if (BrowserWindow.getFocusedWindow()) news.seen()
   }
 )
@@ -512,6 +528,7 @@ function resetDesk() {
   analytics.reset()
   userState.reset()
   watchlists.reset()
+  alerts.reset()
   cache.reset()
   for (const w of BrowserWindow.getAllWindows()) {
     if (w.isDestroyed()) continue
@@ -668,6 +685,7 @@ function setupLink() {
     })
     userState.attach(c)
     watchlists.attach(c)
+    alerts.attach(c)
     // The server can accept a connection before the brokerage has accounts.
     // Only the device default (or an existing choice) selects one, never the
     // first account event to arrive. The client emits status after each ready.
@@ -807,6 +825,7 @@ function bootState(): BootState {
     quotes: [...quotes],
     userState: userState.all(),
     watchlists: watchlists.view(),
+    alerts: alerts.view(),
     freshness,
     lock: lock.state(),
     results: resultsHere(),
@@ -868,6 +887,7 @@ function registerIpc() {
     analytics.detach()
     userState.detach()
     watchlists.detach()
+    alerts.detach()
     link.forget()
     return link.status()
   }))
@@ -1051,6 +1071,9 @@ function registerIpc() {
   ipcMain.on(SEND.newsMute, (_e, muted: boolean) => news.mute(muted === true))
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
   handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))
+  handle(IPC.addAlert, (_e, { symbol, instrumentType, streamerSymbol, price }: PriceAlert) => alerts.add({ symbol, instrumentType, streamerSymbol, price }))
+  handle(IPC.moveAlert, (_e, id: string, price: number) => alerts.move(id, price))
+  handle(IPC.removeAlerts, (_e, ids: string[]) => alerts.remove(ids))
 
   handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : offlineAgentStatus()))
   handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => updateAgentSettings(lock, client(), patch ?? {}))

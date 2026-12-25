@@ -2662,11 +2662,21 @@ body:has(.app.locked) .modal-backdrop {
   padding: 0 4px;
   font-size: 10px;
 }
-.statusbar :is(.lock-btn, .sound-btn) {
+.statusbar :is(.lock-btn, .sound-btn, .alerts-btn) {
   padding: 0 4px;
 }
 .statusbar .sound-btn {
   margin-right: -5px; /* a pair with Lock */
+}
+.statusbar .alerts-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: -5px;
+}
+.alerts-btn b {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* a dot says "connected"; anything else keeps its name */
@@ -2722,9 +2732,9 @@ body:has(.app.locked) .modal-backdrop {
     }
   }
 }
-/* READ-ONLY beside a result keeps its room before the order sound's button does */
+/* READ-ONLY beside a result keeps its room before the buttons of the alerts and the sound do */
 @media (max-width: 1200px) {
-  .statusbar:has(.order-results.some):has(> .badge.warn) .sound-btn {
+  .statusbar:has(.order-results.some):has(> .badge.warn) :is(.sound-btn, .alerts-btn) {
     display: none;
   }
 }
@@ -3150,6 +3160,9 @@ body:has(.app.locked) .modal-backdrop {
 .news-rejected {
   --mark: var(--down);
 }
+.news-alert {
+  --mark: var(--warn);
+}
 .news-ended {
   --mark: var(--muted);
 }
@@ -3186,6 +3199,138 @@ body:has(.app.locked) .modal-backdrop {
     --tint: var(--on-tint);
     animation: result-new 1.6s ease-out;
   }
+}
+/*
+ * Price alerts: a small list beside the bell that opened it.
+ */
+.alert-list {
+  position: fixed;
+  z-index: 950;
+  width: 336px;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px var(--shadow);
+  outline: none;
+}
+.alert-list > h2 {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  padding: 6px 6px 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+.alert-new {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px auto;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.alert-new .symbol-input,
+.alert-new .symbol-input > input,
+.alert-new input.num {
+  width: 100%;
+  min-width: 0;
+}
+.alert-words {
+  grid-column: 1 / -1;
+  min-height: 2.8em; /* it changes while a price is typed: nothing under it moves */
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.alert-words.bad {
+  color: var(--bad-text);
+}
+.alert-note {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.alert-rows {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.alert-row,
+.alert-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 10px;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.alert-rows > :last-child {
+  border-bottom: 0;
+}
+.alert-row > b {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.alert-side {
+  flex: none;
+  white-space: nowrap;
+}
+.alert-row .num,
+.alert-price {
+  flex: none;
+  width: 84px;
+  padding: 1px 5px;
+  text-align: right;
+}
+.alert-row.reached :is(b, .alert-side) {
+  color: var(--muted);
+}
+.alert-head {
+  justify-content: space-between;
+  padding-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+/* on the chart, at the price the pointer is at */
+.alert-at {
+  position: absolute;
+  top: 0;
+  z-index: 4;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.alert-at[hidden] {
+  display: none;
+}
+.alert-at > span {
+  display: none;
+}
+.alert-at:hover {
+  color: var(--text-strong);
+}
+.alert-at:hover > span {
+  display: inline;
 }
 /* the row a click on it leads to */
 .grid tr.lit > td {

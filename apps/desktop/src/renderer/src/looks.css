@@ -178,6 +178,7 @@
   .add-menu,
   .search-hits,
   .ind-menu,
+  .alert-list,
   .col-menu,
   .link-menu,
   .tool-flyout {
@@ -198,6 +199,7 @@
   .add-menu,
   .search-hits,
   .ind-menu,
+  .alert-list,
   .col-menu,
   .link-menu,
   .tool-flyout,
@@ -948,6 +950,7 @@
     gap: 7px;
   }
   .modal > h2,
+  .alert-list > h2,
   .modal > .approval-head,
   .lock-card h1 {
     font-size: 11px;
@@ -955,6 +958,7 @@
     letter-spacing: 0;
   }
   .modal > h2,
+  .alert-list > h2,
   .modal > .approval-head {
     margin: 0 -10px 3px;
     padding: 3px 8px 4px;
@@ -962,6 +966,9 @@
     color: #ffffff;
     border-bottom: 1px solid #1c1e20;
     box-shadow: inset 0 1px 0 #5f8ad8;
+  }
+  .alert-list > h2 {
+    margin: 0;
   }
   .approval-head h2 {
     font-size: 11px;
@@ -1550,6 +1557,7 @@
   .add-menu,
   .search-hits,
   .ind-menu,
+  .alert-list,
   .col-menu,
   .link-menu,
   .tool-flyout,
@@ -1564,6 +1572,7 @@
     padding: 0 14px 14px;
   }
   .modal > h2,
+  .alert-list > h2,
   .modal > .approval-head {
     margin: 0 -14px 4px;
     padding: 4px 14px;
@@ -1573,6 +1582,9 @@
     text-transform: uppercase;
     background: #ffb000;
     color: #000000;
+  }
+  .alert-list > h2 {
+    margin: 0;
   }
   .approval-head h2 {
     font-size: 12px;

@@ -11,8 +11,9 @@ const ARRIVES_MS = 1600
 const TIP_MAX = 12
 
 /**
- * Orders that filled, were rejected or ended, whoever sent them: one line until
- * it is clicked, which shows them in Orders. What came of a send from this app
+ * Orders that filled, were rejected or ended, whoever sent them, and price
+ * alerts that were reached: one line until it is clicked, which shows them in
+ * Orders or in the list of alerts. What came of a send from this app
  * is beside it, in OrderResults.
  */
 export function OrderNews() {
@@ -29,13 +30,13 @@ export function OrderNews() {
     return () => clearTimeout(t)
   }, [newest])
 
-  const whose = (n: NewsItem) => (n.accountNumber === account ? '' : `…${n.accountNumber.slice(-4)} `)
+  const whose = (n: NewsItem) => (!n.accountNumber || n.accountNumber === account ? '' : `…${n.accountNumber.slice(-4)} `)
   return (
     <span className="order-news" role="status">
       {first && (
         <button
           className={`ghost news-${first.kind}${arrived === newest ? ' new' : ''}`}
-          title={[...line.slice(0, TIP_MAX).map((n) => `${fmtAsOf(n.at)}  ${whose(n)}${fullText(n)}`), line.length > TIP_MAX && `and ${line.length - TIP_MAX} more`, 'Click to see it in Orders'].filter(Boolean).join('\n')}
+          title={[...line.slice(0, TIP_MAX).map((n) => `${fmtAsOf(n.at)}  ${whose(n)}${fullText(n)}`), line.length > TIP_MAX && `and ${line.length - TIP_MAX} more`, first.kind === 'alert' ? 'Click to see your price alerts' : 'Click to see it in Orders'].filter(Boolean).join('\n')}
           onClick={() => void tasty.openNews(items.map((n) => n.id))}
         >
           {/* what has no room goes whole, from the end: half a price reads as another one */}
@@ -56,9 +57,9 @@ export function OrderNews() {
 
 export function NewsSound() {
   const { muted } = useNews()
-  const label = muted ? 'Order sound is off' : 'Order sound is on'
+  const label = muted ? 'The sound of orders and alerts is off' : 'The sound of orders and alerts is on'
   return (
-    <button className="icon sound-btn" title={`${label}: click to turn it ${muted ? 'on' : 'off'}`} aria-label="Order sound" aria-pressed={!muted} onClick={() => tasty.muteNews(!muted)}>
+    <button className="icon sound-btn" title={`${label}: click to turn it ${muted ? 'on' : 'off'}`} aria-label="Order and alert sound" aria-pressed={!muted} onClick={() => tasty.muteNews(!muted)}>
       <Icon name={muted ? 'soundoff' : 'sound'} />
     </button>
   )

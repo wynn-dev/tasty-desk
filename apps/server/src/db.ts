@@ -279,8 +279,10 @@ export class Store {
     // candle cache lives in its own files.
     // The simulator's store is made by whichever command comes first, `start`
     // and `pair` at once too: wait for each other, and add columns one by one.
-    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
     try {
+      this.db.exec('PRAGMA busy_timeout = 5000')
+      this.useWal()
+      this.db.exec('PRAGMA synchronous = FULL')
       this.exclusive(() => {
         const empty = !this.db.query('SELECT 1 FROM sqlite_master LIMIT 1').get()
         if (world && !empty) this.refuseOther(world)
@@ -297,6 +299,18 @@ export class Store {
     // Before 0.3 the candle cache lived here with no record of which market
     // data source (simulator or real) produced it. Drop it: it cannot be trusted.
     this.db.exec('DROP TABLE IF EXISTS candles')
+  }
+
+  /** Switch to WAL. While another process sets the new file up, SQLite can refuse this at once: busy_timeout doesn't cover it. */
+  private useWal() {
+    const deadline = performance.now() + 5000
+    for (;;)
+      try {
+        return this.db.exec('PRAGMA journal_mode = WAL')
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'SQLITE_BUSY' || performance.now() >= deadline) throw e
+        Bun.sleepSync(10)
+      }
   }
 
   /** Additive column migrations for databases created by older versions. */

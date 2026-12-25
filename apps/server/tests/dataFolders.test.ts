@@ -563,6 +563,19 @@ describe('one running server per data folder', () => {
       expect((await start(...which)).url).toBeDefined()
     }, 60_000)
 
+  it('waits for another process that is setting up the new database, and does not say it is locked', async () => {
+    const other = Bun.spawn(
+      [process.execPath, '-e', "const d = new (require('bun:sqlite').Database)(process.argv[1], { create: true }); d.exec('BEGIN IMMEDIATE'); console.log('held'); await Bun.sleep(300); d.close()", join(root, DB_FILE)],
+      { env, stdout: 'pipe', stderr: 'inherit', stdin: 'ignore' }
+    )
+    const { value } = await other.stdout.getReader().read()
+    expect(new TextDecoder().decode(value)).toContain('held')
+    const s = new Store(root, 'simulator')
+    expect(s.db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
+    s.close()
+    expect(await other.exited).toBe(0)
+  }, 20_000)
+
   it('a start that fails leaves the folder free', async () => {
     await init()
     const failed = await start('--host', '0.0.0.0')

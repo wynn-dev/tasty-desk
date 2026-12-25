@@ -14,7 +14,7 @@ Clients (the desktop app, later iOS) talk to a Tasty Desk server over **one WebS
 ## 1. Handshake
 
 ```
-server → {"t":"hello","protocol":2,"minProtocol":2,"server":{"id":"<serverId>","name":"…","version":"0.2.3"},"nonce":"<32 random bytes, base64url>"}
+server → {"t":"hello","protocol":2,"minProtocol":2,"server":{"id":"<serverId>","name":"…","version":"0.2.4"},"nonce":"<32 random bytes, base64url>"}
 client → {"t":"auth", …}   or   {"t":"pair", …}
 server → {"t":"ready", …}  or   {"t":"error","code":"4401","message":"…"} and close
 ```

@@ -1,4 +1,4 @@
-/** The sound of order news: two soft bars of a marimba, a fourth up. Ours, and made here, so it needs no file. */
+/** The sound of orders and alerts: two soft bars of a marimba, a fourth up. Ours, and made here, so it needs no file. */
 export function playNewsSound() {
   const ctx = new AudioContext()
   const out = ctx.createGain()

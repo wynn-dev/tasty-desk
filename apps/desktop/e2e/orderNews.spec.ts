@@ -169,7 +169,7 @@ test('with nobody in front of the app a notification says it, without an account
 
 test('the sound stays off once turned off, by keyboard too', async () => {
   await open()
-  const sound = () => a.page.getByRole('button', { name: 'Order sound' })
+  const sound = () => a.page.getByRole('button', { name: 'Order and alert sound' })
   await expect(sound()).toHaveAttribute('aria-pressed', 'true')
   await sound().focus()
   await a.page.keyboard.press('Enter')

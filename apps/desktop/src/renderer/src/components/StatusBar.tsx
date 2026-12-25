@@ -3,6 +3,7 @@ import type { ConnState, Env, PerfStats } from '@shared/types'
 import { tasty } from '../api'
 import { fmtAsOf, fmtTimeET } from '../format'
 import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus } from '../store/app'
+import { AlertsButton } from './Alerts'
 import { cleanError, Icon } from './common'
 import { NewsSound, OrderNews } from './OrderNews'
 import { OrderResults } from './OrderResults'
@@ -164,6 +165,7 @@ export function StatusBar({
         {agent?.running && <span className="badge on">ON</span>}
         {!agent?.running && agent?.error && <span className="badge warn">!</span>}
       </button>
+      <AlertsButton />
       <NewsSound />
       {lock?.settings.enabled !== undefined && (
         <button className="icon lock-btn" title="Lock Tasty Desk (⇧⌘L)" aria-label="Lock Tasty Desk" onClick={() => tasty.lockNow()}>

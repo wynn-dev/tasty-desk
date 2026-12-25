@@ -1,7 +1,7 @@
 import { Notification } from 'electron'
 import type { NewsState } from '@shared/desktop'
-import { lookForNews, newBook, noticeOf, type NewsItem } from '@shared/orderNews'
-import type { AccountSnapshot, Env, OrderIntent } from '@shared/types'
+import { lookForAlerts, lookForNews, newBook, noticeOf, type NewsItem } from '@shared/orderNews'
+import type { AccountSnapshot, Env, OrderIntent, PriceAlert } from '@shared/types'
 import { testHooksEnabled } from './lock'
 import { store } from './settings'
 
@@ -23,7 +23,7 @@ interface Desk {
   open(items: NewsItem[]): void
 }
 
-/** Tells each fill, rejection and end once: a line until it is clicked, one sound, and a notification when the app is not in front. */
+/** Tells each fill, rejection and end, and each price alert that was reached, once: a line until it is clicked, one sound, and a notification when the app is not in front. */
 export class OrderNews {
   private held = new Map<string, number>()
   private looking = false
@@ -53,7 +53,7 @@ export class OrderNews {
       const serverId = store.server?.serverId
       const seen = serverId && this.desk.seen()
       if (!seen) return
-      const book = store.news?.serverId === serverId ? store.news! : newBook(serverId)
+      const book = this.book(serverId)
       const before = book.line
       const { calls, changed, wait } = lookForNews(book, seen, this.held, Date.now())
       if (book.line.some((n) => n.kind === 'rejected' && this.desk.reported(n))) book.line = book.line.filter((n) => n.kind !== 'rejected' || !this.desk.reported(n))
@@ -64,6 +64,23 @@ export class OrderNews {
       if (book.line !== before) this.desk.changed(this.state())
       if (calls.length) this.call(calls)
     })
+  }
+
+  /** The server's price alerts, each time it says them. */
+  alerts(list: readonly PriceAlert[]) {
+    const serverId = store.server?.serverId
+    if (!serverId) return
+    const book = this.book(serverId)
+    const before = book.line
+    const { calls, changed } = lookForAlerts(book, list, Date.now())
+    if (!changed) return
+    store.setNews(book, calls.length > 0)
+    if (book.line !== before) this.desk.changed(this.state())
+    if (calls.length) this.call(calls)
+  }
+
+  private book(serverId: string) {
+    return store.news?.serverId === serverId ? store.news : newBook(serverId)
   }
 
   private call(items: NewsItem[]) {

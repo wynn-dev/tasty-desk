@@ -592,23 +592,23 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         const whole = at + full + MARK_GAP + rest <= gutter
         const mw = whole ? full : chip
         const x0 = right === 'call' ? strikeX + gutter - at - mw : strikeX + layout.strikeW - gutter + at
-        // On a solid strike column a tint or an outline alone would not show.
+        // Where the strikes have a ground of their own, a tint or an outline alone would not be read on it.
         const solid = !!theme.upCell
+        if (theme.markBg && style !== 'leg') {
+          ctx.fillStyle = theme.markBg
+          ctx.fillRect(x0, y0, mw, MARK_H)
+        }
         if (style === 'order') {
-          if (solid) {
-            ctx.fillStyle = theme.panel
-            ctx.fillRect(x0, y0, mw, MARK_H)
-          }
           ctx.strokeStyle = color
           ctx.lineWidth = 1
           ctx.strokeRect(x0 + 0.5, y0 + 0.5, mw - 1, MARK_H - 1)
         } else {
-          ctx.globalAlpha = style === 'leg' || !whole || solid ? 1 : 0.22
+          ctx.globalAlpha = style === 'leg' || !whole || solid ? 1 : theme.markTint
           ctx.fillStyle = !solid || style === 'leg' || color === theme.muted ? color : color === theme.up ? theme.upCell : theme.downCell
           ctx.fillRect(x0, y0, mw, MARK_H)
           ctx.globalAlpha = 1
         }
-        if (whole) text(label, x0 + mw / 2, y0 + MARK_H / 2 + 0.5, theme.fontSub, style === 'leg' ? theme.tagInk : style === 'position' && solid ? theme.cellInk : color)
+        if (whole) text(label, x0 + mw / 2, y0 + MARK_H / 2 + 0.5, theme.fontSub, style === 'leg' || (style === 'position' && solid && color === theme.muted) ? theme.tagInk : style === 'position' && solid ? theme.cellInk : color)
         at += whole ? full + MARK_GAP : step
       })
     }

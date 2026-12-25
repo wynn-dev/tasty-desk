@@ -31,12 +31,12 @@
   color-scheme: dark;
   accent-color: var(--accent); /* native checkboxes/radios: no system blue */
   /* text on a solid colour, and boxes that say what happened */
-  --live: #f0444f;
+  --live: #d9303c; /* deeper than --down: small white text stands on it */
   --live-ink: #fff;
   --buy: #26b67c;
   --buy-on: #04130c;
   --buy-ink: #26b67c;
-  --sell: #f0444f;
+  --sell: #d9303c;
   --sell-on: #fff;
   --sell-ink: #f0444f;
   --cta: #e4e4e4;
@@ -126,6 +126,8 @@
   --iv-ink: #e4e4e4;
   --oi-bar: rgba(255, 255, 255, 0.055);
   --leg-tint: 0.09;
+  --mark-bg: transparent;
+  --mark-tint: 0.22;
   --strike-bg: #191919;
   --strike-head: #191919;
   --strike-ink: #ffffff;
@@ -159,6 +161,7 @@ body,
   height: 100%;
   background: var(--bg);
   color: var(--text);
+  /* No font-feature-settings: it stood here, but in the built app this shorthand came after it and reset it. */
   font: var(--ui-size) / 1.35 var(--ui-family);
   letter-spacing: var(--ui-track);
   -webkit-font-smoothing: antialiased;

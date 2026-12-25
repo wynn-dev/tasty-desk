@@ -282,7 +282,8 @@ test('what happened is whole in the status bar at every width a desk can have, w
                 const need = words.getBoundingClientRect()
                 const whole = el.textContent === ${JSON.stringify(said)} && el.scrollWidth <= el.clientWidth && need.width > 10 && need.height < 20 && at(r.left + 1) && at(r.right - 1)
                 const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn, .badge.warn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
-                return [...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
+                const only = [...document.querySelectorAll('.statusbar > .badge.warn')].filter((b) => ${width} > 800 && !b.checkVisibility())
+                return [...only.map(() => '${width}: no READ-ONLY'), ...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
               })()`))
             )
           }

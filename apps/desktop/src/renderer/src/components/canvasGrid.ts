@@ -65,6 +65,9 @@ export interface GridTheme {
   buy: string
   sell: string
   legTint: number
+  /** under a position or an order beside a strike, and how much of its colour a position's ground has */
+  markBg: string
+  markTint: number
   band1: string
   band2: string
   level: string
@@ -136,6 +139,8 @@ export function readGridTheme(of: Element): GridTheme {
     buy: v('--buy-ink'),
     sell: v('--sell-ink'),
     legTint: n('--leg-tint'),
+    markBg: or('--mark-bg'),
+    markTint: n('--mark-tint'),
     band1: v('--band-1'),
     band2: v('--band-2'),
     level: v('--level'),

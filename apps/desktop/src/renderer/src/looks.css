@@ -29,7 +29,7 @@
   --down-flash: #9e0000;
   --warn: #ffd400;
   --itm: #1b2a4a;
-  --hover: #26364f;
+  --hover: #1f2e46;
   --selected: #142c5a;
   --radius: 0px;
   --row-h: 17px;
@@ -119,6 +119,7 @@
   --iv-ink: #ffb09e;
   --oi-bar: rgba(120, 150, 200, 0.34);
   --leg-tint: 0.35;
+  --mark-bg: #000000;
   --strike-bg: #2f5b8c;
   --strike-head: #54585d;
   --strike-ink: #ffffff;
@@ -233,7 +234,7 @@
     --row-line: #34383c;
     --up: #22d65a;
     --down: #ff6262;
-    --hover: #26364f;
+    --hover: #1f2e46;
   }
 
   /* title bar: each figure in its own well */
@@ -760,8 +761,11 @@
     line-height: 14px;
     padding: 0 3px 0 0;
     color: #a9aeb3;
-    overflow: hidden;
-    white-space: nowrap;
+  }
+  @container (max-width: 100px) {
+    .quote-strip .qs-cell em {
+      min-height: 28px; /* a change and its percent take two lines */
+    }
   }
   .quote-strip .qs-cell em.up {
     color: #22d65a;
@@ -1075,8 +1079,11 @@
   .sb-foot {
     padding: 4px 6px;
   }
-  .vs-read {
-    height: 31px;
+  /* narrower or lower than this it wraps, or is one line (volsurface.css) */
+  @container not ((max-width: 400px) or (max-height: 150px)) {
+    .vs-read {
+      height: 31px;
+    }
   }
   .vs-read span {
     font-size: 10px;
@@ -1214,6 +1221,7 @@
   --iv-ink: #ffe2a0;
   --oi-bar: rgba(255, 176, 0, 0.2);
   --leg-tint: 0.18;
+  --mark-bg: #000000;
   --strike-bg: #1c1400;
   --strike-head: #1c1400;
   --strike-ink: #ffb000;
@@ -1710,6 +1718,8 @@
   --iv-ink: #1d2329;
   --oi-bar: rgba(30, 80, 150, 0.13);
   --leg-tint: 0.13;
+  --mark-bg: #ffffff;
+  --mark-tint: 0.14;
   --strike-bg: #e9edf2;
   --strike-head: #e9edf2;
   --strike-ink: #000000;
@@ -1908,8 +1918,7 @@
     }
   }
   @media (max-width: 1000px) {
-    .statusbar:has(.order-results.some) > .clock,
-    .statusbar.offline:has(.order-results.some) > .badge.warn {
+    .statusbar:has(.order-results.some) > .clock {
       display: none;
     }
     .statusbar:has(.order-results.some) {

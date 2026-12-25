@@ -39,7 +39,7 @@ function contrast(ink: string, ground: string, under: string) {
 /** ink on ground, by token; a see-through ground lies on the panel */
 const PAIRS = [
   ...['text', 'text-strong', 'muted', 'up', 'down', 'buy-ink', 'sell-ink', 'iv-ink'].map((ink) => [ink, 'panel']),
-  ...['text', 'text-strong', 'up', 'down'].flatMap((ink) => ['selected', 'zebra', 'itm'].map((ground) => [ink, ground])),
+  ...['text', 'text-strong', 'up', 'down'].flatMap((ink) => ['selected', 'zebra', 'itm', 'hover'].map((ground) => [ink, ground])),
   ['head-ink', 'head-bg'],
   ['sym-ink', 'sym-bg'],
   ...['bid-bg', 'ask-bg', 'up-flash', 'down-flash', 'up-cell', 'down-cell'].map((ground) => ['cell-ink', ground]),
@@ -65,12 +65,28 @@ describe('looks', () => {
     for (const bad of [undefined, null, '', 'neon', 1]) expect(asLook(bad)).toBe('graphite')
   })
 
-  // Graphite is as it was before there was a choice, with some text under 4.5.
+  it('the small white words on red are readable in Graphite too', () => {
+    for (const [ink, ground] of [['live-ink', 'live'], ['sell-on', 'sell']]) expect(contrast(base[`--${ink}`], base[`--${ground}`], base['--panel']), ground).toBeGreaterThanOrEqual(4.5)
+  })
+
+  // Graphite is otherwise as it was before there was a choice, with some text under 4.5.
   for (const l of LOOKS.filter((l) => l.id !== 'graphite'))
     it(`${l.name}: text is readable on every ground it is written on`, () => {
       const t = looks[l.id]
       const low = PAIRS.map(([ink, ground]) => [ink, ground, contrast(t[`--${ink}`], t[`--${ground}`], t['--panel'])] as const).filter(([, , c]) => !(c >= 4.5))
       expect(low).toEqual([])
+      // a position or an order beside a strike, on the ground ChainGrid gives it there
+      const solid = t['--up-cell'] !== 'transparent'
+      const marks: [string, string, number][] = solid
+        ? [['cell-ink', 'up-cell', 1], ['cell-ink', 'down-cell', 1], ['tag-ink', 'muted', 1]]
+        : ['up', 'down', 'muted'].map((ink) => [ink, ink, +t['--mark-tint']])
+      for (const ink of ['buy-ink', 'sell-ink', 'muted']) marks.push([ink, 'mark-bg', 1])
+      expect(rgba(t['--mark-bg'])[3], 'covers the strike').toBe(1)
+      const lowMarks = marks.filter(([ink, ground, tint]) => {
+        const [r, g, b] = rgba(t[`--${ground}`])
+        return !(contrast(t[`--${ink}`], `rgba(${r}, ${g}, ${b}, ${tint})`, t['--mark-bg']) >= 4.5)
+      })
+      expect(lowMarks).toEqual([])
       const c = chartThemes[l.id]
       const lowChart = ([['text', 'background'], ['textStrong', 'background'], ['textFaint', 'background'], ['up', 'background'], ['down', 'background'], ['labelText', 'labelBackground']] as const)
         .map(([ink, ground]) => [ink, ground, contrast(c[ink], c[ground], c.background)] as const)

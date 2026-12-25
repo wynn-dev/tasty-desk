@@ -629,6 +629,13 @@ export class DeskServer {
     if (cfg.tls) this.tls = loadTls(cfg.tls.cert, cfg.tls.key)
     this.devicesRev = this.opts.store.rev('devices_rev')
     this.secretsRev = this.opts.store.rev('secrets_rev')
+    this.opts.store.onCacheProblem = (kind, line) => this.logSometimes(kind, line)
+    // Now, so a damaged chart cache is replaced (and said) at start and not at the first chart.
+    try {
+      this.opts.store.candles(this.session.env)
+    } catch (e) {
+      this.log(`Could not open the chart cache; charts work without it: ${(e as Error).message}`)
+    }
     this.credBlob = this.opts.store.getSecret(`${CREDENTIALS_SECRET}:${this.session.env}`)
 
     this.server = Bun.serve<SockData>({
@@ -791,6 +798,8 @@ export class DeskServer {
     } catch {
       return c.kick(CLOSE.badRequest, 'Malformed message')
     }
+    // Valid JSON that is no message (null, a number, a list): nothing below may read a field of it.
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return c.kick(CLOSE.badRequest, 'Malformed message')
     c.lastRx = Date.now()
     if (!c.device) {
       if (msg.t !== 'auth' && msg.t !== 'pair') return c.kick(CLOSE.badRequest, 'Authenticate first')
@@ -845,8 +854,9 @@ export class DeskServer {
 
   private async onAuth(c: Conn, msg: AuthMsg | PairMsg) {
     c.authing = true
-    if (!Number.isInteger(msg.protocol) || msg.protocol < MIN_PROTOCOL_VERSION || msg.protocol > PROTOCOL_VERSION)
-      return c.kick(CLOSE.badRequest, `Unsupported protocol version ${msg.protocol}; this server speaks ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`)
+    const protocol: unknown = msg.protocol
+    if (typeof protocol !== 'number' || !Number.isInteger(protocol) || protocol < MIN_PROTOCOL_VERSION || protocol > PROTOCOL_VERSION)
+      return c.kick(CLOSE.badRequest, `Unsupported protocol version${typeof protocol === 'number' ? ` ${protocol}` : ''}; this server speaks ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`)
     if (!this.authLimiter.take(c.ip)) {
       this.record('a refused sign-in', () => this.opts.store.audit({ actor: 'server', action: `device.${msg.t}`, outcome: 'denied', detail: `rate limited ${c.ip}` }))
       return c.kick(CLOSE.rateLimited, 'Too many attempts. Wait a minute and try again.')
@@ -976,11 +986,12 @@ export class DeskServer {
 
   private async dispatch(c: Conn, msg: RequestMsg) {
     const id = typeof msg.id === 'number' ? msg.id : undefined
-    const method = String(msg.method) as MethodName
     const reply = (ok: boolean, result?: unknown, error?: { code: string; message: string }) => {
       if (id === undefined) return
       c.send(ok ? { t: 'res', id, ok: true, result: result ?? null } : { t: 'res', id, ok: false, error })
     }
+    if (typeof msg.method !== 'string') return reply(false, undefined, { code: ERR.badRequest, message: 'A request names its method as a string' })
+    const method = msg.method as MethodName
     let need = Object.hasOwn(METHOD_PERMISSION, method) ? METHOD_PERMISSION[method] : undefined
     const handler = need ? this.handlers[method] : undefined
     if (!need || !handler) {
@@ -1211,7 +1222,7 @@ export class DeskServer {
     'candles.sub': (c, p) => {
       const period = str(p.period, 'period', 8)
       if (!/^\d*(?:[smhdw]|mo)$/.test(period)) throw new RpcError(ERR.badRequest, 'period must look like 5m, 1h, 1d or 1mo')
-      const from = Number(p.fromTime)
+      const from = typeof p.fromTime === 'number' ? p.fromTime : NaN
       const fromTime = Number.isFinite(from) ? from : Date.now() - 86400_000
       if (p.extend === true) this.session.hub.extendCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
       else this.session.hub.subscribeCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
@@ -1231,7 +1242,7 @@ export class DeskServer {
     },
     'orders.preview': async (c, p) => {
       const accountNumber = str(p.accountNumber, 'accountNumber', 32)
-      const op = p.operation === undefined ? undefined : String(p.operation)
+      const op = p.operation
       if (op !== undefined && op !== 'place' && op !== 'bracket' && op !== 'replace') throw new RpcError(ERR.badRequest, 'operation must be place, bracket or replace')
       const clientRequestId = p.clientRequestId === undefined ? undefined : str(p.clientRequestId, 'clientRequestId', 128)
       const quick = p.submit === true

@@ -26,6 +26,8 @@ const notice = (device: object, x: Partial<OrderIntent> = {}) => {
 it('says what hiding an order does when that lets another close go out, else that it is hidden here', () => {
   const lifts = notice(trader)
   expect(lifts).toContain('it no longer holds back another order that closes the same position')
+  // in the size and colour of the order's own lines, not the faint small print
+  expect(lifts).toContain('<span style="font-size:12px">Check it at tastytrade first.')
   expect(lifts).toContain('>I checked, dismiss<')
   expect(lifts).not.toContain('Hide on this iPhone')
   for (const only of [

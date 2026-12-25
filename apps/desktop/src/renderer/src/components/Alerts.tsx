@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { priceText } from '@tasty-desk/core/orderWords'
-import { parsePrice, plainText } from '@tasty-desk/core/typed'
+import { parsePrice } from '@tasty-desk/core/typed'
 import { alertName } from '@shared/alerts'
+import { tickFor } from '@shared/orders'
 import type { Instrument, PriceAlert } from '@shared/types'
 import { tasty } from '../api'
 import { fmtAsOf, fmtExact } from '../format'
@@ -11,7 +12,7 @@ import { useQuote } from '../store/quotes'
 import { cleanError, Icon, SymbolInput } from './common'
 import { NumberField } from './NumberField'
 
-type On = Pick<Instrument, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'tickSize'>
+type On = Pick<Instrument, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'tickSize' | 'tickSizes'>
 
 /** The list is open: beside what was pressed, and for which symbol. */
 const openBox = new Box<{ by: Element | null; on?: On; reached?: boolean } | null>(null)
@@ -250,12 +251,6 @@ function NewAlert({ on: first }: { on?: On }) {
       priceBox()?.focus()
     }
   }
-  const tick = on?.tickSize || 0.01
-  const step = (dir: 1 | -1) => {
-    const from = ready ? price : last
-    if (from !== undefined) setText(plainText(Number(((dir > 0 ? Math.floor(from / tick + 1e-6) + 1 : Math.ceil(from / tick - 1e-6) - 1) * tick).toFixed(8))))
-  }
-
   const name = on && alertName(on)
   const words = !on
     ? 'Says so once, when the last trade reaches your price.'
@@ -291,7 +286,7 @@ function NewAlert({ on: first }: { on?: On }) {
           }}
         />
       </div>
-      <NumberField text={text} onText={(t) => (setErr(null), setText(t))} bad={price !== undefined && !ready} onStep={step} aria-label="Alert price" placeholder="Price" />
+      <NumberField text={text} onText={(t) => (setErr(null), setText(t))} bad={price !== undefined && !ready} tick={(at) => tickFor(on, at)} from={last} aria-label="Alert price" placeholder="Price" />
       <button type="submit" disabled={!ready || busy}>
         {busy ? 'Setting…' : 'Set'}
       </button>

@@ -318,9 +318,9 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   await expect(menu(page)).toHaveCount(0)
   await expect.poll(copied).toContain('MSFT')
   const lines = (await copied()).split('\n').map((l) => l.split('\t'))
-  expect(lines.map((l) => l.length)).toEqual([7, 7, 7])
-  expect(lines[0]).toEqual(['Time ET', 'Order', 'Type', 'Price', 'TIF', 'Status', 'Fill'])
-  expect(lines[1]).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/), expect.stringMatching(/^#\d+ Buy to Open 1 MSFT$/), 'Limit', '2.50 db', 'Day', expect.any(String), ''])
+  expect(lines.map((l) => l.length)).toEqual([8, 8, 8])
+  expect(lines[0]).toEqual(['Time ET', 'Order', 'Type', 'Price', 'Mid', 'TIF', 'Status', 'Fill'])
+  expect(lines[1]).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/), expect.stringMatching(/^#\d+ Buy to Open 1 MSFT$/), 'Limit', '2.50 db', expect.any(String), 'Day', expect.any(String), ''])
   // the focus is back where it was
   await expect(button).toBeFocused()
   await page.keyboard.press('Shift+F10')

@@ -420,6 +420,25 @@ test('Orders: the list keeps its place, and the arrow keys go through it with th
   // the row is in sight, clear of the headings
   for (let n = 0; n < 12; n++) await page.keyboard.press(n < 6 ? 'ArrowDown' : 'ArrowUp')
   await expect(orders.locator('tr.current')).toBeInViewport({ ratio: 0.9 })
+
+  // the menu key opens the menu of the marked row, wherever the pointer rests, and the arrows go on from there
+  const current = orders.locator('tr.current')
+  const marked = async () => (await current.locator('.sym').innerText()).trim()
+  await orders.locator('tr[data-key]').nth(1).hover()
+  await page.keyboard.press('Shift+F10')
+  await expect(page.locator('.ctx-title b')).toHaveText(await marked())
+  await page.keyboard.press('Escape')
+  await expect(list).toBeFocused()
+  // also in a list that is linked to nothing
+  await page.mouse.move(2, 2)
+  await orders.locator('.link-picker > .link-dot').click()
+  await orders.locator('.link-menu .link-none').click()
+  await list.focus()
+  const before = await marked()
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(marked).not.toBe(before)
+  await page.keyboard.press('Shift+F10')
+  await expect(page.locator('.ctx-title b')).toHaveText(await marked())
   await page.keyboard.press('Enter')
   await page.keyboard.press('Delete')
   await expect(page.getByRole('alertdialog')).toHaveCount(0)

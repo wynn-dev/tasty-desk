@@ -364,7 +364,7 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | Name | Data | Sent to |
 | --- | --- | --- |
 | `status` | `ConnectionStatus` | everyone |
-| `account` | `AccountSnapshot` of **one** account (`accountNumber`; `epoch` identifies the server's tastytrade session; `seq` bumps per change and `generation` per REST resync, both comparable only within one `epoch`; `loaded`) | everyone; clients show the account they selected. A client's cached copy never outranks the first snapshot from the server |
+| `account` | `AccountSnapshot` of **one** account (`accountNumber`; `epoch` identifies the server's tastytrade session; `seq` bumps per change and `generation` per REST resync, both comparable only within one `epoch`; `loaded`; `closedToday`: what positions closed today realized, for the day's P/L only, never in `positions`) | everyone; clients show the account they selected. A client's cached copy never outranks the first snapshot from the server |
 | `intent` | `OrderIntent` whenever it changes | everyone |
 | `alarm` | `ServerAlarm` (`level`, `message`, `intentId?`) | everyone |
 | `candles` | `{key, snapshot, candles, partial?}`; `partial`: the history may be incomplete (truncated, or cut off by a quiet period rather than an explicit end) | subscribers (`key` = `SYM{=5m}` or `SYM{=5m,tho=true}`) |
@@ -401,7 +401,7 @@ Mask bits (`QF_*` in `packages/core/src/quoteCodec.ts`): 0 bid, 1 ask, 2 bidSize
 
 ## 5. Heartbeat, reconnect, backpressure
 
-- The server sends `{"t":"ping","ts":…}` every `heartbeatMs`; clients answer `{"t":"pong","ts":…}` and also ping the server. The server drops a connection silent for 3 intervals (4408); the reference client reconnects when the server is silent for 2.5.
+- The server sends `{"t":"ping","ts":…}` every `heartbeatMs`; clients answer `{"t":"pong","ts":…}` and also ping the server. The server drops a connection silent for 3 intervals (4408); the reference client pings every 3 s and reconnects when nothing at all has arrived for 12 to 15 s, or, while it waits for a `chain.get` or a chart's history asked for before the silence, 30 s after it asked. After such a drop the next connection may be silent twice as long (at most 195 s), until it has answered normally for 30 s: a message too long for the line would otherwise be cut off and asked for again without end.
 - Reconnect with exponential backoff and jitter (30 s base after a 4429). After reconnecting, replay every subscription; the first quote batch resets the id table.
 - Do not reconnect after 4400, 4401 or 4403: the device needs the user (re-pair, update, or it was revoked). The reference client treats one legacy close as 4408. During sign-in, a 0.2.1 server sends 4401 with the exact reason `Authentication timed out` if its deadline expires.
 - **Backpressure.** Above 256 KiB of unsent data the server treats a connection as congested: quotes are coalesced per symbol (only the latest value of each changed field is kept), candle updates are merged by bar, T&S keeps the latest 1,000 prints per symbol, and `status`/`agentStatus`/`device` keep only the latest value, `account` the latest per account and `intent` the latest per intent (held events are keyed by what they describe, never by event name alone). What is held is bounded by what the client subscribed to. At 8 MiB the server closes the connection (4009) and the client reconnects.

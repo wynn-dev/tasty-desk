@@ -12,6 +12,7 @@ import { stats } from '../lib/quotes'
 import { settings, type Appearance } from '../lib/state'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
+import { ActButton } from './ActButton'
 import { EnvTag, Seg } from './bits'
 import { TallSheet } from './SheetBody'
 
@@ -36,10 +37,9 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
   )
 }
 
-/** Asked where the button was, and in view whole. The tap that opened it, made twice, answers nothing. */
+/** Asked where the button was, and in view whole. */
 function Ask({ words, no, yes, testID, onNo, onYes }: { words: string[]; no: string; yes: string; testID: string; onNo: () => void; onYes: () => void }) {
   const box = useRef<HTMLDivElement | null>(null)
-  const since = useRef(Date.now()).current
   useEffect(() => {
     requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'center' }))
   }, [])
@@ -54,9 +54,9 @@ function Ask({ words, no, yes, testID, onNo, onYes }: { words: string[]; no: str
         <button type="button" className="btn" style={{ flex: 1, minHeight: 44 }} onClick={onNo} data-testid={`${testID}-keep`}>
           {no}
         </button>
-        <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 44 }} onClick={() => Date.now() - since > 500 && onYes()} data-testid={`${testID}-confirm`}>
+        <ActButton terms={words.join('\n')} sheets={1} className="btn btnDanger" style={{ flex: 1, minHeight: 44 }} onAct={onYes} data-testid={`${testID}-confirm`}>
           {yes}
-        </button>
+        </ActButton>
       </div>
     </div>
   )

@@ -94,7 +94,7 @@ test('quick send: a press on Sell to Close never opens a short, by mouse or Spac
   const before = ['place Sell to Close 100 AAPL']
   await asksAgain(page, before)
   await page.screenshot({ path: test.info().outputPath('press-again.png') })
-  await ticket.getByRole('spinbutton', { name: 'Quantity' }).fill('2')
+  await ticket.getByRole('textbox', { name: 'Quantity' }).fill('2')
   await expect(page.locator('.press-again')).toHaveCount(1)
   // Space presses on the way down and clicks on the way up
   await send.focus()
@@ -120,7 +120,7 @@ test('quick send: Space held still, Enter and a click without a pointer (VoiceOv
     [3, () => send.press('Enter')],
     [4, () => send.evaluate((b: HTMLButtonElement) => b.click())]
   ] as const) {
-    await ticket.getByRole('spinbutton', { name: 'Quantity' }).fill(String(n))
+    await ticket.getByRole('textbox', { name: 'Quantity' }).fill(String(n))
     await expect(send).toContainText(`SELL TO CLOSE ${n} AAPL`)
     await go()
     await expect(ticket.locator('.ok-box')).toBeVisible()
@@ -447,7 +447,7 @@ test('a quantity or price too small to send cannot be reviewed or sent, and the 
   const page = await open()
   const ticket = panel(page, 'ticket')
   await pickSymbol(ticket, 'MSFT')
-  const [qty, price] = [ticket.getByRole('spinbutton', { name: 'Quantity' }), ticket.locator('.price-row input')]
+  const [qty, price] = [ticket.getByRole('textbox', { name: 'Quantity' }), ticket.locator('.price-row input')]
   await price.fill('1')
   const action = ticket.locator('.ticket-actions button')
   for (const quick of [false, true]) {
@@ -525,7 +525,7 @@ test('with 300 working orders from this desktop, Review and Send, and quick send
     const reviews = () => page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.outcome === 'reviewed').length)
     const ticket = panel(page, 'ticket')
     await pickSymbol(ticket, 'MSFT')
-    const [qty, price] = [ticket.getByRole('spinbutton', { name: 'Quantity' }), ticket.locator('.price-row input')]
+    const [qty, price] = [ticket.getByRole('textbox', { name: 'Quantity' }), ticket.locator('.price-row input')]
     const send = ticket.getByRole('button', { name: /^Send/ })
     const out: string[] = []
     const sends = async (n: number, quick: boolean, kept = 0) => {

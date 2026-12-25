@@ -84,6 +84,9 @@ describe('HttpTransport reads', () => {
     })
     await expect(refused.accessToken()).rejects.toMatchObject({ status })
     expect(refused.loginError).toMatchObject({ status })
+    // in words, with what to do about it
+    expect(refused.loginError).toBeInstanceOf(ApiError)
+    expect(refused.loginError!.message).toBe(`tastytrade refused the stored login (HTTP ${status}). Run \`tdsrv login\` on the server.`)
   })
 
 

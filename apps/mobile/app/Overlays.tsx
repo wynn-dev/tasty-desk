@@ -14,15 +14,18 @@ import { tradeKeyReason } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { lock, unlock } from '../lib/lock'
+import { LockWindow } from '../lib/lockWindow'
 import { answerApproval, approvalReview, approvalWords } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { plainWords, type ShownEnv } from '../lib/ticket'
 import { pt } from '../lib/textScale'
+import { ActButton, usePress } from './ActButton'
 import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
 import { Warnings } from './IntentView'
 import { SheetBody, SheetTitle } from './SheetBody'
+import { useVisible } from './visible'
 
 export function LockCover() {
   const s = useStore(lock)
@@ -90,9 +93,23 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
       answering.current = false
     }
   }
+  // All that is answered here. This sheet lies over every other one.
+  const terms = [a.id, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
+  // a tap beside it, or a swipe, rejects: that too takes a request that was seen
+  const { rule: dismiss, ready } = usePress(terms, useVisible(Infinity) && !busy)
+  const dismissed = async () => {
+    const at = performance.now()
+    // it ends here, but counts from when the finger went down; not known: it does not count
+    const age = await LockWindow?.touchAge()
+    if (age !== undefined && dismiss.counts(at - age)) void respond(false)
+  }
+  // Nor can it be swiped away before that. iOS drops a sheet that is flicked while
+  // it still comes up without a word, and the request would wait unseen. One hands
+  // this to the native sheet, but its type does not list it.
+  const hold = { interactiveDismissDisabled: !ready } as object
   return (
-    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void respond(false))}>
-      <UI.Sheet.Viewport>
+    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void dismissed())}>
+      <UI.Sheet.Viewport nativeSheet={hold}>
         <UI.Sheet.Popup>
           <SheetBody testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
             <div className="row" style={{ gap: 8 }}>
@@ -121,12 +138,12 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{plainWords(error)}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
+              <ActButton terms={terms} sheets={Infinity} className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onAct={() => void respond(false)} data-testid="approval-reject">
                 Reject
-              </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onClick={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
+              </ActButton>
+              <ActButton terms={terms} sheets={Infinity} className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onAct={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
-              </button>
+              </ActButton>
             </div>
           </SheetBody>
         </UI.Sheet.Popup>

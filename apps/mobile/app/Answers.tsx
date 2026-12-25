@@ -1,12 +1,9 @@
 // What became of an order, a change or a cancel whose own screen is not up any
 // more: told on whichever screen is, until it was seen (lib/answers.ts).
-import { One } from 'one'
-import { useSyncExternalStore } from 'react'
-import { answerSeen, covered, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
+import { answerSeen, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
 import { brackets, dismissLost, type SentBracket } from '../lib/brackets'
 import { conn } from '../lib/conn'
 import { intents } from '../lib/intents'
-import { lock } from '../lib/lock'
 import { ticketPhase } from '../lib/orders'
 import { orderSheet } from '../lib/orderSheet'
 import { sentTo } from '../lib/sent'
@@ -14,14 +11,6 @@ import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { plainWords } from '../lib/ticket'
 import { IntentOutcome } from './IntentView'
-
-/** Nobody reads a screen under a sheet, or of an app that is locked or not in front. `sheets`: how many of the open ones belong to what is asked about. */
-export function useVisible(sheets = 0): boolean {
-  const locked = useStore(lock, (l) => l.locked)
-  const under = useStore(covered) > sheets
-  const active = useSyncExternalStore((l) => One.AppState.subscribe(l), () => One.AppState.current() === 'active')
-  return active && !locked && !under
-}
 
 function useAnswers(): Answer[] {
   const list = useStore(unseen)

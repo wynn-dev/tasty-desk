@@ -1,19 +1,27 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { nameOf } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
 import { positionGreeks, positionPnl } from '@tasty-desk/core/pnl'
 import { ActButton } from '../components/ActButton'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
+import { useRowWindow } from '../components/rowWindow'
 import { fmtMoney, fmtPrice, fmtQty, fmtSigned, priceDecimals, signClass } from '../format'
 import { linkTo, stageOrder, useAccount, useFreshness } from '../store/app'
 import { usePositionTotals } from '../store/positionTotals'
-import { getQuote, subscribeQuote } from '../store/quotes'
+import { getQuote, subscribeQuote, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
 function setCellText(td: HTMLTableCellElement, text: string) {
   const n = td.firstChild
   if (n && n.nodeType === 3) (n as Text).data = text
   else td.textContent = text
+}
+
+/** What the live cells of a row say. */
+function liveCells(p: Position, q: Quote | undefined, decimals: number) {
+  const { mark, open, day } = positionPnl(p, q)
+  const { delta } = positionGreeks(p, q)
+  return { mark, open, day, texts: [fmtPrice(mark, decimals), fmtSigned(day), fmtSigned(open), delta !== undefined ? delta.toFixed(0) : '—'] }
 }
 
 const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onClose: (p: Position) => void; onSelect: (p: Position) => void; live: boolean }) {
@@ -34,12 +42,11 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
     const decimals = priceDecimals(p.averageOpenPrice)
 
     const apply = (q: Quote | undefined) => {
-      const { mark, open, day } = positionPnl(p, q)
-      const { delta } = positionGreeks(p, q)
+      const { mark, open, day, texts } = liveCells(p, q, decimals)
 
       const markEl = markRef.current
       if (markEl) {
-        const t = fmtPrice(mark, decimals)
+        const t = texts[0]
         if (t !== prevMarkTxt) {
           prevMarkTxt = t
           setCellText(markEl, t)
@@ -50,7 +57,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
 
       const dayEl = dayRef.current
       if (dayEl) {
-        const t = fmtSigned(day)
+        const t = texts[1]
         if (t !== prevDayTxt) {
           prevDayTxt = t
           setCellText(dayEl, t)
@@ -64,7 +71,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
 
       const openEl = openRef.current
       if (openEl) {
-        const t = fmtSigned(open)
+        const t = texts[2]
         if (t !== prevOpenTxt) {
           prevOpenTxt = t
           setCellText(openEl, t)
@@ -78,7 +85,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
 
       const dltEl = dltRef.current
       if (dltEl) {
-        const t = delta !== undefined ? delta.toFixed(0) : '—'
+        const t = texts[3]
         if (t !== prevDltTxt) {
           prevDltTxt = t
           setCellText(dltEl, t)
@@ -118,9 +125,41 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
   )
 })
 
+/**
+ * Keeps each column as wide as all rows together need while only some are
+ * drawn, so that none shifts in a scroll. Every digit is equally wide: of the
+ * numbers that differ only in digits, one is enough.
+ */
+function Widths({ positions }: { positions: Position[] }) {
+  useThrottledQuotes(useMemo(() => positions.map((p) => p.streamerSymbol ?? ''), [positions]), 300)
+  const names = useMemo(() => positions.map((p) => nameOf(p.symbol, p.instrumentType)).join('\n'), [positions])
+  const columns = Array.from({ length: 6 }, () => new Set<string>())
+  for (const p of positions) {
+    const decimals = priceDecimals(p.averageOpenPrice)
+    const texts = [fmtQty(p.quantity), fmtPrice(p.averageOpenPrice, decimals), ...liveCells(p, getQuote(p.streamerSymbol), decimals).texts]
+    texts.forEach((t, i) => columns[i].add(t.replace(/\d/g, '0')))
+  }
+  return (
+    <tfoot aria-hidden="true">
+      <tr className="widths">
+        <td className="sym">
+          <div>{names}</div>
+        </td>
+        {columns.map((c, i) => (
+          <td key={i} className="num">
+            <div>{[...c].join('\n')}</div>
+          </td>
+        ))}
+        <td />
+      </tr>
+    </tfoot>
+  )
+}
+
 /** Also asks for the prices the rows show. */
 function Totals({ positions }: { positions: Position[] }) {
-  const { day, open, waiting } = usePositionTotals(positions, 300)
+  const { closedToday } = useAccount()
+  const { day, open, waiting } = usePositionTotals(positions, closedToday, 300)
   return (
     <span className={`totals${waiting ? ' not-current' : ''}`} title={waiting}>
       Day <b className={signClass(day)}>{fmtMoney(day)}</b> · Open <b className={signClass(open)}>{fmtMoney(open)}</b>
@@ -132,23 +171,30 @@ export function Positions({ params, update }: PanelProps) {
   const { positions } = useAccount()
   // Cached (startup) positions are display only: no order is derived from them (H3).
   const live = useFreshness().live
-  const groups = useMemo(() => {
+  /** the rows in order: the positions by underlying, with the underlying above where it has several */
+  const { lines, keys } = useMemo(() => {
     const m = new Map<string, Position[]>()
     for (const p of positions) {
       const k = p.underlying || p.symbol
       if (!m.has(k)) m.set(k, [])
       m.get(k)!.push(p)
     }
-    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-  }, [positions])
+    const groups = [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+    const lines = groups.flatMap(([u, ps]): (string | Position)[] => (ps.length > 1 ? [u, ...ps] : ps))
+    return { lines, keys: lines.map((l) => (typeof l === 'string' ? `group:${l}` : `${params.link}:${l.accountNumber}:${l.key}`)) }
+  }, [positions, params.link])
+  const list = useRef<HTMLDivElement>(null)
+  const canClose = (l: string | Position) => typeof l !== 'string' && live && !l.stale
+  const { rows, all } = useRowWindow(list, keys, (at) => canClose(lines[at]))
 
-  const select = (p: Position) => linkTo(params.link, p.underlying)
+  // The same functions until what they do changes, so that only the rows that changed redraw.
+  const select = useCallback((p: Position) => linkTo(params.link, p.underlying), [params.link])
 
   /** the last Close found no ticket to go to */
   const [noTicket, setNoTicket] = useState(false)
   useEffect(() => setNoTicket(false), [params.link])
 
-  const close = (p: Position) => {
+  const close = useCallback((p: Position) => {
     if (!live) return
     const instrument = { symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? p.symbol }
     stageOrder(
@@ -160,7 +206,7 @@ export function Positions({ params, update }: PanelProps) {
       },
       (taken) => setNoTicket(!taken)
     )
-  }
+  }, [live, params.link])
 
   return (
     <div className="panel">
@@ -183,7 +229,7 @@ export function Positions({ params, update }: PanelProps) {
       {!positions.length ? (
         <Empty>No open positions</Empty>
       ) : (
-        <div className="scroll">
+        <div className="scroll" ref={list}>
           <table className="grid positions">
             <thead>
               <tr>
@@ -197,18 +243,25 @@ export function Positions({ params, update }: PanelProps) {
                 <th />
               </tr>
             </thead>
-            {groups.map(([u, ps]) => (
-              <tbody key={u}>
-                {ps.length > 1 && (
-                  <tr className="group-row">
-                    <td colSpan={8}>{u}</td>
+            <tbody>
+              {rows.map((r) => {
+                if ('after' in r)
+                  return (
+                    <tr key={`gap:${r.after}`} className="spacer-row">
+                      <td colSpan={8} style={{ height: r.height }} />
+                    </tr>
+                  )
+                const l = lines[r.at]
+                return typeof l === 'string' ? (
+                  <tr key={keys[r.at]} className="group-row">
+                    <td colSpan={8}>{l}</td>
                   </tr>
-                )}
-                {ps.map((p) => (
-                  <Row key={`${params.link}:${p.accountNumber}:${p.key}`} p={p} onClose={close} onSelect={select} live={live && !p.stale} />
-                ))}
-              </tbody>
-            ))}
+                ) : (
+                  <Row key={keys[r.at]} p={l} onClose={close} onSelect={select} live={canClose(l)} />
+                )
+              })}
+            </tbody>
+            {!all && <Widths positions={positions} />}
           </table>
         </div>
       )}

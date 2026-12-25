@@ -1223,8 +1223,9 @@ describe.each(['with a date', 'without one'])('a position is not current after a
     vi.useFakeTimers({ now: T0 - 10_000 })
     const broker = { items: [position('AAPL', '100', -60), position('MSFT', '100', -60)] as unknown[], orders: [] as unknown[], reads: 0, read: undefined as undefined | (() => Promise<unknown>) }
     const t = {
-      async request(_m: string, path: string) {
+      async request(_m: string, path: string, opts?: { query?: Record<string, unknown> }) {
         if (path.endsWith('/orders/live')) return { data: { items: broker.orders } }
+        if (opts?.query?.['include-closed-positions']) return { data: { items: [] } }
         if (!path.endsWith('/positions')) return { data: {} }
         broker.reads++
         const answer = (await (broker.read ? broker.read() : { data: { items: broker.items } })) as { data: { items?: Record<string, unknown>[] } }

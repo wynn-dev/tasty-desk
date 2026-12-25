@@ -29,10 +29,10 @@ import { useNetPrices, useQuoteSubs, useTicks } from '../lib/subs'
 import { ORDER_TYPES, TIFS, describeChanged, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, plainWords, withOrderType, type TicketDraft } from '../lib/ticket'
 import { isLost, type Sent } from '../lib/ticketMachine'
 import { pt } from '../lib/textScale'
-import { useVisible } from './Answers'
 import { EnvTag, Seg } from './bits'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
 import { PriceBox } from './PriceBox'
+import { useVisible } from './visible'
 
 /** Buy or sell it: side by side, under each other when its name needs the room. */
 const EITHER = { flex: '1 0 auto', maxWidth: '100%', padding: '8px 14px' } as const

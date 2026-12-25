@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { canChangeOrder, executedLeg, filledOf, fillsCover, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core'
+import { closedToday, realizedToday } from '@tasty-desk/core/pnl'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import type {
   Account,
@@ -479,13 +480,14 @@ export const TOOLS: ToolDef[] = [
     name: 'get_balances',
     permission: 'account:read',
     title: 'Get balances',
-    description: 'Net liquidating value, cash and buying power for an account.',
+    description: 'Net liquidating value, cash and buying power for an account. "closedPositionsRealizedToday": what positions closed today realized, which get_positions does not list (null = not known).',
     input: z.object({ accountNumber }),
     readOnly: true,
     async run(ctx, a) {
       agentAccount(ctx, a.accountNumber)
       const snap = ctx.session().snapshot(a.accountNumber)
-      return { accountNumber: a.accountNumber, balances: snap.balances ?? null }
+      const closed = closedToday(snap.closedToday)
+      return { accountNumber: a.accountNumber, balances: snap.balances ?? null, closedPositionsRealizedToday: snap.closedToday && closed.known ? closed.gain : null }
     }
   }),
   tool({
@@ -512,7 +514,7 @@ export const TOOLS: ToolDef[] = [
           mark: m,
           marketValue: m !== undefined && p.multiplier !== undefined ? m * p.quantity * p.multiplier : undefined,
           unrealizedPnl: m !== undefined && p.multiplier !== undefined && p.averageOpenPrice !== undefined ? (m - p.averageOpenPrice) * p.quantity * p.multiplier : undefined,
-          realizedDayGain: p.realizedDayGain,
+          realizedDayGain: realizedToday(p),
           stale: p.stale
         }
       })

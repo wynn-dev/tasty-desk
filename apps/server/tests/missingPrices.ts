@@ -1,5 +1,6 @@
 // Bun preload for the two app tests. Only the simulator's reports change.
-// Leave SPY intact beside a holding without a cost, and show both kinds of fills.
+// Leave SPY intact beside a holding without a cost (AAPL) and one without a day
+// basis either (NVDA), and show both kinds of fills.
 import { buildOcc, parseOcc } from '@tasty-desk/core'
 import { simExpirations } from '../src/sim/market'
 import { MockTransport } from '../src/sim/transport'
@@ -14,6 +15,7 @@ MockTransport.prototype.request = async function (method, path, opts) {
         // The third available expiration even on a holiday week.
         p.symbol = buildOcc({ ...parseOcc(p.symbol)!, expiration: simExpirations('NVDA')[2].date })
         delete p['average-open-price']
+        delete p['average-daily-market-close-price']
       }
     }
   }

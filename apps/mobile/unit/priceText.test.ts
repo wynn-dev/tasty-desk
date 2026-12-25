@@ -22,9 +22,15 @@ describe('typed prices', () => {
   })
 
   it('reads three digits as decimals where the price step has three or more', () => {
-    for (const step of [0.001, 0.0005, 0.00005, 0.005, 0.025, 0.125, 1 / 32]) {
-      expect(parsePrice('1,085', () => step), String(step)).toBe(1.085)
+    for (const [t, price, step] of [['1,085', 1.085, 0.001], ['1,085', 1.085, 0.0005], ['1,085', 1.085, 0.00005], ['1,085', 1.085, 0.005], ['1,075', 1.075, 0.025], ['1,125', 1.125, 0.125], ['117,125', 117.125, 1 / 32]] as const) {
+      expect(parsePrice(t, () => step), String(step)).toBe(price)
       for (const t of ['1,234.50', '1,234,567']) expect(parsePrice(t, () => step), t).toBeNaN()
+    }
+    // a decimal that is no price of the instrument is not what was meant
+    for (const t of ['1,234', '117,531', '1,085']) {
+      const v = parsePrice(t, () => 1 / 32)
+      expect(v, t).toBeNaN()
+      expect(commaRefused(t, v), t).toBe(true)
     }
     // a stock under a dollar has such steps, the same stock above it does not
     expect(parsePrice('0,125', stock)).toBe(0.125)

@@ -79,6 +79,7 @@ const says = (text: string) => JSON.stringify(screen!.toJSON()).includes(text)
 
 const AAPL: Ticked = { symbol: 'AAPL', tickSizes: [{ value: 0.0001, threshold: 1 }, { value: 0.01 }] }
 const EURO: Ticked = { symbol: '/6EH7', tickSize: 0.00005 }
+const BOND: Ticked = { symbol: '/ZBH7', tickSize: 0.03125 }
 const stage = (symbol: string, instrumentType: string) =>
   ticket.set({ ...emptyDraft(), quantity: 1, orderType: 'Stop Limit', bracket: {}, legs: [{ side: 'sell', ratio: 1, instrument: { symbol, streamerSymbol: symbol, instrumentType } }] } as never)
 const orderFor = (symbol: string, instrumentType: string) =>
@@ -94,7 +95,7 @@ const boxes = {
 beforeEach(() => {
   reviewed.length = 0
   for (const p of [ticketPhase, changePhase]) p.set({ kind: 'editing' })
-  ticks.set(new Map([AAPL, EURO].map((t) => [t.symbol, t])))
+  ticks.set(new Map([AAPL, EURO, BOND].map((t) => [t.symbol, t])))
 })
 afterEach(async () => {
   await act(async () => screen?.unmount())
@@ -126,6 +127,16 @@ describe.each(Object.entries(boxes))('%s', (id, price) => {
     expect(says('Use a point for decimals')).toBe(false)
     await type(id, '1,234.50')
     expect(price()).toBeNaN()
+  })
+
+  it('refuses three decimals that are not on the price step of the future', async () => {
+    stage('/ZBH7', 'Future')
+    await show(createElement(Ticket, {}))
+    for (const [text, is] of [['1,234', NaN], ['117,125', 117.125], ['117,531', NaN]] as const) {
+      await type(id, text)
+      expect(price(), text).toBe(is)
+      expect(says('Use a point for decimals'), text).toBe(Number.isNaN(is))
+    }
   })
 })
 
@@ -234,5 +245,17 @@ describe('Change price', () => {
     await type('change-input', '1,085')
     await act(async () => review().props.onClick())
     expect(reviewed).toEqual([1.085])
+  })
+
+  it('refuses three decimals that are not on the price step of the future', async () => {
+    await open(orderFor('/ZBH7', 'Future'))
+    for (const text of ['1,234', '117,531']) {
+      await type('change-input', text)
+      expect(review().props.disabled, text).toBe(true)
+      expect(says('Use a point for decimals'), text).toBe(true)
+    }
+    await type('change-input', '117,125')
+    await act(async () => review().props.onClick())
+    expect(reviewed).toEqual([117.125])
   })
 })

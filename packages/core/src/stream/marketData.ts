@@ -656,7 +656,10 @@ export class MarketDataHub {
         return
       }
       case 'Candle': {
-        const series = this.candles.get(sym)
+        // dxFeed can return {=d} for {=1d}. Keep the requested key for sinks and the daily cache.
+        if (typeof sym !== 'string') return
+        const key = this.candles.has(sym) ? sym : sym.replace(/\{=(mo|[smhdw])(?=,|\})/, '{=1$1')
+        const series = this.candles.get(key)
         if (!series) return
         const flags = Number(row[o + col.eventFlags] ?? 0)
         const t = num(row[o + col.time])
@@ -686,7 +689,7 @@ export class MarketDataHub {
           if (series.snapshotSent) series.dirty.set(time, bar)
         }
         series.lastEventAt = Date.now()
-        if (flags & (FLAG_SNAPSHOT_END | FLAG_SNAPSHOT_SNIP) && !series.snapshotSent) this.sendCandleSnapshot(sym, series, !(flags & FLAG_SNAPSHOT_END) || !!(flags & FLAG_SNAPSHOT_SNIP))
+        if (flags & (FLAG_SNAPSHOT_END | FLAG_SNAPSHOT_SNIP) && !series.snapshotSent) this.sendCandleSnapshot(key, series, !(flags & FLAG_SNAPSHOT_END) || !!(flags & FLAG_SNAPSHOT_SNIP))
         this.scheduleFlush()
         return
       }

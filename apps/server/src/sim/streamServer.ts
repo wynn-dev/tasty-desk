@@ -7,7 +7,7 @@ interface Client {
   fields: Record<string, string[]>
   quotes: Set<string> // streamer symbols subscribed for Quote
   types: Map<string, Set<string>> // eventType -> symbols
-  candles: Map<string, { base: string; periodSec: number }>
+  candles: Map<string, { base: string; periodSec: number; eventSymbol: string }>
 }
 
 interface SockData {
@@ -21,7 +21,9 @@ const PERIODS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604
 export function parseCandleSymbol(s: string) {
   const m = /^(.*)\{=(\d*)(mo|[smhdw])(?:,[^}]*)?\}$/.exec(s)
   if (!m) return undefined
-  return { base: m[1], periodSec: (Number(m[2] || 1) || 1) * PERIODS[m[3]] }
+  // dxFeed omits a period of one in events. Adds and removes still use the requested symbol.
+  const eventSymbol = s.replace(/\{=1(?=[a-z])/, '{=')
+  return { base: m[1], periodSec: (Number(m[2] || 1) || 1) * PERIODS[m[3]], eventSymbol }
 }
 
 /**
@@ -193,7 +195,7 @@ export class MockStreamServer {
           const flags = i === bars.length - 1 ? 0x04 : i === 0 ? 0x08 : 0
           for (const name of c.fields.Candle) {
             rows.push(
-              name === 'eventType' ? 'Candle' : name === 'eventSymbol' ? s.symbol : name === 'eventFlags' ? flags : (b as any)[name] ?? 'NaN'
+              name === 'eventType' ? 'Candle' : name === 'eventSymbol' ? cs.eventSymbol : name === 'eventFlags' ? flags : (b as any)[name] ?? 'NaN'
             )
           }
         }
@@ -283,7 +285,7 @@ export class MockStreamServer {
         const t = (now - (now % cs.periodSec)) * 1000
         const f = c.fields.Candle
         const row = rows.Candle ?? (rows.Candle = [])
-        const vals: Record<string, unknown> = { eventSymbol: csym, eventFlags: 0, time: t, open: u.price, high: u.price, low: u.price, close: u.price, volume: 100 }
+        const vals: Record<string, unknown> = { eventSymbol: cs.eventSymbol, eventFlags: 0, time: t, open: u.price, high: u.price, low: u.price, close: u.price, volume: 100 }
         // Let the hub merge OHLC: send a bar that only reflects the latest price;
         // the mock keeps the running bar so the chart looks right.
         const key = `${csym}@${t}`

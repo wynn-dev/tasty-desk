@@ -487,9 +487,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const keyIf = (exits: boolean, px = limitPrice) => draftKey({ acct, closes: closesIf(exits), bracket: exits ? bracketReq(px) : null, order: exits ? null : request(px) })
   /** The order on its way or sent. Its own fill changes the position, which must not add or drop its exits: that would be another order, free to send. */
   const outKey = goingOut || (phase.kind === 'outcome' && phase.sent) ? phase.key : undefined
-  const outExits = !bracket || !outKey ? undefined : outKey === keyIf(true) ? true : outKey === keyIf(false) ? false : undefined
+  const outWithExits = bracket && !!outKey && outKey === keyIf(true)
   /** An exit is for an order that opens; a future's Buy or Sell says so only from flat, as the server wants it. */
-  const opens = single && (outExits ?? (legs[0].instrument.instrumentType === 'Future' ? positionQty(legs[0].instrument.symbol) === 0 : apiLegs[0].action.endsWith('to Open')))
+  const opens = single && (outWithExits || (legs[0].instrument.instrumentType === 'Future' ? positionQty(legs[0].instrument.symbol) === 0 : apiLegs[0].action.endsWith('to Open')))
+  // A tick left from before, on an order that can't have exits, goes when that order does. One made after it was sent is an edit.
+  useEffect(() => {
+    if (outKey && !opens) setBracket(false)
+  }, [outKey, opens])
   const useBracket = bracket && opens && orderType !== 'Market'
   const closes = closesIf(useBracket)
   const key = keyIf(useBracket)

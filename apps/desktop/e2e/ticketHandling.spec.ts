@@ -476,6 +476,21 @@ for (const quick of [false, true]) {
   })
 }
 
+for (const [symbol, price] of [['NVDA', '100'], ['/MES', '5000']] as const) {
+  test(`exits can be ticked for the next order after a plain ${symbol} order was sent`, async () => {
+    const page = await open()
+    const t = ticketOf(page)
+    await pick(t, symbol)
+    await expect(t.price).toHaveAttribute('placeholder', /^[1-9]/)
+    await send(t, '1', price)
+    await t.bracket.click()
+    await expect(t.bracket).toBeChecked()
+    await expect(t.tp).toBeVisible()
+    await expect(t.review).toContainText('TP')
+    await expect(t.sent).toHaveCount(0)
+  })
+}
+
 test('"was cleared" is there until the next order, and no longer', async () => {
   const page = await open()
   const t = ticketOf(page)

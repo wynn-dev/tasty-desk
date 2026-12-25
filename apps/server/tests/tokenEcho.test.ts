@@ -163,10 +163,10 @@ it('no token reaches an AI agent in a tool answer', async () => {
   expect(JSON.parse(answer).result.isError).toBe(true)
 })
 
-it('no token reaches the output of a command', async () => {
+async function loginCommands(tokenError?: object) {
   const root = mkdtempSync(join(tmpdir(), 'tdsrv-echo-cli-'))
   undo.push(() => rmSync(root, { recursive: true, force: true }))
-  const env = { ...process.env, TDSRV_HOME: '', TDSRV_MASTER_KEY: '', TDSRV_MASTER_KEY_FILE: '', TDSRV_TEST_ECHO_BROKER: '1' }
+  const env = { ...process.env, TDSRV_HOME: '', TDSRV_MASTER_KEY: '', TDSRV_MASTER_KEY_FILE: '', TDSRV_TEST_ECHO_BROKER: '1', TDSRV_TEST_TOKEN_ERROR: JSON.stringify(tokenError) }
   const tdsrv = async (...args: string[]) => {
     const p = Bun.spawn([process.execPath, '--preload', resolve(import.meta.dir, 'echoBroker.ts'), resolve(import.meta.dir, '../src/cli.ts'), '--config', join(root, 'cfg'), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' })
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
@@ -175,8 +175,26 @@ it('no token reaches the output of a command', async () => {
   writeFileSync(join(root, 'secret'), NEXT_LOGIN.clientSecret)
   writeFileSync(join(root, 'refresh'), NEXT_LOGIN.refreshToken)
   const files = ['--secret-file', join(root, 'secret'), '--refresh-file', join(root, 'refresh')]
-  const left = (text: string) => Object.values(NEXT_LOGIN).filter((s) => text.includes(s) || text.includes(s.slice(0, 24)))
   expect((await tdsrv('init', '--env', 'sandbox', '--data', join(root, 'data'), '--yes', '--read-only')).code).toBe(0)
+  return { tdsrv, files }
+}
+
+for (const description of ['Invalid JWT', 'Token lacks grant ID', 'Grant expired', undefined]) {
+  it(`login reports ${description ?? 'HTTP 400'} and only suggests recopying an unreadable token`, async () => {
+    const { tdsrv, files } = await loginCommands({ error_code: 'invalid_grant', error_description: description })
+    const login = await tdsrv('login', ...files)
+    expect(login.code).toBe(1)
+    expect(login.text).toContain(`tastytrade refused these credentials: ${description ?? 'HTTP 400'}. Nothing was saved.`)
+    if (description === 'Invalid JWT' || description === 'Token lacks grant ID') {
+      expect(login.text).toContain('Copy the whole token from Create Grant on my.tastytrade.com')
+      expect(login.text).toContain('client secret first, then the refresh token')
+    } else expect(login.text).not.toContain('Create Grant')
+  })
+}
+
+it('no token reaches the output of a command', async () => {
+  const { tdsrv, files } = await loginCommands()
+  const left = (text: string) => Object.values(NEXT_LOGIN).filter((s) => text.includes(s) || text.includes(s.slice(0, 24)))
 
   // `login` asks tastytrade, which refuses and repeats the request.
   const login = await tdsrv('login', ...files)

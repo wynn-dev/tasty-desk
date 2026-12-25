@@ -292,6 +292,8 @@ export class HttpTransport implements Transport {
       let err = parseError(res.status, body)
       if (res.status === 400 || res.status === 401) {
         const said = err
+        const description = body?.error_description
+        if (typeof description === 'string' && description.trim()) said.message = description.trim()
         err = new ApiError(`tastytrade refused the stored login (${said.message}). Run \`tdsrv login\` on the server.`, said.status, said.code, said.errors, false, said.body)
         err.cause = said
       }

@@ -1846,6 +1846,16 @@ select.sell,
 .form-grid.exits label {
   display: contents;
 }
+/* each in its own column: an exit without a worth leaves its cell empty */
+.exits label > span {
+  grid-column: 1;
+}
+.exits label > input {
+  grid-column: 2;
+}
+.exits .exit-worth {
+  grid-column: 3;
+}
 .exit-worth {
   font-variant-numeric: tabular-nums;
 }

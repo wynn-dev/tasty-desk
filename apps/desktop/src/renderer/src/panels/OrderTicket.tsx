@@ -479,15 +479,20 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       action: legAction(l, single)
     }))
   })
-  /** An exit is for an order that opens; a future's Buy or Sell says so only from flat, as the server wants it. */
-  const opens = single && (legs[0].instrument.instrumentType === 'Future' ? positionQty(legs[0].instrument.symbol) === 0 : apiLegs[0].action.endsWith('to Open'))
-  const useBracket = bracket && opens && orderType !== 'Market'
   const bracketReq = (px = limitPrice): BracketRequest => ({ entry: request(px), takeProfit: tpPrice, stopLoss: slPrice, exitTif: 'GTC' })
   const acct = account.accountNumber ?? account.selected
   /** A staged Close is a close all the way out: the server sends it only while it closes. A future's "Sell" does not say so by itself. */
-  const closes = (!!closeSrc && single && !useBracket && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
+  const closesIf = (exits: boolean) => (!!closeSrc && single && !exits && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
   // Everything that defines the order, including the account it goes to.
-  const key = draftKey({ acct, closes, bracket: useBracket ? bracketReq() : null, order: useBracket ? null : request() })
+  const keyIf = (exits: boolean, px = limitPrice) => draftKey({ acct, closes: closesIf(exits), bracket: exits ? bracketReq(px) : null, order: exits ? null : request(px) })
+  /** The order on its way or sent. Its own fill changes the position, which must not add or drop its exits: that would be another order, free to send. */
+  const outKey = goingOut || (phase.kind === 'outcome' && phase.sent) ? phase.key : undefined
+  const outExits = !bracket || !outKey ? undefined : outKey === keyIf(true) ? true : outKey === keyIf(false) ? false : undefined
+  /** An exit is for an order that opens; a future's Buy or Sell says so only from flat, as the server wants it. */
+  const opens = single && (outExits ?? (legs[0].instrument.instrumentType === 'Future' ? positionQty(legs[0].instrument.symbol) === 0 : apiLegs[0].action.endsWith('to Open')))
+  const useBracket = bracket && opens && orderType !== 'Market'
+  const closes = closesIf(useBracket)
+  const key = keyIf(useBracket)
 
   // ANY change to the draft invalidates a review in flight or on screen.
   const lastKey = useRef(key)
@@ -599,7 +604,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
     if (priced && typedPrice === undefined && px !== undefined) setPrice(priceText(px))
-    const frozenKey = draftKey({ acct, closes, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
+    const frozenKey = keyIf(useBracket, px)
     lastKey.current = frozenKey
     const token = ++reviewSeq.current
     setPhase({ kind: 'reviewing', token, key: frozenKey, send })

@@ -394,6 +394,75 @@ test('take profit and stop loss are not offered on an order that closes, and nev
   await expect(t.ticket).toContainText('Take-profit / stop-loss: only from flat')
 })
 
+test('each exit keeps its line and its box, with a worth or without, narrow and wide', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await pick(t, 'NVDA')
+  await t.price.fill('280')
+  await t.bracket.check()
+  const boxes = () =>
+    t.ticket.locator('.exits').evaluate((el) => {
+      const [tp, sl] = [...el.querySelectorAll('label')].map((l) => [...l.children].map((c) => c.getBoundingClientRect()))
+      return { names: [tp![0]!.x, sl![0]!.x], boxes: [tp![1]!.x, sl![1]!.x], widths: [tp![1]!.width, sl![1]!.width], nameWidth: tp![0]!.width, below: sl![1]!.top >= tp![1]!.bottom, sameLine: [tp!, sl!].every(([name, box]) => name!.top < box!.bottom && name!.bottom > box!.top && name!.right <= box!.left) }
+    })
+  for (const width of ['', '230px']) {
+    await t.ticket.evaluate((el, w) => ((el as HTMLElement).style.width = w), width)
+    await t.tp.fill('')
+    await t.sl.fill('')
+    const empty = await boxes()
+    expect(empty).toMatchObject({ below: true, sameLine: true })
+    for (const pair of [empty.names, empty.boxes, empty.widths]) expect(pair[0]).toBeCloseTo(pair[1]!, 0)
+    // neither a worth beside only the stop, nor one beside both, moves a box sideways
+    for (const [box, count] of [[t.sl, 1], [t.tp, 2]] as const) {
+      await box.fill(count === 1 ? '271' : '300')
+      await expect(t.worth).toHaveCount(count)
+      const now = await boxes()
+      expect(now).toMatchObject({ below: true, sameLine: true, names: empty.names, boxes: empty.boxes, widths: empty.widths })
+    }
+  }
+})
+
+// The order's own fill changes the position, and with it whether a future could have a bracket.
+for (const quick of [false, true]) {
+  test(`a futures order that fills stays sent, with the exits it had or without${quick ? ', on quick send' : ''}`, async () => {
+    const page = await open()
+    await page.evaluate((q) => window.tasty.updateSettings({ confirmOrders: !q }), quick)
+    const t = ticketOf(page)
+    const position = t.ticket.locator('.quote-strip span', { hasText: /^Position$/ }).locator('xpath=..').locator('b')
+    const go = async () => {
+      if (!quick) await t.review.click()
+      await t.send.click()
+      await expect(t.ticket.locator('.ok-box')).toContainText('Filled')
+    }
+    const staysSent = async (held: string) => {
+      await expect(position).toHaveText(held)
+      await page.waitForTimeout(500)
+      await expect(t.sent).toBeVisible()
+      await expect(t.ticket.locator('.ok-box')).toContainText('Filled')
+      await expect(t.review).toHaveCount(0)
+      await expect(t.send).toHaveCount(0)
+    }
+    await pick(t, '/MES')
+    await expect(t.price).toHaveAttribute('placeholder', /^[1-9]/)
+    await t.bracket.check()
+    await t.price.fill('6990')
+    await t.tp.fill('7900')
+    await t.sl.fill('6000')
+    await go()
+    await staysSent('+1')
+    await expect(t.bracket).toBeChecked()
+
+    // sold again from here: no exits, and none come back once it is flat
+    await t.sent.click()
+    await expect(t.bracket).toBeDisabled()
+    await t.side('Sell').click()
+    await t.price.fill('6500')
+    await go()
+    await staysSent('0')
+    await expect(t.bracket).not.toBeChecked()
+  })
+}
+
 test('"was cleared" is there until the next order, and no longer', async () => {
   const page = await open()
   const t = ticketOf(page)

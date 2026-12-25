@@ -972,6 +972,9 @@
   .alert-list > h2 {
     margin: 0;
   }
+  .alert-list > h2 > .icon {
+    color: inherit;
+  }
   .approval-head h2 {
     font-size: 11px;
   }
@@ -1595,6 +1598,9 @@
   }
   .alert-list > h2 {
     margin: 0;
+  }
+  .alert-list > h2 > .icon {
+    color: inherit;
   }
   .approval-head h2 {
     font-size: 12px;

@@ -6,6 +6,8 @@ import { ALERT_LIMITS, ERR, RpcError } from '@tasty-desk/protocol'
 
 /** Floating point only: a trade at the price is a trade at the price. */
 const EPS = 1e-9
+/** As it is said and kept: 504.53, not the 504.53000000000003 of a sum. */
+const exact = (v: number) => Number(v.toPrecision(12))
 /** How long setting an alert waits for the feed to say the last trade. */
 const TRADE_WAIT_MS = 4000
 
@@ -106,7 +108,7 @@ export class AlertService {
       t.at >= a.from.at &&
       isReached(a, t.price)
     if (!this.items.some(hit)) return
-    this.items = this.items.map((a) => (hit(a) ? { ...a, reached: { price: t.price, at: t.at } } : a))
+    this.items = this.items.map((a) => (hit(a) ? { ...a, reached: { price: exact(t.price), at: t.at } } : a))
     // Saved before it is told, so a restart in between cannot say it twice. If it cannot be saved it is still told.
     try {
       this.save()
@@ -190,7 +192,7 @@ export class AlertService {
       if (!feed.isConnected) throw new RpcError(ERR.notConnected, 'The server has no live prices right now, so it cannot tell above from below. Try again when Quotes is connected.')
       if (!feed.isRealtime) throw new RpcError(ERR.badRequest, 'Prices are delayed on this login, and an alert needs live ones.')
       if (!last || !isPrice(type, last.price)) throw new RpcError(ERR.badRequest, 'It has no last trade yet, so there is nothing to compare the price with.')
-      return use({ price: last.price, at: last.at })
+      return use({ price: exact(last.price), at: last.at })
     } finally {
       stop()
     }

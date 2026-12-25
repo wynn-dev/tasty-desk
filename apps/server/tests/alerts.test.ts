@@ -95,7 +95,7 @@ describe('when an alert is reached', () => {
     expect(s.list().alerts[0].reached).toBeUndefined()
     // as sums of ticks come out: 0.30000000000000004 and 0.29999999999999999
     t.trade(opt, 0.1 + 0.2)
-    expect(s.list().alerts[0].reached).toBeDefined()
+    expect(s.list().alerts[0].reached?.price).toBe(0.3)
     t.trade('/ZB', 118.03125)
     await s.add(msft(118, '/ZB', 'Future'))
     t.trade('/ZB', 118.015625)

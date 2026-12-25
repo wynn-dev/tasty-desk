@@ -4,7 +4,7 @@ import { parsePrice, plainText } from '@tasty-desk/core/typed'
 import { alertName } from '@shared/alerts'
 import type { Instrument, PriceAlert } from '@shared/types'
 import { tasty } from '../api'
-import { fmtAsOf } from '../format'
+import { fmtAsOf, fmtExact } from '../format'
 import { useAlerts, useLock } from '../store/app'
 import { Box } from '../store/box'
 import { useQuote } from '../store/quotes'
@@ -23,6 +23,8 @@ export function openAlerts(by: Element | null, on?: On) {
 
 /** After a click on a reached one, in the status bar or on a notification. */
 export const showReached = () => openBox.set({ by: document.querySelector('.alerts-btn'), reached: true })
+
+const lastText = (v: number) => fmtExact(Number(v.toFixed(4)))
 
 /** What was typed as a price. Only a future can be at zero or below. */
 export function typedPrice(text: string, type: PriceAlert['instrumentType'] | undefined): number | undefined {
@@ -55,7 +57,7 @@ export function AlertOn({ on }: { on: On | undefined }) {
   )
 }
 
-const WIDTH = 336
+const WIDTH = 372
 /** Under what was pressed, or over it in the lower half of the window; always whole within it. */
 function place(by: Element | null): CSSProperties {
   const r = by?.isConnected ? by.getBoundingClientRect() : undefined
@@ -144,7 +146,7 @@ function AlertList({ open }: { open: NonNullable<ReturnType<typeof openBox.get>>
         )}
         {reached.map((a) => (
           <div className="alert-row reached" key={a.id} title={a.reached!.price === a.price ? undefined : `The first trade there was at ${priceText(a.reached!.price)}`}>
-            <b>{alertName(a)}</b>
+            <b title={alertName(a)}>{alertName(a)}</b>
             <span className="alert-side">{fmtAsOf(a.reached!.at)}</span>
             <span className="alert-price">{priceText(a.price)}</span>
             <Remove a={a} locked={!!locked} onRemove={() => remove([a.id])} />
@@ -190,9 +192,9 @@ function Waiting({ a, locked, onRemove }: { a: PriceAlert; locked: boolean; onRe
   return (
     <>
       <div className="alert-row">
-        <b>{alertName(a)}</b>
-        <span className="alert-side" title={last === undefined ? undefined : `Last ${priceText(last)}`}>
-          {last !== undefined && <span className="muted">{priceText(last)} </span>}
+        <b title={alertName(a)}>{alertName(a)}</b>
+        <span className="alert-side" title={last === undefined ? undefined : `Last ${lastText(last)}`}>
+          {last !== undefined && <span className="muted">{lastText(last)} </span>}
           {a.side === 'above' ? '↑' : '↓'}
         </span>
         <NumberField text={text ?? saved} onText={(t) => (setErr(null), setText(t))} bad={bad} disabled={locked} aria-label={`Alert price of ${alertName(a)}`} title={`Reached at ${saved} or ${a.side}. Type another price to change it.`} onKeyDown={onKey} onBlur={take} />
@@ -260,8 +262,8 @@ function NewAlert({ on: first }: { on?: On }) {
     : last === undefined
       ? `${name} has no last trade yet.`
       : !ready || price === last
-        ? `${name} last traded at ${priceText(last)}.`
-        : `Says so once, when ${name} trades at ${priceText(price)} or ${price > last ? 'above' : 'below'}. Last ${priceText(last)}.`
+        ? `${name} last traded at ${lastText(last)}.`
+        : `Says so once, when ${name} trades at ${priceText(price)} or ${price > last ? 'above' : 'below'}. Last ${lastText(last)}.`
   const hours = on && on.instrumentType !== 'Future' && on.instrumentType !== 'Cryptocurrency' && on.instrumentType !== 'Future Option'
   return (
     <form

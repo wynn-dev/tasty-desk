@@ -3433,7 +3433,7 @@ body:has(.app.locked) .modal-backdrop {
 .alert-list {
   position: fixed;
   z-index: 950;
-  width: 336px;
+  width: 372px;
   display: flex;
   flex-direction: column;
   background: var(--panel-2);
@@ -3520,6 +3520,11 @@ body:has(.app.locked) .modal-backdrop {
   width: 84px;
   padding: 1px 5px;
   text-align: right;
+}
+.alert-row .num:disabled {
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
 }
 .alert-row.reached :is(b, .alert-side) {
   color: var(--muted);

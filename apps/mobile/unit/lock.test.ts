@@ -245,7 +245,9 @@ describe('what acts', () => {
     ...['status', 'device.me', 'symbols.resolve', 'symbols.search', 'chain.get', 'account.snapshot', 'account.snapshots', 'account.todayOrders', 'watchlists.remote'],
     ...['quotes.sub', 'quotes.unsub', 'candles.sub', 'candles.unsub', 'ts.sub', 'ts.unsub', 'intents.get', 'intents.list', 'intents.recheck', 'agent.status'],
     ...['jobs.kinds', 'jobs.start', 'jobs.cancel', 'state.get', 'state.set', 'state.delete', 'watchlists.get', 'watchlists.set'],
-    ...['market.metrics', 'market.metrics.sub', 'market.metrics.unsub', 'analytics.surface.subscribe', 'analytics.surface.unsubscribe']
+    ...['market.metrics', 'market.metrics.sub', 'market.metrics.unsub', 'analytics.surface.subscribe', 'analytics.surface.unsubscribe'],
+    // kept on the server as the watchlists are, and no order; the phone does not use them yet
+    ...['alerts.list', 'alerts.add', 'alerts.move', 'alerts.remove']
   ]
 
   it('every method of the protocol is refused while locked, except those that act on nothing', async () => {

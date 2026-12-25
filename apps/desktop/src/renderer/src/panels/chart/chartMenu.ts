@@ -22,6 +22,10 @@ export interface ChartNow {
   noChanges: string | undefined
   /** ask to cancel the order drawn there, or which of them */
   onCancel: (ids: string[]) => void
+  /** why no alert can be set now */
+  noAlerts: string | undefined
+  /** set an alert at that price, or open the list for one */
+  onAlert: (price?: number) => void
   onSettings: (indicator: string) => void
   onEditText: (drawing: string) => void
   onToolOff: () => void
@@ -134,7 +138,8 @@ export function openChartMenu(e: MouseEvent, host: HTMLElement, now: () => Chart
       )
     })
 
-  if (!placed && (hit.kind !== 'pane' || hit.pane !== 0)) return
+  // an alert's line is at a price like any other
+  if (!placed && hit.kind !== 'alert' && (hit.kind !== 'pane' || hit.pane !== 0)) return
   /** Until its bars are here, the chart has no prices: what its scale says is nothing, or another symbol's. */
   const priced = engine.series.length > 0 && engine.symbol === symbol
   const point = engine.pointAt(x, y, 'off')
@@ -159,6 +164,8 @@ export function openChartMenu(e: MouseEvent, host: HTMLElement, now: () => Chart
           level > 0 && above && { label: `Buy stop ${price} in ticket`, act: fill('buy', true) },
           closeItem(link, symbol),
           'line',
+          // by keyboard the menu is at the last price, where an alert has nothing to wait for: the list takes any other
+          priced && (placed ? { label: 'Price alert…', act: () => now().onAlert() } : { label: `Alert at ${price}`, hint: '⌥A', disabled: now().noAlerts, act: () => now().onAlert(level) }),
           priced && { label: 'Horizontal line here', hint: '⌥H', act: () => engine.addDrawing({ id: newId('d'), type: 'hline', points: [{ time: point.time, price: level }] }) },
           priced && { label: `Copy price ${price}`, act: () => tasty.copyText(price) },
           'line',

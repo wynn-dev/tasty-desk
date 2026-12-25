@@ -185,4 +185,24 @@ test('on the chart: set at the pointer by the bell and by keyboard, dragged, als
     await list().getByRole('button', { name: /^Remove the alert/ }).first().click()
     await expect(list().getByLabel('Alert price of MSFT')).toHaveCount(n)
   }
+  await page.keyboard.press('Escape')
+
+  // the right-click menu sets one at the price it names, and has that also on the alert's own line
+  const menu = page.getByRole('menu')
+  const item = menu.locator('.ctx-item', { hasText: 'Alert at' })
+  await page.mouse.click(box.x + plot.w / 2, box.y + y, { button: 'right' })
+  const named = (await item.locator('span').textContent())!
+  await item.click()
+  await expect.poll(async () => (await alerts(page)).map((x) => `Alert at ${x.price.toFixed(2)}`)).toEqual([named])
+  await page.waitForTimeout(400)
+  await page.mouse.click(box.x + plot.w / 2, box.y + (await engine((e, p) => e.mainScale.toY(p), (await alerts(page))[0]!.price)), { button: 'right' })
+  await expect(item).toBeVisible()
+  await page.keyboard.press('Escape')
+  // by keyboard it opens the list, for a price to be typed
+  await host.locator('.tdc-chart').focus()
+  await page.locator('.statusbar').hover({ position: { x: 2, y: 2 } })
+  await page.keyboard.press('Shift+F10')
+  await menu.getByText('Price alert…').click()
+  await expect(list().getByLabel('Alert price', { exact: true })).toBeFocused()
+  await expect(list()).toContainText('MSFT last traded at')
 })

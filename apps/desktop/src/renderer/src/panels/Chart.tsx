@@ -621,6 +621,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   menuRef.current = {
     engine: domRef.current?.engine, symbol, streamer, link: params.link, linked, orders, stale: staleBars || loading, comparing: !!compare, noChanges,
     onCancel: pick,
+    noAlerts: alertsLocked,
+    onAlert: (price) => handlers.current.alertAt(price),
     onSettings: setIndMenu,
     onEditText: (id) => handlers.current.editText(id),
     onToolOff: () => pickTool(null)

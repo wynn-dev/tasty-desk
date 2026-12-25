@@ -9,6 +9,9 @@ import { createStore } from './store'
  */
 export const noCanvas = createStore(false)
 
+/** /fixture has run what it was opened with: the app is drawn again (routes/_layout.tsx), not the fixture's own screen. */
+export const fixtureRan = createStore(false)
+
 /** Log what cannot be read on the screen (lib/audit.ts) whenever that changes. */
 export const auditing = createStore(false)
 

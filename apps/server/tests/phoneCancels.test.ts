@@ -1270,6 +1270,25 @@ describe('an order reported without some of its legs, as the iPhone tells it', (
   const lost = (id: string) => app.brackets.get().find((b) => b.id === id)?.lost.map((l) => l.text) ?? []
   const raw = (id: string) => sim().allOrders().find((o) => String(o.id) === id)
 
+  const readsOrders = (method: string, path: string) => method === 'GET' && path.includes('orders')
+  /** The reads of orders that tastytrade has not answered yet. */
+  const underWay = new Set<Promise<unknown>>()
+  let untracked: unknown
+  beforeAll(() => {
+    const s = sim() as any
+    const request = (untracked = s.request) as (...args: unknown[]) => Promise<unknown>
+    s.request = function (method: string, path: string, ...rest: unknown[]) {
+      const answer = request.call(s, method, path, ...rest)
+      if (readsOrders(method, path)) {
+        underWay.add(answer)
+        const over = () => void underWay.delete(answer)
+        answer.then(over, over)
+      }
+      return answer
+    }
+  })
+  afterAll(() => void ((sim() as any).request = untracked))
+
   /** The next report that `match` is about lacks what `omit` takes, and no order list is read until `during` is over. */
   async function reportedWithout(match: (o: any) => boolean, omit: (o: any) => void, act: () => void, during: () => Promise<void>) {
     const s = sim() as any
@@ -1286,10 +1305,13 @@ describe('an order reported without some of its legs, as the iPhone tells it', (
       return push.call(s, kind, o, ...rest)
     }
     s.request = async function (method: string, path: string, ...rest: unknown[]) {
-      if (method === 'GET' && path.includes('orders')) await read
+      if (readsOrders(method, path)) await read
       return request.call(s, method, path, ...rest)
     }
     try {
+      // One already under way would tell how the order is after `act`: the simulator works its answer out last.
+      while (underWay.size) await Promise.allSettled(underWay)
+      await Bun.sleep(0)
       act()
       s.push = push
       expect(n).toBe(1)

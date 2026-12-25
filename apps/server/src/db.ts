@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { chmodSync, existsSync } from 'node:fs'
+import { chmodSync, existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentAuditEntry, Candle, DeviceInfo, DevicePermission } from '@tasty-desk/core/types'
 import type { UserStateEntry } from '@tasty-desk/protocol'
@@ -154,9 +154,14 @@ export class CandleCache {
   constructor(path: string) {
     const fresh = !existsSync(path)
     this.db = new Database(path, { create: true })
-    if (fresh) chmodSync(path, 0o600)
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
-    this.db.exec(CANDLE_SCHEMA)
+    try {
+      if (fresh) chmodSync(path, 0o600)
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
+      this.db.exec(CANDLE_SCHEMA)
+    } catch (e) {
+      this.db.close()
+      throw e
+    }
   }
 
   close() {
@@ -197,6 +202,9 @@ export class CandleCache {
     return (this.db.query('SELECT from_time FROM coverage WHERE key = ?').get(key) as { from_time: number } | null)?.from_time
   }
 }
+
+/** SQLite says the file itself is broken (not full, locked or read-only). */
+const damaged = (e: unknown) => /^SQLITE_(CORRUPT|NOTADB)/.test(String((e as { code?: unknown } | null)?.code))
 
 export interface AuditRow {
   actor: 'device' | 'agent' | 'cli' | 'server'
@@ -271,8 +279,10 @@ export class Store {
     // candle cache lives in its own files.
     // The simulator's store is made by whichever command comes first, `start`
     // and `pair` at once too: wait for each other, and add columns one by one.
-    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
     try {
+      this.db.exec('PRAGMA busy_timeout = 5000')
+      this.useWal()
+      this.db.exec('PRAGMA synchronous = FULL')
       this.exclusive(() => {
         const empty = !this.db.query('SELECT 1 FROM sqlite_master LIMIT 1').get()
         if (world && !empty) this.refuseOther(world)
@@ -289,6 +299,18 @@ export class Store {
     // Before 0.3 the candle cache lived here with no record of which market
     // data source (simulator or real) produced it. Drop it: it cannot be trusted.
     this.db.exec('DROP TABLE IF EXISTS candles')
+  }
+
+  /** Switch to WAL. While another process sets the new file up, SQLite can refuse this at once: busy_timeout doesn't cover it. */
+  private useWal() {
+    const deadline = performance.now() + 5000
+    for (;;)
+      try {
+        return this.db.exec('PRAGMA journal_mode = WAL')
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'SQLITE_BUSY' || performance.now() >= deadline) throw e
+        Bun.sleepSync(10)
+      }
   }
 
   /** Additive column migrations for databases created by older versions. */
@@ -326,12 +348,74 @@ export class Store {
     this.db.close()
   }
 
-  /** The candle cache for one data source: 'production', 'sandbox' or 'simulator'. */
+  /**
+   * The candle cache for one data source: 'production', 'sandbox' or 'simulator'.
+   * A file SQLite cannot read is set aside and a new one started: it holds
+   * only bars that can be fetched again.
+   */
   candles(source: 'production' | 'sandbox' | 'simulator' | 'mock'): CandleCache {
     const name = source === 'mock' ? 'simulator' : source
     let c = this.candleCaches.get(name)
-    if (!c) this.candleCaches.set(name, (c = new CandleCache(join(this.dataDir, `candles-${name}.db`))))
+    if (c) return c
+    const path = join(this.dataDir, `candles-${name}.db`)
+    try {
+      c = new CandleCache(path)
+    } catch (e) {
+      if (!damaged(e)) throw e
+      c = this.rebuildCandles(name, e)
+    }
+    this.candleCaches.set(name, c)
     return c
+  }
+
+  /** Where a problem with a cache is reported (the server's log). `kind` is the same for lines that can repeat. */
+  onCacheProblem: (kind: string, line: string) => void = () => {}
+
+  private rebuildCandles(name: string, why: unknown): CandleCache {
+    const path = join(this.dataDir, `candles-${name}.db`)
+    this.candleCaches.get(name)?.close()
+    this.candleCaches.delete(name)
+    // One copy is kept, for whoever wants to know what happened to it.
+    renameSync(path, `${path}.damaged`)
+    for (const side of ['-wal', '-shm']) rmSync(path + side, { force: true })
+    this.onCacheProblem(`candles rebuilt ${name}`, `The chart cache ${path} was damaged (${(why as Error).message}). It was moved to ${path}.damaged and a new one started; daily bars are fetched again.`)
+    const c = new CandleCache(path)
+    this.candleCaches.set(name, c)
+    return c
+  }
+
+  /**
+   * Keep daily bars for later. Only a cache: a full disk or a damaged file
+   * costs these bars, never the caller (the stream that delivered them).
+   */
+  keepCandles(source: Parameters<Store['candles']>[0], key: string, candles: Parameters<CandleCache['save']>[1], fromTime?: number) {
+    const name = source === 'mock' ? 'simulator' : source
+    try {
+      try {
+        this.candles(source).save(key, candles, fromTime)
+      } catch (e) {
+        if (!damaged(e)) throw e
+        this.rebuildCandles(name, e).save(key, candles, fromTime)
+      }
+    } catch (e) {
+      this.onCacheProblem(`candles ${name}`, `Could not save daily bars to the chart cache: ${(e as Error).message}`)
+    }
+  }
+
+  /** Daily bars kept earlier. A cache that cannot be read has none: the caller fetches them. */
+  keptCandles(source: Parameters<Store['candles']>[0], key: string, fromTime: number): ReturnType<CandleCache['load']> {
+    const name = source === 'mock' ? 'simulator' : source
+    try {
+      return this.candles(source).load(key, fromTime)
+    } catch (e) {
+      try {
+        if (damaged(e)) this.rebuildCandles(name, e)
+        else this.onCacheProblem(`candles read ${name}`, `Could not read daily bars from the chart cache: ${(e as Error).message}`)
+      } catch (again) {
+        this.onCacheProblem(`candles read ${name}`, `Could not replace the damaged chart cache: ${(again as Error).message}`)
+      }
+      return []
+    }
   }
 
   // ------------------------------------------------------------ meta / kv

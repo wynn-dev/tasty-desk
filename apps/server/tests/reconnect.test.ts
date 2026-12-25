@@ -458,7 +458,8 @@ describe('S5: a change is never sent over a known fill', () => {
   const done = (o: any, status: string, over: object = {}) => ({ ...o, status, editable: false, cancellable: false, legs: [{ ...o.legs[0], 'remaining-quantity': '0' }], ...over })
 
   it('M11: a change needs the final GET itself and the known version to agree the order can be changed, whatever their updated-at', async () => {
-    const o = rawOrder({ 'updated-at': 200 })
+    const T = Date.now() - 1000 // recent: an order that ended over a day ago is no longer kept
+    const o = rawOrder({ 'updated-at': T + 200 })
     d = await desk([o])
     const me = device()
     const refused = async (answer: any) => {
@@ -471,18 +472,18 @@ describe('S5: a change is never sent over a known fill', () => {
       return r.error
     }
     // the older answer is not what is shown, but it still counts
-    await refused({ ...o, editable: false, 'updated-at': 100 })
-    expect(await refused({ ...o, status: 'Cancel Requested', 'updated-at': 100 })).toMatch(/is now Cancel Requested/)
+    await refused({ ...o, editable: false, 'updated-at': T + 100 })
+    expect(await refused({ ...o, status: 'Cancel Requested', 'updated-at': T + 100 })).toMatch(/is now Cancel Requested/)
     expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Live')
     // and the other way round: the GET says Live, the stream knows better
     const i = await d.engine.preview(me, change(o.id))
-    d.socket().push('Order', { ...o, editable: false, 'updated-at': 300 })
+    d.socket().push('Order', { ...o, editable: false, 'updated-at': T + 300 })
     expect((await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).outcome).toBe('refused')
     expect(d.sent).toEqual([])
     // one that says the order ended is what is shown from then on, older or not
     d.close()
     d = await desk([o])
-    expect(await refused(done(o, 'Cancelled', { 'updated-at': 100 }))).toMatch(/is now Cancelled/)
+    expect(await refused(done(o, 'Cancelled', { 'updated-at': T + 100 }))).toMatch(/is now Cancelled/)
     expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Cancelled')
   })
 
@@ -511,11 +512,12 @@ describe('S5: a change is never sent over a known fill', () => {
   })
 
   it('M11: a cancel is not sent for an order already known to be done', async () => {
-    const o = rawOrder({ 'updated-at': 200 })
+    const T = Date.now() - 1000 // recent: an order that ended over a day ago is no longer kept
+    const o = rawOrder({ 'updated-at': T + 200 })
     d = await desk([o])
     const me = device()
     const i = await d.engine.prepareCancel(me, { accountNumber: 'A1', orderId: String(o.id) })
-    d.socket().push('Order', done(o, 'Filled', { 'updated-at': 300 }))
+    d.socket().push('Order', done(o, 'Filled', { 'updated-at': T + 300 }))
     const r = await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
     expect(r.outcome).toBe('refused')
     expect(r.error).toMatch(/is now Filled.*nothing was sent/)
@@ -3322,13 +3324,21 @@ describe('the first start after an upgrade from before the records of orders', (
         expect(d!.sent).toEqual([])
       })
 
-  for (const [id, was, says, by] of [['402', 'Live', 'Live', 0], ['402', 'Live', 'Live', 10], ['402', 'Live', 'Cancelled', 10], ['102', 'Cancel Requested', 'Live', 10]] as const)
+  for (const [id, was, says, by] of [['402', 'Live', 'Live', 0], ['402', 'Live', 'Live', 10], ['402', 'Live', 'Cancelled', 10]] as const)
     it(`an order that it saved as ${was}, and tastytrade says ${says} ${by} ms later: that counts, and a change of it ${says === 'Live' ? 'goes out' : 'is refused'}`, async () => {
       await upgrade([{ ...rawOrder({ id, status: says, ...(says === 'Live' ? {} : { cancellable: false, editable: false }) }), by }])
       expect(d!.brokerage.store('A1').recordOf(id)).toMatchObject({ status: says, orderType: 'Limit', price: 1 })
       expect(await changed(id)).toMatchObject(says === 'Live' ? { outcome: 'accepted' } : { outcome: 'refused', error: expect.stringContaining('is Cancelled') })
       expect(d!.sent).toEqual(says === 'Live' ? [`PUT orders/${id}`] : [])
     })
+
+  it('an order that it saved as Cancel Requested, and tastytrade says Live 10 ms later: that counts, but what came of the cancel is unknown again, and a change waits for that', async () => {
+    await upgrade([{ ...rawOrder({ id: '102' }), by: 10 }])
+    expect(d!.brokerage.store('A1').recordOf('102')).toMatchObject({ status: 'Live', orderType: 'Limit', price: 1 })
+    expect(d!.engine.view('requested')!.outcome).toBe('unknown')
+    expect(await changed('102')).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/^Order 102 has an earlier cancel whose outcome is unknown/) })
+    expect(d!.sent).toEqual([])
+  })
 
   it('orders that tastytrade no longer lists hold back what is sent in their symbol until it says how each ended', async () => {
     await upgrade([], false)
@@ -3414,7 +3424,7 @@ describe('the first start after an upgrade: every place that said something of a
     ...Object.fromEntries(ROLES.map((role) => [`the quantity of an order as ${role}`, (legs: Leg[], updatedAt?: number) => saved(role, { quantity: inAll(legs), updatedAt })])),
     'context.legs of an order we placed': (legs, updatedAt) => saved('order', { status: 'Received', updatedAt }, { legs }),
     'context.legs of a change, for the order in its place': (legs, updatedAt) => saved('replacement', { status: 'Received', updatedAt }, { legs }),
-    'context.original, sent or not': (legs, updatedAt) => (intent) => void intent('i', 'replace', { order: '5000' }, {}, { legs: [], original: { status: 'Live', updatedAt, filled: legs.map(() => 0), remaining: legs.map((l) => l.quantity), legs: bare(legs), material: terms } }, null),
+    'context.original of a change that nobody sent': (legs, updatedAt) => (intent) => void intent('i', 'replace', { order: '5000' }, {}, { legs: [], original: { status: 'Live', updatedAt, filled: legs.map(() => 0), remaining: legs.map((l) => l.quantity), legs: bare(legs), material: terms } }, null, undefined, null),
     'context.listed.orders': (legs, updatedAt) => saved('target', { updatedAt }, { listed: { orders: [{ id: '5000', meaning: { ...terms, line: '', types: legs.map((l) => l.instrumentType), legs: bare(legs) }, filled: [] }], entries: [] } }),
     'context.listed.orders, as it was at first': (legs, updatedAt) => saved('target', { updatedAt }, { listed: { orders: [{ id: '5000', material: { ...terms, legs: bare(legs) }, filled: [] }], entries: [] } })
   }
@@ -3520,7 +3530,7 @@ describe('the first start after an upgrade: every place that said something of a
     ...Object.fromEntries(ROLES.map((role) => [`an order as ${role}`, saved(role, { quantity: 1 })])),
     ...Object.fromEntries(Object.entries(GROUP).map(([place, save]) => [`${place}, of its group`, save()])),
     ...Object.fromEntries(Object.entries(FILLS)),
-    'the order of a change that nobody sent': LEGS['context.original, sent or not']([STOCK])
+    'the order of a change that nobody sent': LEGS['context.original of a change that nobody sent']([STOCK])
   }
   for (const [place, save] of Object.entries(NAMED))
     it(`${place}: no agent changes or cancels it, nor one in its place, also after another restart`, async () => {

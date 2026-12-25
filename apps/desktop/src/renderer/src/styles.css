@@ -754,7 +754,6 @@ table.grid {
 .grid.orders td.actions button + button {
   margin-left: 4px;
 }
-/* A number shows only while all of it is clear of Close, at any width and scroll: half of "100" would read "10". */
 .grid.positions {
   --close-w: 62px;
 }
@@ -762,16 +761,44 @@ table.grid {
   width: calc(var(--close-w) - 12px);
   padding-inline: 0;
 }
-.grid.positions tr:not(.group-row) > :not(:first-child, :last-child) {
-  animation: clear-of-close linear both;
-  animation-timeline: view(inline 0 var(--close-w));
-  animation-range: entry 0% entry 100%;
+/* A column that is partly under the symbol or Close (useSideways): one rule for each that can be chosen. */
+.grid.positions th.under,
+.grid.positions[data-under~='2'] td:nth-child(2),
+.grid.positions[data-under~='3'] td:nth-child(3),
+.grid.positions[data-under~='4'] td:nth-child(4),
+.grid.positions[data-under~='5'] td:nth-child(5),
+.grid.positions[data-under~='6'] td:nth-child(6),
+.grid.positions[data-under~='7'] td:nth-child(7),
+.grid.positions[data-under~='8'] td:nth-child(8),
+.grid.positions[data-under~='9'] td:nth-child(9),
+.grid.positions[data-under~='10'] td:nth-child(10),
+.grid.positions[data-under~='11'] td:nth-child(11),
+.grid.positions[data-under~='12'] td:nth-child(12),
+.grid.positions[data-under~='13'] td:nth-child(13),
+.grid.positions[data-under~='14'] td:nth-child(14),
+.grid.positions[data-under~='15'] td:nth-child(15) {
+  visibility: hidden;
 }
-@keyframes clear-of-close {
-  from,
-  99% {
-    visibility: hidden;
-  }
+/* More columns than fit: the symbol stays as Close does. */
+.grid.positions[data-pinned] :is(th, td.sym):first-child {
+  position: sticky;
+  left: 0;
+}
+.grid.positions[data-pinned] th:first-child {
+  z-index: 2;
+}
+.grid.positions:where([data-pinned]) td.sym {
+  background: var(--panel);
+}
+.grid.positions:where([data-pinned]) tr:hover td.sym {
+  background: linear-gradient(var(--hover), var(--hover)), var(--panel);
+}
+.grid.positions[data-pinned][data-scrolled] tbody td.sym {
+  box-shadow: 7px 0 6px -5px var(--shadow-edge);
+}
+.grid.positions[data-pinned] .group-row span {
+  position: sticky;
+  left: 6px;
 }
 @container (max-width: 180px) {
   .grid.positions {
@@ -2115,6 +2142,23 @@ td.status-routed,
 td.status-contingent {
   color: var(--text-strong);
 }
+/* the toolbar of Positions is as high as its words, with or without a button beside them */
+@container not (max-width: 300px) {
+  .totals + .col-picker {
+    margin-block: -2px;
+  }
+}
+/* narrow: the button takes the place of the count, and then the sums go to a line of their own */
+@container (max-width: 390px) {
+  .toolbar:has(> .totals) > .count {
+    display: none;
+  }
+}
+@container (max-width: 300px) {
+  .toolbar > .totals {
+    order: 1;
+  }
+}
 .totals b {
   font-variant-numeric: tabular-nums;
 }
@@ -2811,8 +2855,12 @@ body:has(.app.locked) .modal-backdrop {
 
 /* watchlist: naming a new list, and what an import did */
 .wl .symbol-input {
-  flex: 100 1 88px;
+  flex: 100 1 82px;
   max-width: 110px;
+}
+/* no gap for a spacer without a width: all fits in one line in the panel of a new desk */
+.wl .toolbar .spacer {
+  margin-left: -6px;
 }
 .wl .symbol-input input {
   width: 100%;

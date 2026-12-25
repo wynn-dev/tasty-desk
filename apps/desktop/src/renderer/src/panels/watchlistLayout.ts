@@ -16,6 +16,9 @@ export interface ColSpec {
 /** Widest text of each column in px, without padding. */
 export type TextWidths = Record<Exclude<ColId, 'act'>, number>
 
+/** One that can be chosen: the symbol and the remove button always stay. */
+export type WatchlistColumnId = Exclude<ColId, 'sym' | 'act'>
+
 const COLS: { id: Exclude<ColId, 'act'>; label: string; wt: number; from?: number }[] = [
   { id: 'sym', label: 'SYMBOL', wt: 1.25 },
   { id: 'last', label: 'LAST', wt: 1.05 },
@@ -28,23 +31,51 @@ const COLS: { id: Exclude<ColId, 'act'>; label: string; wt: number; from?: numbe
   { id: 'low', label: 'LOW', wt: 1, from: 640 }
 ]
 
-/** What goes first when the rest doesn't fit. CHG goes early: % says the same. The symbol always stays. */
-const DROP: ColId[][] = [['high', 'low'], ['vol'], ['chg'], ['bid', 'ask'], ['pct'], ['last']]
+/** As the picker lists them, which is how they stand. */
+export const WATCHLIST_COLUMNS: readonly { id: WatchlistColumnId; name: string }[] = [
+  { id: 'last', name: 'Last price' },
+  { id: 'chg', name: 'Change' },
+  { id: 'pct', name: 'Change %' },
+  { id: 'bid', name: 'Bid' },
+  { id: 'ask', name: 'Ask' },
+  { id: 'vol', name: 'Volume' },
+  { id: 'high', name: 'High' },
+  { id: 'low', name: 'Low' }
+]
 
-/** Columns for a grid `width`: each one holds its widest text plus a gutter, or is not shown at all. */
-export function layoutCols(width: number, text: TextWidths, padX = 6): ColSpec[] {
+/** A stored choice in display order. Unknown ids are dropped; anything that is not a list is the default: all of them. */
+export function normalizeWatchlistColumns(saved: unknown): WatchlistColumnId[] {
+  return WATCHLIST_COLUMNS.filter((c) => !Array.isArray(saved) || saved.includes(c.id)).map((c) => c.id)
+}
+
+/** What goes first when the rest doesn't fit. CHG goes early where % is there to say the same, else it goes in the place of %. The symbol always stays. */
+const DROP: ColId[][] = [['high', 'low'], ['vol'], ['chg'], ['bid', 'ask'], ['pct'], ['last']]
+const DROP_WITHOUT_PCT: ColId[][] = [['high', 'low'], ['vol'], ['bid', 'ask'], ['chg'], ['last']]
+
+/** Columns for a grid `width`: each one holds its widest text plus a gutter, or is not shown at all. All of them wait for a comfortable width; a choice shows whatever has room. */
+export function layoutCols(width: number, text: TextWidths, padX = 6, chosen?: readonly WatchlistColumnId[]): ColSpec[] {
   const min = (id: Exclude<ColId, 'act'>) => Math.ceil(id === 'sym' ? Math.min(text.sym, MAX_SYM_W) : text[id]) + padX * 2
   const avail = Math.max(0, width - ACT_W)
-  let shown = COLS.filter((c) => width > (c.from ?? 0))
+  const all = !chosen || chosen.length === WATCHLIST_COLUMNS.length
+  const wanted = COLS.filter((c) => (all ? width > (c.from ?? 0) : c.id === 'sym' || chosen.includes(c.id)))
+  let shown = wanted
   const need = () => shown.reduce((a, c) => a + min(c.id), 0)
-  for (const ids of DROP) {
-    // the remove button slims down before the last price goes
-    if (need() <= (ids[0] === 'last' ? width - ACT_MIN_W : avail)) break
-    shown = shown.filter((c) => !ids.includes(c.id))
+  const gone: ColId[][] = []
+  for (const ids of !chosen || chosen.includes('pct') ? DROP : DROP_WITHOUT_PCT) {
+    const left = shown.filter((c) => !ids.includes(c.id))
+    // the remove button slims down before the last number goes
+    if (need() <= (left.length === 1 ? width - ACT_MIN_W : avail)) break
+    if (left.length < shown.length) gone.unshift(ids)
+    shown = left
   }
-  // Without bid and ask there is often room for CHG again.
-  const chg = shown.length === 3 && need() + min('chg') <= avail
-  if (chg) shown = COLS.filter((c) => c.id === 'chg' || shown.includes(c))
+  // Without bid and ask there is often room again for one that went before them. CHG never stands in for %.
+  for (const ids of gone) {
+    if (shown.length === 1) break
+    if (ids[0] === 'chg' && gone.some((g) => g[0] === 'pct')) continue
+    const before = shown
+    shown = wanted.filter((c) => ids.includes(c.id) || before.includes(c))
+    if (need() > avail) shown = before
+  }
   const extra = Math.max(0, avail - need())
   const totalWt = shown.reduce((a, c) => a + c.wt, 0)
   const out: ColSpec[] = []

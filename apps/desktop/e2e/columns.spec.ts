@@ -1,0 +1,161 @@
+import { expect, test, type Page } from '@playwright/test'
+import { expectConnected, launch, panel, showTab, type Launched } from './app'
+
+// What Positions and the watchlist show is chosen with the same Columns button as in the option chain.
+let a: Launched
+test.afterEach(async () => a?.close())
+
+const heads = (page: Page) => panel(page, 'positions').locator('th').allTextContents()
+const cells = async (page: Page, symbol: string) => {
+  const p = panel(page, 'positions')
+  const [names, texts] = [await heads(page), await p.locator('tbody tr', { has: page.locator(`td.sym[title="${symbol}"]`) }).locator('td').allTextContents()]
+  return Object.fromEntries(names.map((n, i) => [n, texts[i]]))
+}
+const openColumns = async (page: Page, kind: string) => {
+  await panel(page, kind).getByRole('button', { name: 'Columns' }).click()
+  return page.locator('.col-menu')
+}
+/** The watchlist's columns that are drawn, with their places. */
+const drawn = (page: Page) => panel(page, 'watchlist').locator('canvas.grid-canvas').evaluate((el: any) => el.__grid.columns() as { id: string; x: number; w: number }[])
+const ids = async (page: Page) => (await drawn(page)).map((c) => c.id)
+
+const DEFAULTS = ['Symbol', 'Qty', 'Avg', 'Mark', 'Day P/L', 'Open P/L', 'Δ', '']
+
+test('a choice for Positions applies in every window at once and is there after a restart', async () => {
+  a = await launch()
+  let { page } = a
+  await expectConnected(page)
+  await showTab(page, 'Positions')
+  const pop = (await Promise.all([a.app.waitForEvent('window'), page.evaluate(() => window.tasty.popout({ component: 'positions', params: { link: 'none' } }, 200, 200))]))[0]
+  await expect(panel(pop, 'positions').locator('tbody tr').first()).toBeVisible()
+  for (const w of [page, pop]) expect(await heads(w)).toEqual(DEFAULTS)
+
+  const menu = await openColumns(page, 'positions')
+  // always there: nothing to choose
+  await expect(menu.getByText(/^(Symbol|Close)$/)).toHaveCount(0)
+  await menu.getByLabel('Average price').uncheck()
+  for (const name of ['Days to expiration', 'Market value', 'Theta']) await menu.getByLabel(name).check()
+  const chosen = ['Symbol', 'Qty', 'DTE', 'Mark', 'Value', 'Day P/L', 'Open P/L', 'Δ', 'Theta', '']
+  for (const w of [page, pop]) await expect.poll(() => heads(w)).toEqual(chosen)
+  await page.keyboard.press('Escape')
+
+  // each number stands under its heading, and moves with the market
+  const num = (s: string) => Number(s.replaceAll(',', ''))
+  const spy = await cells(page, 'SPY')
+  expect(spy).toMatchObject({ Qty: '-50', DTE: '—', Theta: '—' })
+  expect(num(spy.Value)).toBeCloseTo(num(spy.Mark) * -50, 0)
+  expect((await cells(page, '/ESH7')).Value).toBe('—')
+  const put = panel(page, 'positions').locator('tbody tr', { hasText: 'NVDA' })
+  await expect(put.locator('td').nth(2)).toHaveText(/^\d+$/)
+  await expect(put.locator('td').nth(4)).toHaveText(/^-[\d,]+\.\d\d$/)
+  // a short option earns as the days go by
+  await expect(put.locator('td').nth(8)).toHaveText(/^\d+\.\d\d$/)
+  const value = panel(page, 'positions').locator('tbody tr', { hasText: 'SPY' }).locator('td').nth(4)
+  const seen = new Set<string>()
+  await expect.poll(async () => seen.add((await value.textContent())!).size, { timeout: 15_000 }).toBeGreaterThan(2)
+
+  await page.waitForTimeout(1000) // the write to the server is debounced
+  const { home, server } = a
+  await a.close({ keepHome: true, keepServer: true })
+  a = await launch({ home, server })
+  try {
+    await expect.poll(() => a.app.windows().length).toBe(2)
+    for (const w of a.app.windows()) {
+      if (!(await panel(w, 'positions').count())) await showTab(w, 'Positions')
+      await expect.poll(() => heads(w)).toEqual(chosen)
+      if (await w.locator('[data-panel="watchlist"]').count()) page = w
+    }
+    await (await openColumns(page, 'positions')).getByRole('button', { name: 'Reset' }).click()
+    for (const w of a.app.windows()) await expect.poll(() => heads(w)).toEqual(DEFAULTS)
+  } finally {
+    await a.close()
+    await server.stop()
+  }
+})
+
+test('with more columns than fit, the symbol and Close stay in view and only whole numbers show between them', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await showTab(page, 'Positions')
+  const pos = panel(page, 'positions')
+  const menu = await openColumns(page, 'positions')
+  await expect(menu.getByText('no room')).toHaveCount(0)
+  for (const box of await menu.getByRole('checkbox').all()) await box.check()
+  await pos.locator('.panel').evaluate((el) => (el.style.width = '420px'))
+  await expect(menu.getByText('no room')).not.toHaveCount(0)
+  await expect(menu).toContainText('Scroll sideways to see them all')
+  await page.keyboard.press('Escape')
+
+  for (const look of ['graphite', 'workstation']) {
+    await page.evaluate((look) => (document.documentElement.dataset.look = look), look)
+    const seen = await pos.locator('.scroll').evaluate(async (box) => {
+      const frame = () => new Promise((ok) => requestAnimationFrame(ok))
+      const shown = new Set<number>()
+      const wrong: string[] = []
+      for (let left = 0; ; left += 7) {
+        box.scrollLeft = left
+        await frame()
+        await frame()
+        const view = box.getBoundingClientRect()
+        for (const tr of box.querySelectorAll<HTMLTableRowElement>('tbody tr:not(.group-row)')) {
+          const at = [...tr.cells].map((td) => td.getBoundingClientRect())
+          const last = at.length - 1
+          // 3 px either way: less than the padding of a cell
+          if (Math.abs(at[0].left - view.left) > 1.5 || Math.abs(at[last].right - view.left - box.clientWidth) > 1) wrong.push(`ends at ${left}`)
+          for (let i = 1; i < last; i++) {
+            const visible = getComputedStyle(tr.cells[i]).visibility === 'visible'
+            const clear = at[i].left >= at[0].right - 3 && at[i].right <= at[last].left + 3
+            if (visible && !clear) wrong.push(`${i} is cut at ${left}`)
+            if (visible) shown.add(i)
+            else if (at[i].left > at[0].right + 3 && at[i].right < at[last].left - 3) wrong.push(`${i} is missing at ${left}`)
+          }
+        }
+        if (left >= box.scrollWidth - box.clientWidth) return { shown: shown.size, wrong: wrong.slice(0, 5) }
+      }
+    })
+    expect(seen, look).toEqual({ shown: 14, wrong: [] })
+  }
+  await pos.locator('tbody tr', { hasText: 'SPY' }).getByRole('button', { name: 'Close' }).click()
+  await expect(panel(page, 'ticket').locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('50')
+})
+
+test("the watchlist shows the chosen columns, says which have no room, and a click still hits what is drawn", async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const wl = panel(page, 'watchlist')
+  const before = await ids(page)
+  expect(before).toEqual(['sym', 'last', 'chg', 'pct', 'bid', 'ask', 'act'])
+  const menu = await openColumns(page, 'watchlist')
+  await expect(menu.getByText('no room')).toHaveCount(3)
+  for (const name of ['Bid', 'Ask', 'Change']) await menu.getByLabel(name, { exact: true }).uncheck()
+  await expect.poll(() => ids(page)).toEqual(['sym', 'last', 'pct', 'vol', 'high', 'low', 'act'])
+  await expect(menu.getByText('no room')).toHaveCount(0)
+  await wl.locator('.panel').evaluate((el) => (el.style.width = '270px'))
+  await expect.poll(() => ids(page)).toEqual(['sym', 'last', 'pct', 'vol', 'act'])
+  await expect(menu.getByText('no room')).toHaveCount(2)
+  await expect(menu).toContainText('Widen the panel to see them all')
+  await page.keyboard.press('Escape')
+
+  const canvas = wl.locator('canvas.grid-canvas')
+  const rows = () => canvas.evaluate((el: any) => el.__grid.rowCount() as number)
+  const symbol = await canvas.evaluate((el: any) => el.__grid.getRow(2).symbol as string)
+  const cols = await drawn(page)
+  const at = (id: string) => cols.find((c) => c.id === id)!
+  const y = 24 + 2.5 * 22
+  const n = await rows()
+  await canvas.click({ position: { x: at('vol').x + at('vol').w - 2, y } })
+  await expect(panel(page, 'ticket').locator('.symbol-input input')).toHaveValue(symbol)
+  expect(await rows()).toBe(n)
+  await canvas.click({ position: { x: at('act').x + 4, y } })
+  await expect.poll(rows).toBe(n - 1)
+
+  await wl.locator('.panel').evaluate((el) => (el.style.width = ''))
+  await page.waitForTimeout(1000)
+  await page.reload()
+  await expectConnected(page)
+  await expect.poll(() => ids(page)).toEqual(['sym', 'last', 'pct', 'vol', 'high', 'low', 'act'])
+  await (await openColumns(page, 'watchlist')).getByRole('button', { name: 'Reset' }).click()
+  await expect.poll(() => ids(page)).toEqual(before)
+})

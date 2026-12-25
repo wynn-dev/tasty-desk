@@ -191,7 +191,7 @@ test('scroll place and focus survive an update, and a scroll away from the focus
   await expect(mine.getByRole('button', { name: 'Close' })).toBeInViewport()
   // from the panel's toolbar the first row comes next, wherever the list is
   await scrollTo(3000)
-  await list().locator('.link-picker > button').focus()
+  await list().getByRole('button', { name: 'Columns' }).focus()
   await a.page.keyboard.press('Tab')
   expect(await focused()).toBe('AAA')
   for (let i = 0; i < 40; i++) await a.page.keyboard.press('Tab')
@@ -211,7 +211,7 @@ test('Tab goes to the next position over a heading and over one that cannot be c
     return focused()
   }
   await scrollTo(3000)
-  await list().locator('.link-picker > button').focus()
+  await list().getByRole('button', { name: 'Columns' }).focus()
   await page.keyboard.press('Tab')
   expect(await focused()).toBe('QAA')
 

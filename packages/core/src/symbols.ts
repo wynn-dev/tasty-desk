@@ -141,11 +141,17 @@ export function optionLabel(symbol: string): string {
   return symbol
 }
 
+/** The day an option expires, yyyy-mm-dd, as its symbol says it: `AAPL  261218C00270000` and `./ESZ6 E3AZ6 261218C6000` alike. Nothing else says one: `/ESZ6` names a month. */
+export function optionExpiration(symbol: string): string | undefined {
+  const [, yy, mm, dd] = /(\d\d)(\d\d)(\d\d)[CP][\d.]+$/.exec(symbol) ?? []
+  return yy && `20${yy}-${mm}-${dd}`
+}
+
 /** The exact contract: how an instrument is named wherever something can be done with it. The year is always said: the same month and day exist in several years. */
 export function nameOf(symbol: string, type: string): string {
   if (!isOption(type as InstrumentType)) return symbol
-  const [, yy, mm, dd] = /(\d\d)(\d\d)(\d\d)[CP][\d.]+$/.exec(symbol) ?? []
-  return yy ? optionLabel(symbol).replace(`${mm}/${dd}`, `${mm}/${dd}/${yy}`) : symbol
+  const [yyyy, mm, dd] = optionExpiration(symbol)?.split('-') ?? []
+  return yyyy ? optionLabel(symbol).replace(`${mm}/${dd}`, `${mm}/${dd}/${yyyy.slice(2)}`) : symbol
 }
 
 /** The same where only the symbol is known: it says itself whether it is an option. */

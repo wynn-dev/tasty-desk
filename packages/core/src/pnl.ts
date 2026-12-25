@@ -1,6 +1,7 @@
 // What a position is worth and has made, by one rule in every app: the same
 // account shows the same totals on each. Pure, unit tested.
-import { isOption } from './symbols'
+import { isOption, optionExpiration } from './symbols'
+import { daysBetween } from './options/expirations'
 import { quoteMid } from './orders'
 import type { AccountSnapshot, Position, Quote } from './types'
 
@@ -45,17 +46,34 @@ function openedToday(p: Position, now: number): boolean | undefined {
 export function positionPnl(p: Position, q: Quote | undefined, now = Date.now()) {
   const close = p.closePrice || undefined
   const mark = quoteMid(q) ?? close
-  if (mark === undefined || p.multiplier === undefined) return { mark, open: undefined, day: undefined, value: undefined }
+  if (mark === undefined || p.multiplier === undefined) return { mark, open: undefined, openPct: undefined, day: undefined, value: undefined }
   const k = p.quantity * p.multiplier
   const today = openedToday(p, now)
   const from = p.dayOpenPrice || (today === undefined ? undefined : today ? p.averageOpenPrice : close)
   const realized = realizedToday(p, now)
+  const open = p.averageOpenPrice === undefined ? undefined : (mark - p.averageOpenPrice) * k
   return {
     mark,
-    open: p.averageOpenPrice === undefined ? undefined : (mark - p.averageOpenPrice) * k,
+    open,
+    /** of what it was opened for, long or short: 0.5 is a gain of half of that */
+    openPct: open === undefined || !p.averageOpenPrice || !k ? undefined : open / Math.abs(p.averageOpenPrice * k),
     day: from === undefined || realized === undefined ? undefined : (mark - from) * k + realized,
-    value: mark * k
+    /** What closing it at the mark brings in; negative when it costs, as for a short. A future brings in only its gain: it has no value. */
+    value: !p.instrumentType || p.instrumentType === 'Future' ? undefined : mark * k
   }
+}
+
+/** How far the price is from the previous close, the one the day's P/L counts from: 0.01 is up 1%, also for a short. Without a price of its own that is not known. */
+export function dayChange(p: Position, q: Quote | undefined): number | undefined {
+  const now = quoteMid(q)
+  const close = p.closePrice || q?.prevClose
+  return now === undefined || !close ? undefined : (now - close) / Math.abs(close)
+}
+
+/** Calendar days from `today` (New York's) to the expiration of an option. */
+export function daysToExpiry(p: Position, today: string): number | undefined {
+  const date = p.instrumentType && isOption(p.instrumentType) ? optionExpiration(p.symbol) : undefined
+  return date === undefined ? undefined : daysBetween(today, date)
 }
 
 /** Only a known entry price can put a position line on either app's chart. */
@@ -67,13 +85,14 @@ export function positionLines(positions: Position[], symbol: string | undefined,
   })
 }
 
-/** Share-equivalent Greeks shown on both position screens. */
+/**
+ * The Greeks of the whole position, a short's with the sign turned. Delta and gamma are in shares (units of the
+ * underlying for a future's option), theta in dollars a day, vega in dollars a point of volatility. A stock and a future have only delta.
+ */
 export function positionGreeks(p: Position, q: Quote | undefined) {
-  if (p.multiplier === undefined || !p.instrumentType) return { delta: undefined, theta: undefined }
+  if (p.multiplier === undefined || !p.instrumentType) return { delta: undefined, gamma: undefined, theta: undefined, vega: undefined }
   const k = p.quantity * p.multiplier
   const option = isOption(p.instrumentType)
-  return {
-    delta: option ? (q?.delta !== undefined ? q.delta * k : undefined) : k,
-    theta: option && q?.theta !== undefined ? q.theta * k : undefined
-  }
+  const times = (v: number | undefined) => (option && v !== undefined ? v * k : undefined)
+  return { delta: option ? times(q?.delta) : k, gamma: times(q?.gamma), theta: times(q?.theta), vega: times(q?.vega) }
 }

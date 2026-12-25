@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'bun:test'
 import { createServer, type Server } from 'node:net'
-import { HttpTransport } from '@tasty-desk/core'
+import { HttpTransport, USER_AGENT } from '@tasty-desk/core'
 
 // After a Wi-Fi or VPN switch the pooled connections to tastytrade say nothing
 // more, without being closed, while new ones work. Only real sockets under Bun
@@ -17,6 +17,8 @@ async function broker() {
     s.on('error', () => {})
     s.on('data', (d) => {
       const text = d.toString('latin1')
+      // Another program on this computer can knock on this port, looking for a server of its own: that request must not use up the one fault.
+      if (!text.includes(`\r\nUser-Agent: ${USER_AGENT}\r\n`)) return
       const [method, path] = text.split(' ')
       requests.push({ method, path, socket, auth: /^authorization: (.*)\r$/im.exec(text)?.[1] })
       if (socket <= state.silent) return

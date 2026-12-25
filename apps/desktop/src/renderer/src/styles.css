@@ -452,6 +452,45 @@ button.row-action {
 .grid-spacer {
   pointer-events: none;
 }
+.tape {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* In the place of the header, so it covers no trade and moves none. */
+.tape .tape-newest,
+.tape .tape-newest:hover:not(:disabled) {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  height: var(--grid-head);
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: var(--accent);
+  color: var(--tag-ink, var(--bg));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: var(--grid-head);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tape-min {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.tape-min input {
+  width: 52px;
+}
 .empty {
   flex: 1;
   display: flex;
@@ -1015,6 +1054,66 @@ td.clickable:hover {
 .exp-strip button.on {
   background: var(--panel-3);
   box-shadow: inset 0 -2px 0 var(--accent);
+}
+/* The date shown stays in sight while the others scroll under it, as far from the edge as the fade reaches. */
+.exp-strip button.on {
+  position: sticky;
+  left: var(--cut-left, 0);
+  right: var(--cut-right, 0);
+  z-index: 1;
+}
+.exp-strip button.on:not(:focus-visible) {
+  outline: 1px solid var(--line);
+}
+.exp-marks {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 6px;
+}
+.exp-marks i {
+  width: 7px;
+  height: 7px;
+  background: var(--mark-bg);
+  outline: 1px solid var(--mark-bg);
+}
+.exp-marks .held.long {
+  background: var(--up);
+}
+.exp-marks .held.short {
+  background: var(--down);
+}
+.exp-marks .held.both {
+  background: linear-gradient(to right, var(--up) 50%, var(--down) 50%);
+}
+.exp-marks .held.unsure {
+  background: var(--muted);
+}
+.exp-marks .working {
+  border: 1px solid var(--muted);
+}
+.exp-marks .working.buy {
+  border-color: var(--buy-ink);
+}
+.exp-marks .working.sell {
+  border-color: var(--sell-ink);
+}
+.exp-marks .working.both {
+  border-color: var(--buy-ink) var(--sell-ink) var(--sell-ink) var(--buy-ink);
+}
+.exp-missing {
+  flex: none;
+  padding: 3px 8px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.exp-missing b {
+  color: var(--text-strong);
+  font-weight: 600;
 }
 .exp-strip .exp-date {
   color: var(--text);

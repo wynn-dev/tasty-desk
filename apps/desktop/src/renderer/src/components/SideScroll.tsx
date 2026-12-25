@@ -53,8 +53,12 @@ export function SideScroll({ chosen, className = '', ...props }: ComponentProps<
     const row = ref.current!
     if (chosen === undefined) return
     const show = () => {
-      const on = row.querySelector('.on')?.getBoundingClientRect()
-      if (!on) return
+      const el = row.querySelector<HTMLElement>('.on')
+      if (!el) return
+      // its own place, not the edge it may be pinned to
+      el.style.position = 'static'
+      const on = el.getBoundingClientRect()
+      el.style.position = ''
       const box = row.getBoundingClientRect()
       if (on.left < box.left + FADE_W || on.right > box.right - FADE_W) row.scrollLeft += (on.left + on.right - box.left - box.right) / 2
     }

@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { TimeSale } from '@shared/types'
 import { tasty } from '../api'
 import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtPrice, fmtTimeET } from '../format'
+import { NumberField } from '../components/NumberField'
 import { useLook } from '../look'
 import { setLinked, useLinked, useStatus } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
+import { Tape } from '../store/tape'
+import { whole } from './options/builder'
 import type { BaseParams, PanelProps } from './types'
 
-const MAX = 300
+const MAX_SIZE = 9_999_999
 
 let lastSec = -1
 let lastSecStr = ''
@@ -22,14 +24,22 @@ function fmtTimeCached(ms: number): string {
   return lastSecStr
 }
 
-export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & { symbol?: string; streamer?: string }>) {
+export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & { symbol?: string; streamer?: string; minSize?: number }>) {
   const linked = useLinked(params.link)
   const look = useLook()
   const status = useStatus()
   const symbol = linked?.symbol ?? params.symbol
   const streamer = linked?.streamerSymbol ?? params.streamer
   const [hasRows, setHasRows] = useState(false)
-  const buf = useRef<TimeSale[]>([])
+  const [minText, setMinText] = useState(params.minSize ? String(params.minSize) : '')
+  const min = whole(minText, 0, MAX_SIZE)
+  const minSize = params.minSize ?? 0
+  const minSizeRef = useRef(minSize)
+  minSizeRef.current = minSize
+  const tape = useRef<Tape>(null)
+  tape.current ??= new Tape(minSize)
+  /** New trades since older ones are being read; undefined at the newest. */
+  const [fresh, setFresh] = useState<number>()
   const scrollRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const spacerRef = useRef<HTMLDivElement>(null)
@@ -37,24 +47,44 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
 
   useEffect(() => setTitle(symbol ? `T&S · ${symbol}` : 'Time & Sales'), [symbol, setTitle])
 
+  // Once typing stops, so 5 on the way to 500 filters nothing. A number that can't be read hides no trade.
+  useEffect(() => {
+    const next = min ?? 0
+    if (next === minSize) return
+    const id = setTimeout(() => update({ minSize: next || undefined }), 400)
+    return () => clearTimeout(id)
+  }, [min, minSize, update])
+
+  const toNewest = () => {
+    tape.current!.release()
+    setFresh(undefined)
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+    scheduleRef.current()
+  }
+
+  useEffect(() => {
+    const t = tape.current!
+    t.setMin(minSize)
+    setHasRows(t.shown.length > 0)
+    toNewest()
+  }, [minSize])
+
   useEffect(() => {
     if (!streamer) return
-    buf.current = []
+    const t = (tape.current = new Tape(minSizeRef.current))
     setHasRows(false)
-    const flushTs = () => scheduleRef.current()
+    setFresh(undefined)
+    const flushTs = () => {
+      if (t.reading) setFresh(t.fresh)
+      else scheduleRef.current()
+    }
     tasty.subscribeTimeSales(streamer)
     const off = tasty.on('timesales', (u) => {
       if (u.symbol !== streamer || !u.items.length) return
-      const cur = buf.current
-      const add = u.items
-      const nextLen = Math.min(MAX, cur.length + add.length)
-      const next = new Array<TimeSale>(nextLen)
-      let k = 0
-      for (let i = add.length - 1; i >= 0 && k < nextLen; i--) next[k++] = add[i]
-      for (let i = 0; i < cur.length && k < nextLen; i++) next[k++] = cur[i]
-      buf.current = next
-      if (!cur.length) setHasRows(true)
-      else scheduleTrailingFlush(flushTs)
+      const had = t.shown.length
+      t.add(u.items)
+      if (had) scheduleTrailingFlush(flushTs)
+      else if (t.shown.length) setHasRows(true)
     })
     return () => {
       off()
@@ -86,7 +116,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     const paint = () => {
       raf = 0
       if (destroyed || w <= 0 || h <= 0) return
-      const rows = buf.current
+      const rows = tape.current!.shown
       const n = rows.length
       const wantH = HEADER_H + n * ROW_H > h ? HEADER_H + n * ROW_H : 0
       if (wantH !== lastSpacerH) {
@@ -123,8 +153,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
 
       for (let i = firstRow; i <= lastRow; i++) {
         const r = rows[i]
-        const prev = rows[i + 1]
-        const dir = r.side === 'BUY' ? 1 : r.side === 'SELL' ? -1 : prev ? (r.price > prev.price ? 1 : r.price < prev.price ? -1 : 0) : 0
+        const dir = r.dir
         const y = HEADER_H + i * ROW_H - scrollTop
         const midY = y + ROW_H / 2
         if (i & 1 && theme.zebra) {
@@ -223,9 +252,20 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
 
     const onScroll = () => {
       scrollTop = scrollEl.scrollTop
+      const t = tape.current!
+      if (scrollTop > 0 !== t.reading) {
+        if (scrollTop > 0) t.hold()
+        else t.release()
+        setFresh(t.reading ? 0 : undefined)
+      }
       schedule()
     }
 
+    // For the tests: a canvas has no text to read.
+    ;(canvas as unknown as Record<string, unknown>).__tape = {
+      rows: () => tape.current!.shown,
+      top: () => tape.current!.shown[Math.floor(scrollTop / ROW_H)]
+    }
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
@@ -247,17 +287,35 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
           initial={symbol ?? ''}
           onResolve={(inst) => (params.link !== 'none' ? setLinked(params.link, inst) : update({ symbol: inst.symbol, streamer: inst.streamerSymbol }))}
         />
+        <label className="tape-min" title="List only trades of this size and up">
+          Min size
+          <NumberField whole aria-label="Min size" placeholder="Any" text={minText} bad={minText.trim() !== '' && min === undefined} onText={setMinText} />
+        </label>
       </Toolbar>
       {!streamer ? (
         <Empty>Enter a symbol</Empty>
       ) : !hasRows ? (
-        <Empty>Waiting for prints…</Empty>
+        <Empty>{minSize ? `No trade of ${minSize.toLocaleString('en-US')} or more yet` : 'Waiting for trades…'}</Empty>
       ) : (
-        <div className="scroll grid-scroll" ref={scrollRef}>
-          <div className="grid-sticky">
-            <canvas className="grid-canvas" ref={canvasRef} aria-label="Time & Sales" />
+        <div className="tape">
+          <div className="scroll grid-scroll" ref={scrollRef} tabIndex={0} aria-label="Trades, newest first">
+            <div className="grid-sticky">
+              <canvas className="grid-canvas" ref={canvasRef} aria-label="Time & Sales" />
+            </div>
+            <div className="grid-spacer" ref={spacerRef} style={{ height: getGridTheme().head }} />
           </div>
-          <div className="grid-spacer" ref={spacerRef} style={{ height: getGridTheme().head }} />
+          {fresh !== undefined && (
+            <button
+              className="tape-newest"
+              title="Back to the newest trade (Home)"
+              onClick={() => {
+                toNewest()
+                scrollRef.current?.focus({ preventScroll: true })
+              }}
+            >
+              {fresh ? `↑ ${fresh.toLocaleString('en-US')} new trade${fresh === 1 ? '' : 's'}` : '↑ Newest'}
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -33,7 +33,8 @@ it('a refused account stream is explained on the device and once in the log, unt
         if (m.action !== 'connect') return void ws.send(JSON.stringify({ status: 'ok', action: m.action, 'request-id': m['request-id'] }))
         connects.push(m)
         const answer = accept
-          ? { status: 'ok', action: 'connect', 'web-socket-session-id': '5b6e2799', value: m.value, 'request-id': m['request-id'] }
+          ? // As captured in tastytrade-api-js#71: no account list, and the request id as text.
+            { 'web-socket-session-id': '5b6e2799', action: 'connect', status: 'ok', 'request-id': String(m['request-id']), 'ws-sequence': 1 }
           : { status: 'error', action: 'connect', 'web-socket-session-id': '5b6e2799', message: `failed for ${m['auth-token']}` }
         // As a binary frame, which is allowed too.
         ws.send(new TextEncoder().encode(JSON.stringify(answer)))

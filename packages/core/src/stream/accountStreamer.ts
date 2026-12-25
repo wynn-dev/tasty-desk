@@ -27,6 +27,8 @@ function worded(text: unknown): string {
     .slice(0, 200)
 }
 
+const noToken = (why: string) => `No tastytrade token for the account stream (${worded(why)})`
+
 /** The fields of a message and their types, never a value. */
 function shapeOf(msg: unknown): string {
   const type = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? `list of ${v.length} (${[...new Set(v.map((x) => typeof x))].join(', ')})` : typeof v)
@@ -64,6 +66,8 @@ export class AccountStreamer {
   /** the connect we are waiting on */
   private pendingConnect: { id: number; accounts: string } | null = null
   private heartbeatSentAt = 0
+  /** the heartbeat we wait on went out; until then it waits for a token */
+  private heartbeatSent = false
   private heartbeatAcked = true
   private ackedAccounts: string | null = null
   /** why the stream is down: the last failure since it was last acknowledged */
@@ -170,7 +174,7 @@ export class AccountStreamer {
         this.fail(ws, 'tastytrade did not confirm the accounts in time', this.unread ? `Fields of the last other message: ${this.unread}` : 'Nothing was received')
       }, this.ackTimeoutMs)
     } catch (e) {
-      this.fail(ws, `No tastytrade token for the account stream (${worded((e as Error).message)})`)
+      this.fail(ws, noToken((e as Error).message))
     }
   }
 
@@ -245,13 +249,15 @@ export class AccountStreamer {
   }
 
   /**
-   * The ack contract (M6), as tastytrade documents it: `action: connect`, our
-   * `request-id` (a number, or the same number as text), `status: ok` and
-   * `value` = exactly the account set we asked for. An ack missing the
-   * request id or the account list cannot be correlated: the socket is
-   * treated as broken (closed and retried), never as subscribed. A refusal
-   * needs no request id: tastytrade also sends it without one.
+   * The ack contract (M6): `action: connect`, `status: ok` and our
+   * `request-id` (a number, or the same number as text). Each connect has its
+   * own id and names its accounts, so the id says which accounts are
+   * confirmed. tastytrade documents `value` = those accounts, but leaves it
+   * out in practice; when it is there, it must be exactly the set we asked for.
+   * An ack that fails this is never counted as subscribed: the socket is closed
+   * and retried. A refusal needs no request id: tastytrade also sends it without.
    * https://developer.tastytrade.com/docs/guides/stream-account-updates
+   * https://github.com/tastytrade/tastytrade-api-js/pull/71
    */
   private onConnectAck(ws: WebSocket, msg: any) {
     const p = this.pendingConnect
@@ -263,9 +269,10 @@ export class AccountStreamer {
     if (Number.isFinite(rid) && rid !== p.id) return void (this.unread = `${shapeOf(msg)} (for another request id)`)
     if (msg.status !== 'ok') return fail(`tastytrade refused the account stream (${worded(msg.message) || 'no reason given'})`)
     if (!Number.isFinite(rid)) return fail('tastytrade confirmed an account stream without its request id')
-    if (!Array.isArray(msg.value)) return fail('tastytrade confirmed the account stream without the account list')
-    const echoed = [...new Set(msg.value.map(String))].sort().join(',')
-    if (echoed !== p.accounts) return fail('tastytrade confirmed a different set of accounts than asked for')
+    if (msg.value !== undefined) {
+      const echoed = [...new Set([msg.value].flat().map(String))].sort().join(',')
+      if (echoed !== p.accounts) return fail('tastytrade confirmed a different set of accounts than asked for')
+    }
     this.pendingConnect = null
     if (this.ackTimer) clearTimeout(this.ackTimer)
     this.ackTimer = null
@@ -286,7 +293,7 @@ export class AccountStreamer {
     this.heartbeatTimer = setInterval(() => {
       const now = Date.now()
       if (!this.heartbeatAcked && now - this.heartbeatSentAt > this.heartbeatAckMs) {
-        this.fail(ws, 'tastytrade stopped answering on the account stream')
+        this.fail(ws, this.heartbeatSent ? 'tastytrade stopped answering on the account stream' : noToken('no answer in time'))
         return
       }
       if (now - this.lastRx > this.heartbeatMs * 3) {
@@ -296,7 +303,15 @@ export class AccountStreamer {
       if (this.heartbeatAcked && now - this.heartbeatSentAt >= this.heartbeatMs) {
         this.heartbeatAcked = false
         this.heartbeatSentAt = now
-        void this.send('heartbeat').catch(() => {})
+        this.heartbeatSent = false
+        this.send('heartbeat').then(
+          (id) => {
+            if (id === undefined || this.ws !== ws) return
+            this.heartbeatSent = true
+            this.heartbeatSentAt = Date.now()
+          },
+          (e) => this.fail(ws, noToken((e as Error).message))
+        )
       }
     }, Math.min(this.heartbeatMs, Math.max(50, Math.floor(this.heartbeatAckMs / 2))))
   }

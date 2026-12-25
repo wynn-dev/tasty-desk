@@ -51,9 +51,7 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
         </span>
       ) : null}
       {canHide && releases ? (
-        <span className="faint" style={{ fontSize: pt(11) }}>
-          {CHECK_FIRST}
-        </span>
+        <span style={{ fontSize: pt(12) }}>{CHECK_FIRST}</span>
       ) : null}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {again.map((x) => (

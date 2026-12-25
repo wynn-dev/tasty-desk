@@ -1,13 +1,13 @@
 // First run: pair once with the server (scan the QR from `tdsrv pair`, open
 // the link, or paste it), then turn on Face ID / Touch ID order confirmation.
 // No password, ever.
-import { parsePairingLink } from '@tasty-desk/protocol'
 import { One } from 'one'
 import { useEffect, useRef, useState } from 'react'
 import { conn, pair, setUpTradeKey } from '../lib/conn'
 import { biometry } from '../lib/device'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
+import { offered, opened } from '../lib/openedLink'
 import { pairWith } from '../lib/pairForm'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
@@ -15,24 +15,19 @@ import { usePage } from './reserve'
 import { canScan, scanQr } from './scanQr'
 import { useDark } from './theme'
 
-/**
- * iOS hands an opened link to the app twice (the router's /pair route and
- * Linking), and its code works once: both get the same attempt.
- */
-let opened: { code: string; attempt: Promise<void> } | undefined
-function pairOpened(link: string, name: string): Promise<void> {
-  let code: string
+/** The server an opened link names, or why the link cannot be used. */
+function described(link: string): { address: string; name?: string; refused?: undefined } | { refused: string } {
   try {
-    code = parsePairingLink(link).code
-  } catch {
-    return pair({ link, name })
+    return offered(link)
+  } catch (e) {
+    return { refused: (e as Error).message }
   }
-  if (opened?.code !== code) opened = { code, attempt: pair({ link, name }) }
-  return opened.attempt
 }
 
-export function Pairing({ initialLink }: { initialLink?: string }) {
-  const [link, setLink] = useState(initialLink ?? '')
+export function Pairing() {
+  // a link opened from outside the app (lib/openedLink.ts): shown, and used only by a tap on Pair
+  const shown = useStore(opened, (o) => (o && 'offer' in o ? o.offer : undefined))
+  const [link, setLink] = useState(shown ?? '')
   const [manual, setManual] = useState(false)
   const [url, setUrl] = useState('')
   const [code, setCode] = useState('')
@@ -61,12 +56,20 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
   }
 
   useEffect(() => {
-    if (initialLink) {
-      setLink(initialLink)
-      void attempt(() => pairOpened(initialLink, name))
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialLink])
+    if (!shown) return
+    setLink(shown)
+    setManual(false)
+    // what was said of another link
+    setError(null)
+  }, [shown])
+  // Pair uses what the field holds: the server shown is the one of that same link
+  const offer = shown && !manual && link === shown ? described(shown) : null
+  // Pair stays in view at the bottom: so must the server it would pair with
+  const card = useRef<HTMLDivElement | null>(null)
+  const offering = !!offer
+  useEffect(() => {
+    if (offering) requestAnimationFrame(() => card.current?.scrollIntoView({ block: 'center' }))
+  }, [shown, offering])
 
   const page = usePage()
   const dark = useDark()
@@ -130,12 +133,54 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
               autoCapitalize="none"
               autoCorrect="off"
               value={link}
-              onChange={(e) => setLink((e.target as HTMLInputElement).value)}
+              onChange={(e) => {
+                const typed = (e.target as HTMLInputElement).value
+                setLink(typed)
+                // the field is the user's own now: the same link, opened again, is asked about again
+                if (shown && typed !== shown) opened.set(null)
+              }}
               enterKeyHint="go"
               onKeyDown={onEnter}
             />
           </div>
-        ) : (
+        ) : null}
+        {offer ? (
+          <div className="col" style={{ flex: 'none', gap: 6, padding: 12, border: '1px solid var(--accent)', borderRadius: 3, backgroundColor: 'var(--panel-2)' }} role="alert" data-testid="pair-offer" ref={card}>
+            <span className="lbl accent">Opened link</span>
+            {offer.refused === undefined ? (
+              <>
+                <span style={{ fontSize: pt(13) }}>It asks to pair this iPhone with the server at</span>
+                <span className="mono strong" style={{ fontSize: pt(15), overflowWrap: 'anywhere' }} data-testid="pair-offer-address">
+                  {offer.address}
+                </span>
+                {offer.name ? (
+                  <span className="muted" style={{ fontSize: pt(13), overflowWrap: 'anywhere' }} data-testid="pair-offer-name">
+                    {`The link calls it “${offer.name}”. Anyone can write a name into a link: go by the address.`}
+                  </span>
+                ) : null}
+                <span className="muted" style={{ fontSize: pt(13) }}>Pair only if that is your own server.</span>
+              </>
+            ) : (
+              <span className="down" style={{ fontSize: pt(13) }}>
+                This link cannot be used. {offer.refused}
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn btnGhost"
+              style={{ flex: 'none', minHeight: 44, alignSelf: 'flex-start' }}
+              disabled={busy}
+              onClick={() => {
+                opened.set(null)
+                setLink('')
+              }}
+              data-testid="pair-offer-forget"
+            >
+              Forget this link
+            </button>
+          </div>
+        ) : null}
+        {manual ? (
           <>
             <div className="field">
               <span className="lbl">Server address</span>
@@ -172,7 +217,7 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
               />
             </div>
           </>
-        )}
+        ) : null}
         <div className="field">
           <span className="lbl">Device name (shown in tdsrv devices list)</span>
           <input className="input" aria-label="Device name" value={name} onChange={(e) => setName((e.target as HTMLInputElement).value)} enterKeyHint="go" onKeyDown={onEnter} />

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, jest, spyOn } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1153,18 +1153,28 @@ describe('S4 and S5 together: any interleaving', () => {
     newest = 0
     status?: Status
     /** two versions of the same time disagree: when that was last heard, what the account had then, and the reads asked for since */
-    open?: { since: number; first: Status; reads: Status[] }
+    open?: { since: number; first: Order['status']; reads: Status[] }
     /** the last thing heard: when, and when anything else was heard before it */
     word?: { status: Status; at: number; other: number }
+    /** when the stream last changed the server's record of it */
+    told = 0
     clock = 0
 
-    /** A list leaves the order out: of the reads, only those asked for from now on say how it is. */
-    leftOut() {
-      if (this.open) this.open.since = ++this.clock
+    /**
+     * A complete list, whoever asked for it, leaves the order out: of the reads, only those
+     * asked for from now on say how it is. Unless the stream changed it since the list was asked for.
+     */
+    leftOut(askedAt: number) {
+      if (this.open && this.told <= askedAt) this.open.since = ++this.clock
     }
 
-    hear(v: Version, kept: Status, askedAt?: number) {
-      if (v.at !== undefined && v.at < this.newest) return
+    /** `kept`: the server's record of the order just before */
+    hear(v: Version, kept: Pick<Order, 'status' | 'uncertain'>, askedAt?: number) {
+      if (v.at !== undefined && v.at < this.newest) {
+        // An older answer that contradicts the record puts it in doubt: again only reads asked for from now on count.
+        if (this.open && askedAt !== undefined && v.status !== kept.status && !kept.uncertain) this.open.since = ++this.clock
+        return
+      }
       const other = (this.word?.status === v.status ? this.word.other : this.word?.at) ?? 0
       this.word = { status: v.status, at: ++this.clock, other }
       if (v.at !== undefined && v.at > this.newest) {
@@ -1174,12 +1184,12 @@ describe('S4 and S5 together: any interleaving', () => {
         return
       }
       if (!this.open) {
-        if (this.status !== v.status) this.open = { since: this.clock, first: kept, reads: [] }
+        if (this.status !== v.status) this.open = { since: this.clock, first: kept.status, reads: [] }
         return
       }
       const last = this.open.reads.at(-1)
       if (askedAt === undefined) {
-        if (last !== v.status) this.open = { since: this.clock, first: kept, reads: [] }
+        if (last !== v.status) this.open = { since: this.clock, first: kept.status, reads: [] }
         // A read says how it is only if nothing else was heard since it was asked for.
       } else if (askedAt >= Math.max(this.open.since, other)) {
         const confirmsFirst = last === undefined && v.status === this.open.first
@@ -1200,24 +1210,40 @@ describe('S4 and S5 together: any interleaving', () => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 
-  /** One random run; returns how many changes went out, or throws with what went wrong. */
-  async function run(seed: number) {
+  /**
+   * One random run; returns how many changes went out, or throws with what went wrong.
+   * Time passes only as `took` says (the ms of each step), so the same run always goes the same way.
+   */
+  async function run(seed: number, took: (step: number) => number = () => 1) {
+    jest.useFakeTimers()
+    const chance = spyOn(Math, 'random').mockImplementation(random(-seed)) // how long a reconnect waits
+    try {
+      let done = false
+      const sends = steps(seed, took)
+      sends.then(() => (done = true), () => (done = true))
+      // As in any event loop, all that one timer or answer leads to comes before the next timer.
+      while (!done) {
+        await new Promise((r) => setImmediate(r))
+        jest.advanceTimersToNextTimer()
+      }
+      return await sends
+    } finally {
+      chance.mockRestore()
+      jest.useRealTimers()
+    }
+  }
+
+  async function steps(seed: number, took: (step: number) => number) {
     const rnd = random(seed)
     const pick = <T>(...xs: T[]) => xs[Math.floor(rnd() * xs.length)]
     const o = rawOrder({ status: 'In Flight', 'updated-at': 100 })
     const id = String(o.id)
-    // After a list that leaves the order out, a read asked for earlier may count or not: the last one decides, or two that agree.
     const w = new Witness()
-    const strict = new Witness()
-    const hear = (v: Version, kept: Status, askedAt?: { w: number; strict: number }) => {
-      w.hear(v, kept, askedAt?.w)
-      strict.hear(v, kept, askedAt?.strict)
-    }
-    hear({ status: 'In Flight', at: 100 }, 'In Flight')
+    w.hear({ status: 'In Flight', at: 100 }, { status: 'In Flight' })
     d = await desk([o])
     const { brokerage, engine, transport } = d
     const store = brokerage.store('A1')
-    const kept = () => store.recordOf(id)!.status as Status
+    const kept = () => store.recordOf(id)!
     const me = device()
     const ready: string[] = []
     for (let n = 0; n < 20; n++) ready.push((await engine.preview(me, change(id))).id)
@@ -1238,7 +1264,7 @@ describe('S4 and S5 together: any interleaving', () => {
     const raw = (v: Version) => ({ ...o, status: v.status, 'updated-at': v.at, ...(v.status === 'Cancel Requested' ? { editable: false, cancellable: false } : {}) })
     /** answers on their way, released in any order */
     const out: (() => void)[] = []
-    const settle = () => new Promise((r) => setTimeout(r, 1))
+    const settle = () => new Promise((r) => setTimeout(r, took(step)))
     /** the resync generation at which each answered GET of the order was asked for */
     let freshest = -1
     let sends = 0
@@ -1271,14 +1297,14 @@ describe('S4 and S5 together: any interleaving', () => {
       if (m === 'PUT' && !path.endsWith('/dry-run')) {
         sends++
         trace.push('PUT')
-        if (w.open && strict.open) wrong.push('sent while versions disagree')
+        if (w.open) wrong.push('sent while versions disagree')
         if (freshest !== store.generation) wrong.push('sent on facts older than the last resync')
         if (!store.order(id)) wrong.push('sent for an order that left the list')
         if (answer === 'Cancel Requested') wrong.push('sent although the final GET said Cancel Requested')
         if (store.order(id)?.uncertain) wrong.push('sent for an order in doubt')
       }
       if (!single && !isList) return (request as any)(m, path, ...rest)
-      const asked = { w: w.clock, strict: strict.clock }
+      const asked = w.clock
       // What the store asks for because of a list, it asks before it counts that list.
       if (single && !mine) await Promise.resolve()
       const generation = store.generation
@@ -1287,7 +1313,7 @@ describe('S4 and S5 together: any interleaving', () => {
       const v = rnd() < (isList ? 0.35 : 0.1) ? undefined : version()
       await new Promise<void>((r) => out.push(r))
       trace.push(`${isList ? 'list' : 'read'} ${v ? `${v.status}@${v.at}` : 'nothing'}`)
-      if (v) hear(v, kept(), asked)
+      if (v) w.hear(v, kept(), asked)
       // An order in a list counts as soon as that arrives, like a read of it.
       if (v && generation === store.generation) readStep = Math.max(readStep, askedIn)
       if (single) {
@@ -1296,9 +1322,10 @@ describe('S4 and S5 together: any interleaving', () => {
         if (mine === 'getOrder') answer = v.status
         return { data: raw(v) }
       }
-      // The list of a check by the engine is no resync. One before a send counts for what it leaves out.
+      // One that had left the server's list before is not left out again.
+      if (!v && store.order(id)) w.leftOut(asked)
+      // The list of a check by the engine is no resync.
       if (!mine) list = { at: askedAt, has: !!v }
-      else if (mine === 'readLiveOrders' && !v) strict.leftOut()
       return { data: { items: v ? [raw(v)] : [] } }
     }
     let submitting: Promise<unknown> | undefined
@@ -1319,8 +1346,10 @@ describe('S4 and S5 together: any interleaving', () => {
         if (d.socket().readyState !== 1 || !brokerage.isReady) continue
         trace.push(`stream ${v.status}@${v.at}`)
         if (v.at === undefined || v.at >= w.newest) heardAt = ++clock
-        hear(v, kept())
+        const before = kept().localAt
+        w.hear(v, kept())
         d.socket().push('Order', raw(v))
+        if (kept().localAt !== before) w.told = ++w.clock
       } else if (what < 0.993) {
         trace.push('resync')
         void store.resync().catch(() => {})
@@ -1343,10 +1372,21 @@ describe('S4 and S5 together: any interleaving', () => {
 
   it('nothing is sent while versions disagree, on facts older than the last resync, or for an order that left the list', async () => {
     let sends = 0
-    for (let seed = 1; seed <= 25; seed++) sends += await run(seed)
+    for (let seed = 1; seed <= 25; seed++) {
+      sends += await run(seed)
+      // Again as on a busy computer: some steps take longer, and more timers come between two of them.
+      const late = random(~seed)
+      sends += await run(seed, () => (late() < 0.7 ? 1 : 1 + Math.ceil(late() * 12)))
+    }
     // the runs must also reach the send, or they prove nothing
-    expect(sends).toBeGreaterThan(40)
+    expect(sends).toBeGreaterThan(80)
   }, 240_000)
+
+  it('a read asked for before a resync that left the order out settles nothing', async () => {
+    // The steps that took longer when this failed in CI as "sent while versions disagree": the change was right to go out.
+    const took: Record<number, number> = { 12: 4, 21: 3, 32: 13, 58: 2, 117: 3 }
+    expect(await run(21, (step) => took[step] ?? 1)).toBeGreaterThan(0)
+  }, 60_000)
 
   /** One random run of an order or cancel whose answer never came: what it reports must follow the order. */
   async function follow(seed: number) {

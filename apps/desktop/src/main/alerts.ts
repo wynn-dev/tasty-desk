@@ -80,7 +80,7 @@ export class AlertSync {
   }
 
   private locked(): string | undefined {
-    if (this.client?.state !== 'ready') return 'Offline: the server keeps watching. Alerts can be changed once it is connected.'
+    if (this.client?.state !== 'ready') return 'Offline. Your server watches these while it runs. They can be changed once it is connected.'
     if (!this.client.features.includes('alerts')) return 'This server has no price alerts. Update it to use them.'
     return undefined
   }

@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS intents (
   request_fingerprint TEXT,
   acks TEXT,
   working_ids TEXT,
+  released_at INTEGER,
   UNIQUE (principal_kind, principal_id, client_request_id)
 );
 CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
@@ -326,6 +327,9 @@ export class Store {
     if (!intents.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
     // An unknown cancel: the orders the last complete recheck showed working (JSON list), less those that anything since says otherwise of.
     if (!intents.has('working_ids')) this.db.exec('ALTER TABLE intents ADD COLUMN working_ids TEXT')
+    // When a device that could trade right then stopped an unknown order from counting as a close. Older servers let any
+    // device do that, in ack_by and ack_at, which don't say what it could do: nothing reads those any more.
+    if (!intents.has('released_at')) this.db.exec('ALTER TABLE intents ADD COLUMN released_at INTEGER')
     // The biometric trade key a device signs its order actions with (NULL: it has none, e.g. the desktop).
     const devices = cols('devices')
     if (!devices.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')

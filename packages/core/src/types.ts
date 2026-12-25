@@ -270,6 +270,8 @@ export interface Order {
   rejectReason?: string
   /** server-local: when this version was merged (never sent by tastytrade) */
   localAt?: number
+  /** server-local: what the newest report that has `cancellable` said, of which status and when (its updated-at) */
+  cancelSaid?: { can: boolean; status?: string; at?: number }
   /** server-local: two conflicting versions were settled as this one (never sent by tastytrade) */
   settled?: boolean
   /** set by the account store and the apps (replaced.ts), never by tastytrade: it ended, and another report showed that tastytrade had taken it on */
@@ -954,6 +956,12 @@ export interface OrderIntent {
   gone?: boolean
   /** every device that acknowledged the warning or result, when, and what it was shown: the `broker.updatedAt` (0 without one) and the outcome. Anything newer, and any other outcome, is unseen again */
   acknowledgements?: { by: string; at: number; seen?: number; outcome?: IntentOutcome }[]
+  /**
+   * An order, bracket or change with an unknown outcome that still counts as a
+   * close, until a device that may trade acknowledges it. `acknowledgements`
+   * then leaves out any such device: it is to be shown the warning again.
+   */
+  stillCounts?: boolean
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */
   alarm?: string
   /** cancel: the earlier cancel with an unknown outcome that this one was sent after */

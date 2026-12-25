@@ -213,11 +213,23 @@ class OrderMemory implements OrderBook {
 export const doubtOf = (o: Order): string | undefined => o.uncertain || (!o.legs.length ? 'legs unknown' : o.legs.some((l) => !l.action || !l.symbol) ? "a leg's action or symbol is not known" : undefined)
 
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
-function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, ...o }: Order): Order {
+function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, cancelSaid: _c, ...o }: Order): Order {
   const uncertain = doubtOf(o)
   if (uncertain) o.uncertain = uncertain
   const status = orderStatus(o) as Order['status']
   return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }
+}
+
+/**
+ * An order in the list that the apps and the agents get. One that has not ended
+ * keeps its Cancel unless tastytrade said that it can't be cancelled: leaving
+ * that out is no such report, and a no to one status (`Cancel Requested`) is none
+ * to the next. What is decided before a send goes by the report itself.
+ */
+function inList(o: Order): Order {
+  const s = shown(o)
+  const no = o.cancelSaid?.can === false && o.cancelSaid.status === o.status
+  return isDone(s) ? s : { ...s, cancellable: !no }
 }
 
 /** Do two versions of an order show the same status and the same fills? */
@@ -989,6 +1001,12 @@ export class AccountStore {
     const early = tied && source === 'rest' && asOf < (this.readAt.get(o.id) ?? 0)
     const take = !prev || clears || (o.status !== prev.status || !short === !wasShort ? verdict === 'take' && !early : !short)
     let merged = take ? o : withFacts(prev, o)
+    // Goes by its own date: a late report can be the last that has it, and one that isn't taken the newest.
+    const was = prev?.cancelSaid
+    const now = o.cancelSaid
+    const newer = !was || (was.at !== undefined && now?.at !== undefined && was.at !== now.at ? now.at > was.at : verdict === 'take' && !early)
+    const cancelSaid = now && !late && newer ? now : was
+    if (merged.cancelSaid !== cancelSaid) merged = { ...merged, cancelSaid }
     const behind = past && source === 'rest' && prev && !isTerminal(prev.status) ? unlike(prev, o) : undefined
     // The report that has the legs stays the record. What a later one says otherwise is named: a cancel's review compares this text.
     const later = prev && !past && !take ? (Object.keys(TERMS) as (keyof typeof TERMS)[]).filter((f) => (o[f] ?? prev[f]) !== prev[f]).map((f) => `, and ${TERMS[f]} is ${o[f]} in the last one`) : []
@@ -1054,7 +1072,7 @@ export class AccountStore {
     this.onOrder?.(merged, source)
     if (omitted && clears) this.onList?.(this.known(merged))
     // Heard again and the same: nobody is sent that a second time.
-    return list && (grew || !listed || JSON.stringify(shown(merged)) !== JSON.stringify(shown(listed)))
+    return list && (grew || !listed || JSON.stringify(inList(merged)) !== JSON.stringify(inList(listed)))
   }
 
   /** An order returned by an HTTP call (submit/replace/cancel ack). Never overrides newer stream state. */
@@ -1157,7 +1175,7 @@ export class AccountStore {
       // One never read yet has nothing to show.
       positions: [...this.positions.values()].filter((p) => p.quantity !== 0).map((p) => (doubts.has(p.symbol) ? { ...p, stale: true } : p)),
       closedToday: this.closedToday(),
-      orders: orders.map((o) => shown(this.known(o))),
+      orders: orders.map((o) => inList(this.known(o))),
       epoch: this.epoch || undefined,
       seq: this.seq,
       generation: this.generation,
@@ -1218,6 +1236,11 @@ export class AccountStore {
   /** The record of an order just reported, as everyone sees it. */
   shown(o: Order): Order {
     return shown(this.record(o))
+  }
+
+  /** The same, as the list has it. */
+  inList(o: Order): Order {
+    return inList(this.record(o))
   }
 
   order(id: string): Order | undefined {

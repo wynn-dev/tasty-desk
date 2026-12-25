@@ -1,6 +1,6 @@
 import type { AgentAuditEntry, AgentPermission, AgentSettings, AgentStatus, InstrumentType } from '@tasty-desk/core/types'
 import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
-import type { ApprovalBroker } from '../approvals'
+import { MAX_OPEN_APPROVALS, type ApprovalBroker } from '../approvals'
 import { lacks, powerToSend } from '../auth'
 import { DEFAULT_AGENT_SETTINGS, ENV_LABEL } from '../config'
 import type { Store } from '../db'
@@ -13,7 +13,7 @@ import { agentTokenBlob, agentTokenMayBeKnownTo, decryptAgentToken, newAgentToke
 import { OrderError, type EnginePrincipal, type OrderEngine } from '../orders/engine'
 import type { IntentRow } from '../orders/intents'
 import { McpHandler } from './server'
-import { orderPowers, type AgentEngine, type ToolContext, type TradingSession } from './tools'
+import { orderPowers, ToolError, type AgentEngine, type ApprovalAsk, type ToolContext, type TradingSession } from './tools'
 
 const AUDIT_KEEP = 20
 const INSTRUMENT_TYPES: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
@@ -43,11 +43,14 @@ export class AgentService {
   /** the decrypted token, and the ciphertext it came from */
   private cached: { blob?: string; token: string | null } = { token: null }
   private limiter: RateLimiter
+  /** requests for approval, held to as many a minute as actions */
+  private asks: RateLimiter
   private engine: OrderEngine | null = null
   readonly handler: McpHandler
 
   constructor(private opts: AgentServiceOptions) {
     this.limiter = new RateLimiter(() => this.settings.maxActionsPerMinute)
+    this.asks = new RateLimiter(() => this.settings.maxActionsPerMinute)
     this.handler = new McpHandler({
       token: () => (this.settings.enabled ? this.token : null),
       permissions: () => this.settings.permissions,
@@ -248,6 +251,20 @@ export class AgentService {
     }
   }
 
+  /**
+   * Ask the owner, unless the agent asks too much: every request covers the app
+   * on each device until it is answered. Refused here, nothing is shown and the
+   * review stays good, so the same call can be made again later. A request that
+   * ends (answered, timed out, withdrawn, its devices gone) is no longer waiting.
+   */
+  private ask(ask: ApprovalAsk, signal?: AbortSignal) {
+    const { approvals } = this.opts
+    if (approvals.size >= MAX_OPEN_APPROVALS)
+      throw new ToolError(`Too many requests are waiting for the owner's approval (${MAX_OPEN_APPROVALS} at most). Nothing was asked or sent. Make this call again once one of them is answered or has timed out.`, 'denied')
+    if (!this.asks.take()) throw new ToolError('Rate limit for agent order actions reached: asking for approval counts too. Nothing was asked or sent. Try again in a minute.', 'denied')
+    return approvals.request(ask, ENV_LABEL[this.opts.session().env], signal)
+  }
+
   private context(id: string): ToolContext {
     return {
       session: () => this.sessionAdapter(),
@@ -257,7 +274,7 @@ export class AgentService {
         if (!this.current(id)) throw new Error('Agent access was turned off or its token changed; nothing was done')
       },
       quotes: (syms, ms) => this.opts.session().hub.snapshotQuotes(syms, ms),
-      approve: (ask, signal) => this.opts.approvals.request(ask, ENV_LABEL[this.opts.session().env], signal),
+      approve: (ask, signal) => this.ask(ask, signal),
       audit: (e) => {
         this.opts.store.audit({ actor: 'agent', action: e.tool, permission: e.permission, args: e.args, outcome: e.outcome, detail: e.detail })
         this.opts.onChange()

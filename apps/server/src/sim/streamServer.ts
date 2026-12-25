@@ -42,6 +42,10 @@ export class MockStreamServer {
 
   constructor(private market: MockMarket) {}
 
+  /** false: quotes carry bidTime and askTime 0, as a feed that supplies no exchange times does */
+  quoteTimes = true
+  private quoteTime = () => (this.quoteTimes ? Date.now() : 0)
+
   async start() {
     this.server = Bun.serve<SockData>({
       hostname: '127.0.0.1',
@@ -217,7 +221,7 @@ export class MockStreamServer {
       if (!q) return undefined
       const activity = this.market.optionActivity(opt)
       return {
-        quote: { eventSymbol: sym, bidTime: Date.now(), askTime: Date.now(), bidPrice: q.bid, askPrice: q.ask, bidSize: 10 + Math.floor(Math.random() * 90), askSize: 10 + Math.floor(Math.random() * 90) },
+        quote: { eventSymbol: sym, bidTime: this.quoteTime(), askTime: this.quoteTime(), bidPrice: q.bid, askPrice: q.ask, bidSize: 10 + Math.floor(Math.random() * 90), askSize: 10 + Math.floor(Math.random() * 90) },
         trade: { eventSymbol: sym, price: q.theo, change: 0, size: 1, dayVolume: activity.volume },
         summary: { eventSymbol: sym, dayOpenPrice: q.theo, dayHighPrice: q.theo * 1.05, dayLowPrice: q.theo * 0.95, prevDayClosePrice: q.theo, dayClosePrice: 'NaN', openInterest: activity.openInterest },
         greeks: { eventSymbol: sym, volatility: q.iv, delta: q.delta, gamma: q.gamma, theta: q.theta, rho: q.rho, vega: q.vega, price: q.theo },
@@ -228,7 +232,7 @@ export class MockStreamServer {
     if (!u) return undefined
     const { bid, ask } = this.market.equityQuote(u)
     return {
-      quote: { eventSymbol: sym, bidTime: Date.now(), askTime: Date.now(), bidPrice: bid, askPrice: ask, bidSize: 1 + Math.floor(Math.random() * 20), askSize: 1 + Math.floor(Math.random() * 20) },
+      quote: { eventSymbol: sym, bidTime: this.quoteTime(), askTime: this.quoteTime(), bidPrice: bid, askPrice: ask, bidSize: 1 + Math.floor(Math.random() * 20), askSize: 1 + Math.floor(Math.random() * 20) },
       trade: { eventSymbol: sym, price: u.price, change: u.price - u.prevClose, size: 1 + Math.floor(Math.random() * 300), dayVolume: u.volume },
       summary: { eventSymbol: sym, dayOpenPrice: u.open, dayHighPrice: u.high, dayLowPrice: u.low, prevDayClosePrice: u.prevClose, dayClosePrice: 'NaN', openInterest: 'NaN' },
       greeks: undefined,

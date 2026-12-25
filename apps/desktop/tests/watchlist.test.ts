@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { layoutCols, type TextWidths } from '../src/renderer/src/panels/watchlistLayout'
+import { layoutCols, normalizeWatchlistColumns, type TextWidths, type WatchlistColumnId } from '../src/renderer/src/panels/watchlistLayout'
 import { applyEdit, mergeImported, mergeOwn, newListError, renamedTo, withUniqueNames } from '../src/shared/watchlists'
 
 const list = (name: string, ...syms: string[]) => ({ name, items: syms.map((s) => ({ symbol: s, instrumentType: 'Equity' as const, streamerSymbol: s })) })
@@ -124,5 +124,34 @@ describe('watchlist columns', () => {
       expect(cols.reduce((n, c) => n + c.w, 0)).toBeLessThanOrEqual(145)
     }
     expect(at({ ...text, sym: 96 }).map((c) => c.id).join()).toBe('sym,act')
+  })
+
+  const chosen = (w: number, ...ids: WatchlistColumnId[]) => layoutCols(w, text, 6, ids).map((c) => c.id).join()
+
+  it('shows the chosen ones in their own order, and all of them chosen by hand are the default', () => {
+    const all = normalizeWatchlistColumns(undefined)
+    for (let w = 100; w < 900; w += 7) expect(layoutCols(w, text, 6, all)).toEqual(layoutCols(w, text))
+    expect(chosen(500, 'low', 'last')).toBe('sym,last,low,act')
+    expect(chosen(500)).toBe('sym,act')
+    expect(normalizeWatchlistColumns(['low', 'gone', 'last'])).toEqual(['last', 'low'])
+    expect(normalizeWatchlistColumns([])).toEqual([])
+    expect(normalizeWatchlistColumns('last')).toEqual(all)
+  })
+
+  it('a chosen column shows as soon as there is room, not only in a wide panel', () => {
+    expect(chosen(260, 'last', 'pct', 'vol')).toBe('sym,last,pct,vol,act')
+    expect(chosen(260, 'last', 'high', 'low')).toBe('sym,last,high,low,act')
+  })
+
+  it('too narrow, the chosen ones go in the same order', () => {
+    expect(chosen(370, 'last', 'pct', 'bid', 'ask', 'vol')).toBe('sym,last,pct,bid,ask,vol,act')
+    expect(chosen(330, 'last', 'pct', 'bid', 'ask', 'vol')).toBe('sym,last,pct,bid,ask,act')
+    // the room bid and ask leave is enough for one that went before them
+    expect(chosen(260, 'last', 'pct', 'bid', 'ask', 'vol')).toBe('sym,last,pct,vol,act')
+    expect(chosen(206, 'last', 'pct', 'bid', 'ask', 'vol')).toBe('sym,last,pct,act')
+    // without % the change stays in its place
+    expect(chosen(206, 'last', 'chg', 'bid', 'ask')).toBe('sym,last,chg,act')
+    // the last one keeps its place beside a slimmer remove button
+    expect(chosen(145, 'vol')).toBe('sym,vol,act')
   })
 })

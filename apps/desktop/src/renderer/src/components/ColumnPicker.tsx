@@ -1,18 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { CHAIN_COLUMNS, isFixedColumn, type ChainColumn, type ChainColumnId } from '@shared/options'
-import { setChainColumns } from '../../store/chainColumns'
 
-const GROUPS: { id: ChainColumn['group']; label: string }[] = [
-  { id: 'market', label: 'Price and volatility' },
-  { id: 'greeks', label: 'Greeks' },
-  { id: 'activity', label: 'Activity' }
-]
-/** Listed from the strike outwards, as they stand in the chain. */
-const LISTED = CHAIN_COLUMNS.filter((c) => !isFixedColumn(c.id)).reverse()
+export interface ColumnGroup<Id extends string> {
+  /** none: the only group */
+  label?: string
+  columns: readonly { id: Id; name: string }[]
+}
 
-/** `visible`: the columns that fit right now. */
-export function ColumnPicker({ chosen, visible }: { chosen: readonly ChainColumnId[]; visible: readonly ChainColumnId[] }) {
+interface Props<Id extends string> {
+  groups: readonly ColumnGroup<Id>[]
+  chosen: readonly Id[]
+  /** the ones that fit right now */
+  visible: readonly Id[]
+  /** how to see the ones that do not */
+  hint?: string
+  /** `undefined`: back to the default columns */
+  onChange: (ids: Id[] | undefined) => void
+}
+
+/** The Columns button of a table, and its menu: what the table shows. */
+export function ColumnPicker<Id extends string>({ groups, chosen, visible, hint = 'Widen the panel to see them all', onChange }: Props<Id>) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -39,7 +46,7 @@ export function ColumnPicker({ chosen, visible }: { chosen: readonly ChainColumn
       window.removeEventListener('resize', close)
     }
   }, [open])
-  const toggle = (id: ChainColumnId) => setChainColumns(chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id])
+  const toggle = (id: Id) => onChange(chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id])
   const hidden = chosen.filter((c) => !visible.includes(c)).length
   return (
     <div className="col-picker" ref={ref}>
@@ -48,10 +55,10 @@ export function ColumnPicker({ chosen, visible }: { chosen: readonly ChainColumn
       </button>
       {open && createPortal(
         <div className="col-menu" ref={menu}>
-          {GROUPS.map((g) => (
-            <div key={g.id}>
-              <h4>{g.label}</h4>
-              {LISTED.filter((c) => c.group === g.id).map((c) => (
+          {groups.map((g, i) => (
+            <div key={i}>
+              {g.label && <h4>{g.label}</h4>}
+              {g.columns.map((c) => (
                 <label key={c.id}>
                   <input type="checkbox" checked={chosen.includes(c.id)} onChange={() => toggle(c.id)} />
                   {c.name}
@@ -61,8 +68,8 @@ export function ColumnPicker({ chosen, visible }: { chosen: readonly ChainColumn
             </div>
           ))}
           <footer>
-            <span>{hidden ? 'Widen the panel to see them all' : ''}</span>
-            <button onClick={() => setChainColumns(undefined)}>Reset</button>
+            <span>{hidden ? hint : ''}</span>
+            <button onClick={() => onChange(undefined)}>Reset</button>
           </footer>
         </div>,
         document.body

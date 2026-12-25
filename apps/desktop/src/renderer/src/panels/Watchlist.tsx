@@ -17,13 +17,17 @@ import {
   type NumericAtlas
 } from '../components/canvasGrid'
 import { bindCanvasPress } from '../components/canvasPress'
+import { ColumnPicker } from '../components/ColumnPicker'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { useLook } from '../look'
 import { setLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
+import { watchlistColumns } from '../store/columns'
 import { getQuote, onQuoteFlush, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
-import { layoutCols, type ColSpec, type TextWidths } from './watchlistLayout'
+import { layoutCols, WATCHLIST_COLUMNS, type ColSpec, type TextWidths, type WatchlistColumnId } from './watchlistLayout'
+
+const COLUMN_GROUPS = [{ columns: WATCHLIST_COLUMNS }]
 
 export interface WatchlistParams extends BaseParams {
   list?: string
@@ -32,6 +36,9 @@ export interface WatchlistParams extends BaseParams {
 export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistParams>) {
   const linked = useLinked(params.link)
   const look = useLook()
+  const columns = watchlistColumns.use()
+  /** the ones that have room */
+  const [visible, setVisible] = useState<WatchlistColumnId[]>([])
   const { lists, locked, problem } = useWatchlists()
   const current = lists.find((l) => l.name === params.list) ?? lists[0]
   const items = current?.items ?? []
@@ -130,6 +137,14 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       redrawRef.current()
     }
   }, [linked?.symbol])
+
+  const columnsRef = useRef(columns)
+  const relayoutRef = useRef<() => void>(() => {})
+  useLayoutEffect(() => {
+    if (columnsRef.current === columns) return
+    columnsRef.current = columns
+    relayoutRef.current()
+  }, [columns])
 
   /** ↑ and ↓ pick the row above or below the picked one, as a click on it would; from no row, the first or the last. */
   const onKey = (e: React.KeyboardEvent) => {
@@ -255,7 +270,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const px = (slot: number) => chars[slot] * digitW
       // "%" is wider than a digit
       const text: TextWidths = { sym: Math.max(42, ...symW), last: px(1), chg: px(2), pct: px(3) + 5, bid: px(4), ask: px(5), vol: px(6), high: px(7), low: px(8) }
-      cols = layoutCols(width, text, PAD_X)
+      cols = layoutCols(width, text, PAD_X, columnsRef.current)
+      const ids = cols.map((c) => c.id).filter((id) => id !== 'sym' && id !== 'act')
+      setVisible((was) => (was.join() === ids.join() ? was : ids))
       fullDirty = true
     }
 
@@ -546,6 +563,12 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       schedule()
     }
 
+    relayoutRef.current = () => {
+      if (!width) return
+      relayout()
+      schedule()
+    }
+
     // Seed initial values & subscribe directly to each row's quote symbol.
     const unsubs: (() => void)[] = []
     for (let r = 0; r < n; r++) {
@@ -718,6 +741,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         <SymbolInput keepAll onResolve={add} placeholder="Add symbol" />
         <span className="spacer" />
         <span className="wl-lists">
+          <ColumnPicker groups={COLUMN_GROUPS} chosen={columns} visible={items.length ? visible : columns} onChange={watchlistColumns.set} />
           <button disabled={importing || !!locked} onClick={() => void importRemote()} title={locked ?? 'Import your tastytrade watchlists'}>
             Import
           </button>

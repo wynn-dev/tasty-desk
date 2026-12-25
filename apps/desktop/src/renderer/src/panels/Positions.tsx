@@ -1,14 +1,17 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { nameOf } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
-import { positionGreeks, positionPnl } from '@tasty-desk/core/pnl'
+import { newYorkDate } from '@tasty-desk/core/pnl'
 import { ActButton } from '../components/ActButton'
+import { ColumnPicker } from '../components/ColumnPicker'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
 import { useRowWindow } from '../components/rowWindow'
-import { fmtMoney, fmtPrice, fmtQty, fmtSigned, priceDecimals, signClass } from '../format'
+import { fmtMoney, signClass } from '../format'
 import { linkTo, stageOrder, useAccount, useFreshness } from '../store/app'
+import { positionColumns } from '../store/columns'
 import { usePositionTotals } from '../store/positionTotals'
 import { getQuote, subscribeQuote, useThrottledQuotes } from '../store/quotes'
+import { POSITION_COLUMNS, POSITION_GROUPS, positionFigures, type PositionColumn } from './positionColumns'
 import type { PanelProps } from './types'
 
 function setCellText(td: HTMLTableCellElement, text: string) {
@@ -17,78 +20,45 @@ function setCellText(td: HTMLTableCellElement, text: string) {
   else td.textContent = text
 }
 
-/** What the live cells of a row say. */
-function liveCells(p: Position, q: Quote | undefined, decimals: number) {
-  const { mark, open, day } = positionPnl(p, q)
-  const { delta } = positionGreeks(p, q)
-  return { mark, open, day, texts: [fmtPrice(mark, decimals), fmtSigned(day), fmtSigned(open), delta !== undefined ? delta.toFixed(0) : '—'] }
+interface RowProps {
+  p: Position
+  columns: readonly PositionColumn[]
+  /** New York's date */
+  today: string
+  onClose: (p: Position) => void
+  onSelect: (p: Position) => void
+  live: boolean
 }
 
-const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onClose: (p: Position) => void; onSelect: (p: Position) => void; live: boolean }) {
-  const markRef = useRef<HTMLTableCellElement>(null)
-  const dayRef = useRef<HTMLTableCellElement>(null)
-  const openRef = useRef<HTMLTableCellElement>(null)
-  const dltRef = useRef<HTMLTableCellElement>(null)
+const Row = memo(function Row({ p, columns, today, onClose, onSelect, live }: RowProps) {
+  const row = useRef<HTMLTableRowElement>(null)
 
   useLayoutEffect(() => {
+    // after the symbol, a cell for each column
+    const cells = columns.map((c, i) => ({ c, td: row.current!.cells[i + 1], text: undefined as string | undefined, sign: undefined as string | undefined }))
     let prevMark: number | undefined
-    let prevMarkTxt = ''
-    let prevDayTxt = ''
-    let prevDayCls = ''
-    let prevOpenTxt = ''
-    let prevOpenCls = ''
-    let prevDltTxt = ''
     let seeded = false
-    const decimals = priceDecimals(p.averageOpenPrice)
 
     const apply = (q: Quote | undefined) => {
-      const { mark, open, day, texts } = liveCells(p, q, decimals)
-
-      const markEl = markRef.current
-      if (markEl) {
-        const t = texts[0]
-        if (t !== prevMarkTxt) {
-          prevMarkTxt = t
-          setCellText(markEl, t)
+      const f = positionFigures(p, q, today)
+      for (const cell of cells) {
+        const { c, td } = cell
+        if (seeded && c.still) continue
+        const text = c.text(f)
+        if (text !== cell.text) {
+          cell.text = text
+          setCellText(td, text)
         }
-        if (seeded && prevMark !== undefined && mark !== undefined && mark !== prevMark) flashCell(markEl, mark > prevMark ? 1 : -1)
-        prevMark = mark
-      }
-
-      const dayEl = dayRef.current
-      if (dayEl) {
-        const t = texts[1]
-        if (t !== prevDayTxt) {
-          prevDayTxt = t
-          setCellText(dayEl, t)
+        if (c.sign) {
+          const sign = signClass(c.sign(f))
+          if (sign !== cell.sign) {
+            cell.sign = sign
+            td.className = sign ? `num ${sign}` : 'num'
+          }
         }
-        const cls = signClass(day)
-        if (cls !== prevDayCls) {
-          prevDayCls = cls
-          dayEl.className = cls ? `num ${cls}` : 'num'
-        }
-      }
-
-      const openEl = openRef.current
-      if (openEl) {
-        const t = texts[2]
-        if (t !== prevOpenTxt) {
-          prevOpenTxt = t
-          setCellText(openEl, t)
-        }
-        const cls = signClass(open)
-        if (cls !== prevOpenCls) {
-          prevOpenCls = cls
-          openEl.className = cls ? `num ${cls}` : 'num'
-        }
-      }
-
-      const dltEl = dltRef.current
-      if (dltEl) {
-        const t = texts[3]
-        if (t !== prevDltTxt) {
-          prevDltTxt = t
-          setCellText(dltEl, t)
+        if (c.id === 'mark') {
+          if (seeded && prevMark !== undefined && f.mark !== undefined && f.mark !== prevMark) flashCell(td, f.mark > prevMark ? 1 : -1)
+          prevMark = f.mark
         }
       }
       seeded = true
@@ -96,20 +66,17 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
 
     apply(getQuote(p.streamerSymbol))
     return p.streamerSymbol ? subscribeQuote(p.streamerSymbol, apply) : undefined
-  }, [p])
+  }, [p, columns, today])
 
   return (
     // A press crossing from Close into another cell clicks their common ancestor (the row).
-    <tr className={p.stale ? 'not-current' : undefined} onClick={(e) => (e.target as Element).closest('td:not(.actions)') && onSelect(p)}>
+    <tr ref={row} className={p.stale ? 'not-current' : undefined} onClick={(e) => (e.target as Element).closest('td:not(.actions)') && onSelect(p)}>
       <td className="sym" title={p.symbol}>
         {nameOf(p.symbol, p.instrumentType)}
       </td>
-      <td className={`num ${p.quantity < 0 ? 'down' : 'up'}`}>{fmtQty(p.quantity)}</td>
-      <td className="num">{fmtPrice(p.averageOpenPrice, priceDecimals(p.averageOpenPrice))}</td>
-      <td ref={markRef} className="num">—</td>
-      <td ref={dayRef} className="num">—</td>
-      <td ref={openRef} className="num">—</td>
-      <td ref={dltRef} className="num muted">—</td>
+      {columns.map((c) => (
+        <td key={c.id} className={c.muted ? 'num muted' : 'num'}>—</td>
+      ))}
       <td className="actions">
         <ActButton
           className="small row-action"
@@ -130,14 +97,13 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
  * drawn, so that none shifts in a scroll. Every digit is equally wide: of the
  * numbers that differ only in digits, one is enough.
  */
-function Widths({ positions }: { positions: Position[] }) {
+const Widths = memo(function Widths({ positions, columns, today }: Pick<RowProps, 'columns' | 'today'> & { positions: Position[] }) {
   useThrottledQuotes(useMemo(() => positions.map((p) => p.streamerSymbol ?? ''), [positions]), 300)
   const names = useMemo(() => positions.map((p) => nameOf(p.symbol, p.instrumentType)).join('\n'), [positions])
-  const columns = Array.from({ length: 6 }, () => new Set<string>())
+  const texts = columns.map(() => new Set<string>())
   for (const p of positions) {
-    const decimals = priceDecimals(p.averageOpenPrice)
-    const texts = [fmtQty(p.quantity), fmtPrice(p.averageOpenPrice, decimals), ...liveCells(p, getQuote(p.streamerSymbol), decimals).texts]
-    texts.forEach((t, i) => columns[i].add(t.replace(/\d/g, '0')))
+    const f = positionFigures(p, getQuote(p.streamerSymbol), today)
+    columns.forEach((c, i) => texts[i].add(c.text(f).replace(/\d/g, '0')))
   }
   return (
     <tfoot aria-hidden="true">
@@ -145,15 +111,82 @@ function Widths({ positions }: { positions: Position[] }) {
         <td className="sym">
           <div>{names}</div>
         </td>
-        {columns.map((c, i) => (
+        {texts.map((t, i) => (
           <td key={i} className="num">
-            <div>{[...c].join('\n')}</div>
+            <div>{[...t].join('\n')}</div>
           </td>
         ))}
         <td />
       </tr>
     </tfoot>
   )
+})
+
+/** New York's date, as it changes: the days to an expiration count from it. */
+function useToday() {
+  const [today, setToday] = useState(() => newYorkDate(Date.now()))
+  useEffect(() => {
+    const t = setInterval(() => setToday(newYorkDate(Date.now())), 30_000)
+    return () => clearInterval(t)
+  }, [])
+  return today
+}
+
+/**
+ * More columns than fit scroll sideways between the symbol and Close, which
+ * stay; the symbol goes along where it would leave less than one column to see.
+ * A number shows only while all of it is clear of both, at any width and
+ * scroll: half of "100" would read "10". Said once for a column, on the table:
+ * a row does nothing for it. Returns how many columns are in view without a scroll.
+ */
+function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly PositionColumn[], shown: boolean): number {
+  const [room, setRoom] = useState(columns.length)
+  useLayoutEffect(() => {
+    const el = box.current
+    const table = el?.querySelector('table')
+    const heads = [...(table?.tHead?.rows[0].cells ?? [])]
+    if (!el || !table || !heads.length) return
+    const between = heads.slice(1, -1)
+    let places: { from: number; to: number }[] = []
+    let start = 0
+    let end = 0
+    let at = -1
+
+    const place = () => {
+      at = el.scrollLeft
+      const under = places.map((p) => p.from - at < start - 1 || p.to - at > end + 1)
+      // none of them is where all fit: a toggle without a yes or no would flip it
+      between.forEach((th, i) => th.classList.toggle('under', !!under[i]))
+      table.dataset.under = under.flatMap((u, i) => (u ? [i + 2] : [])).join(' ')
+      table.toggleAttribute('data-scrolled', at > 0)
+    }
+    const measure = () => {
+      if (!el.clientWidth) return
+      const symbol = heads[0].offsetWidth
+      end = el.clientWidth - heads[heads.length - 1].offsetWidth
+      places = between.map((th) => ({ from: th.offsetLeft, to: th.offsetLeft + th.offsetWidth }))
+      const over = table.offsetWidth > el.clientWidth
+      const pinned = over && end - symbol >= Math.max(0, ...between.map((th) => th.offsetWidth))
+      start = pinned ? symbol : 0
+      table.toggleAttribute('data-pinned', pinned)
+      if (!over) places = []
+      const beyond = places.findIndex((p) => p.to > end + 1)
+      setRoom(beyond < 0 ? between.length : beyond)
+      place()
+    }
+    const onScroll = () => {
+      if (el.scrollLeft !== at) place()
+    }
+    const ro = new ResizeObserver(measure)
+    for (const x of [el, table, ...heads]) ro.observe(x)
+    el.addEventListener('scroll', onScroll, { passive: true })
+    measure()
+    return () => {
+      ro.disconnect()
+      el.removeEventListener('scroll', onScroll)
+    }
+  }, [columns, shown])
+  return room
 }
 
 /** Also asks for the prices the rows show. */
@@ -171,6 +204,9 @@ export function Positions({ params, update }: PanelProps) {
   const { positions } = useAccount()
   // Cached (startup) positions are display only: no order is derived from them (H3).
   const live = useFreshness().live
+  const chosen = positionColumns.use()
+  const columns = useMemo(() => POSITION_COLUMNS.filter((c) => chosen.includes(c.id)), [chosen])
+  const today = useToday()
   /** the rows in order: the positions by underlying, with the underlying above where it has several */
   const { lines, keys } = useMemo(() => {
     const m = new Map<string, Position[]>()
@@ -186,6 +222,8 @@ export function Positions({ params, update }: PanelProps) {
   const list = useRef<HTMLDivElement>(null)
   const canClose = (l: string | Position) => typeof l !== 'string' && live && !l.stale
   const { rows, all } = useRowWindow(list, keys, (at) => canClose(lines[at]))
+
+  const room = useSideways(list, columns, positions.length > 0)
 
   // The same functions until what they do changes, so that only the rows that changed redraw.
   const select = useCallback((p: Position) => linkTo(params.link, p.underlying), [params.link])
@@ -212,9 +250,16 @@ export function Positions({ params, update }: PanelProps) {
     <div className="panel">
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
-        <span className="muted">{positions.length} position{positions.length === 1 ? '' : 's'}</span>
+        <span className="muted count">{positions.length} position{positions.length === 1 ? '' : 's'}</span>
         <span className="spacer" />
         <Totals positions={positions} />
+        <ColumnPicker
+          groups={POSITION_GROUPS}
+          chosen={chosen}
+          visible={positions.length ? chosen.slice(0, room) : chosen}
+          hint="Scroll sideways to see them all"
+          onChange={positionColumns.set}
+        />
       </Toolbar>
       {noTicket && (
         <div className="notices">
@@ -234,12 +279,11 @@ export function Positions({ params, update }: PanelProps) {
             <thead>
               <tr>
                 <th>Symbol</th>
-                <th className="num">Qty</th>
-                <th className="num">Avg</th>
-                <th className="num">Mark</th>
-                <th className="num">Day P/L</th>
-                <th className="num">Open P/L</th>
-                <th className="num" title="Share-equivalent delta">Δ</th>
+                {columns.map((c) => (
+                  <th key={c.id} className="num" title={c.title}>
+                    {c.head}
+                  </th>
+                ))}
                 <th />
               </tr>
             </thead>
@@ -248,20 +292,22 @@ export function Positions({ params, update }: PanelProps) {
                 if ('after' in r)
                   return (
                     <tr key={`gap:${r.after}`} className="spacer-row">
-                      <td colSpan={8} style={{ height: r.height }} />
+                      <td colSpan={columns.length + 2} style={{ height: r.height }} />
                     </tr>
                   )
                 const l = lines[r.at]
                 return typeof l === 'string' ? (
                   <tr key={keys[r.at]} className="group-row">
-                    <td colSpan={8}>{l}</td>
+                    <td colSpan={columns.length + 2}>
+                      <span>{l}</span>
+                    </td>
                   </tr>
                 ) : (
-                  <Row key={keys[r.at]} p={l} onClose={close} onSelect={select} live={canClose(l)} />
+                  <Row key={keys[r.at]} p={l} columns={columns} today={today} onClose={close} onSelect={select} live={canClose(l)} />
                 )
               })}
             </tbody>
-            {!all && <Widths positions={positions} />}
+            {!all && <Widths positions={positions} columns={columns} today={today} />}
           </table>
         </div>
       )}

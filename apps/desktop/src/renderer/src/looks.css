@@ -1103,9 +1103,10 @@
   select.iv-more {
     color: #000000;
   }
-  /* under Close a head loses its words only: its ground goes on to the edge */
-  .grid.positions tr:not(.group-row) > th:not(:first-child, :last-child) {
-    animation-name: head-clear-of-close;
+  /* under Close or the symbol a head loses its words only: its ground goes on to the edge */
+  .grid.positions th.under {
+    visibility: visible;
+    color: transparent;
   }
   .grid.positions {
     --close-w: 59px;
@@ -1886,9 +1887,10 @@
   .conn-disconnected i {
     background: var(--down);
   }
-  /* under Close a head loses its words only: its ground goes on to the edge */
-  .grid.positions tr:not(.group-row) > th:not(:first-child, :last-child) {
-    animation-name: head-clear-of-close;
+  /* under Close or the symbol a head loses its words only: its ground goes on to the edge */
+  .grid.positions th.under {
+    visibility: visible;
+    color: transparent;
   }
   .grid.positions {
     --close-w: 61px;
@@ -1899,13 +1901,6 @@
   /* white is a group's colour, so "no group" is struck through */
   .link-none {
     background: linear-gradient(to top right, transparent 44%, #7d8996 44% 56%, transparent 56%);
-  }
-}
-
-@keyframes head-clear-of-close {
-  from,
-  99% {
-    color: transparent;
   }
 }
 

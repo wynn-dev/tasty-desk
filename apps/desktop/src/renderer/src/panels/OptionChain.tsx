@@ -1,23 +1,31 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { quoteMid } from '@shared/orders'
-import { chainMarks, chosenExpiration, easternDateOf, expirationKey, expirationMarks, expirationViews, legMarksOn, metricsIvFor, nearestStrikeIndex, type ChainColumnId, type ExpirationChoice, type LegMark } from '@shared/options'
+import { CHAIN_COLUMNS, chainMarks, chosenExpiration, easternDateOf, expirationKey, expirationMarks, expirationViews, isFixedColumn, legMarksOn, metricsIvFor, nearestStrikeIndex, type ChainColumn, type ChainColumnId, type ExpirationChoice, type LegMark } from '@shared/options'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain as Chain, Quote } from '@shared/types'
 import { tasty } from '../api'
 import { getGridTheme } from '../components/canvasGrid'
+import { ColumnPicker } from '../components/ColumnPicker'
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { decimalsFor, fmtPrice } from '../format'
 import { useLook } from '../look'
 import { useMetrics } from '../store/analytics'
 import { setLinked, useAccount, useLinked, useWorkingOrders } from '../store/app'
-import { useChainColumns } from '../store/chainColumns'
+import { chainColumns } from '../store/columns'
 import { getLiveQuote, getQuote, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import { ChainGrid, type Right } from './chain/ChainGrid'
-import { ColumnPicker } from './chain/ColumnPicker'
 import { ExpirationPick, expirationLabel, Expirations } from './chain/Expirations'
 import { OptionsHeader } from './options/OptionsHeader'
 import type { BuilderChoice } from './options/builder'
 import { StrategyBuilder } from './options/StrategyBuilder'
 import type { BaseParams, PanelProps } from './types'
+
+const GROUPS: { id: ChainColumn['group']; label: string }[] = [
+  { id: 'market', label: 'Price and volatility' },
+  { id: 'greeks', label: 'Greeks' },
+  { id: 'activity', label: 'Activity' }
+]
+/** As the picker lists them: from the strike outwards, as they stand in the chain. */
+const COLUMN_GROUPS = GROUPS.map((g) => ({ label: g.label, columns: CHAIN_COLUMNS.filter((c) => c.group === g.id && !isFixedColumn(c.id)).reverse() }))
 
 export interface ChainParams extends BaseParams {
   /** the expiration picked, also under another symbol: a symbol without it shows the nearest and leaves the choice alone */
@@ -241,7 +249,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
   const orders = useWorkingOrders()
   const marks = useMemo(() => chainMarks(positions, orders), [positions, orders])
   const dateMarks = useMemo(() => expirationMarks(chain?.expirations ?? [], marks), [chain, marks])
-  const columns = useChainColumns()
+  const columns = chainColumns.use()
   const [visible, setVisible] = useState<ChainColumnId[]>([])
 
   const tickSizes = exp?.tickSizes ?? chain?.tickSizes
@@ -305,7 +313,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
           onChange={(v) => update({ window: Number(v) })}
           options={[6, 12, 20, 40].map((n) => ({ v: String(n), label: `±${n}` }))}
         />
-        <ColumnPicker chosen={columns} visible={visible} />
+        <ColumnPicker groups={COLUMN_GROUPS} chosen={columns} visible={visible} onChange={chainColumns.set} />
         <button className={`toggle${params.builder ? ' on' : ''}`} aria-pressed={!!params.builder} onClick={() => update({ builder: !params.builder })} title="Build a spread from this chain and stage it in the ticket">
           Strategy
         </button>

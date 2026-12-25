@@ -1,4 +1,4 @@
-Tasty Desk 0.2.2 checks for orders you place or change in tastytrade's own app. The Mac app is signed with a Developer ID and notarized by Apple.
+Tasty Desk 0.2.3 shows the right dates on charts, keeps your desk in shape and loads large saved data. The Mac app is signed with a Developer ID and notarized by Apple.
 
 ## What it's for now
 
@@ -25,10 +25,10 @@ Watching the market and your account. **Sending live orders is not approved yet.
 - **One more check before sending.** Right before a close, bracket or price change goes out, the server reads tastytrade's own list of open orders. If it can't read the whole list, nothing is sent.
 - **Tasty Desk reconnects on its own.** The server retries temporary sign-in failures and keeps trying to reload your account even if the outage lasts longer than 30 seconds. Paired apps try again if sign-in stalls.
 
-## Upgrading from 0.2.1 or 0.2.0
+## Upgrading from 0.2.2, 0.2.1 or 0.2.0
 
-- **From 0.2.1**, you can update the server or the apps first. The new warning needs both the updated server and an updated app.
-- **From 0.2.0**, update both parts. A 0.2.0 app cannot cancel orders through a 0.2.2 server, nor a 0.2.2 app through a 0.2.0 server.
+- **From 0.2.2 or 0.2.1**, you can update the server or the apps first. The “Orders may not be current” warning needs both the updated server and an updated app.
+- **From 0.2.0**, update both parts. A 0.2.0 app cannot cancel orders through a 0.2.3 server, nor a 0.2.3 app through a 0.2.0 server.
 
 Update the Mac and iPhone apps as well as the server. If a connection drops silently during sign-in, an older app can keep waiting until you reopen it.
 
@@ -58,8 +58,8 @@ Only older folders shared by the simulator and live server lose their pairings o
 **Server on Linux** (`tdsrv-linux-x64`, or `tdsrv-linux-arm64`):
 
 ```bash
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/tdsrv-linux-x64
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/SHA256SUMS
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.3/tdsrv-linux-x64
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.3/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv
 ```
@@ -67,8 +67,8 @@ sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv
 **Server on an Apple silicon Mac:**
 
 ```bash
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/tdsrv-darwin-arm64
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/SHA256SUMS
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.3/tdsrv-darwin-arm64
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.3/SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
 sudo mkdir -p /usr/local/bin
 sudo install -m 755 tdsrv-darwin-arm64 /usr/local/bin/tdsrv
@@ -82,10 +82,10 @@ tdsrv login
 tdsrv start --read-only
 ```
 
-This server answers only on its own machine. To reach it from another one, add the network options from the [README](https://github.com/wynn-dev/tasty-desk/blob/v0.2.2/README.md#2-choose-how-clients-reach-it) to `init`. To keep it running in the background, use `tdsrv service install -- --read-only` instead of `tdsrv start --read-only`.
+This server answers only on its own machine. To reach it from another one, add the network options from the [README](https://github.com/wynn-dev/tasty-desk/blob/v0.2.3/README.md#2-choose-how-clients-reach-it) to `init`. To keep it running in the background, use `tdsrv service install -- --read-only` instead of `tdsrv start --read-only`.
 
 To try it without an account, use `tdsrv init --env simulator` and skip `login`.
 
-**Mac app:** open `Tasty-Desk-0.2.2-arm64.dmg` (Apple silicon) or `Tasty-Desk-0.2.2-x64.dmg` (Intel) and drag Tasty Desk to Applications. For a new device, run `tdsrv pair` on the server, or `sudo -u tdsrv tdsrv pair --config /etc/tdsrv` for the system-wide Linux service. Add `--simulator` for a simulator running alongside the configured server. Paste the link into the app's **Server** dialog.
+**Mac app:** open `Tasty-Desk-0.2.3-arm64.dmg` (Apple silicon) or `Tasty-Desk-0.2.3-x64.dmg` (Intel) and drag Tasty Desk to Applications. For a new device, run `tdsrv pair` on the server, or `sudo -u tdsrv tdsrv pair --config /etc/tdsrv` for the system-wide Linux service. Add `--simulator` for a simulator running alongside the configured server. Paste the link into the app's **Server** dialog.
 
 Not affiliated with tastytrade, Inc. Trading involves risk.

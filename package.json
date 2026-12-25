@@ -1,6 +1,6 @@
 {
   "name": "tasty-desk-workspace",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Tasty Desk: self-hosted tastytrade server and thin desktop client",

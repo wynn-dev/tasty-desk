@@ -58,6 +58,7 @@ export interface SessionOptions {
   box: SecretBox
   /** TASTY_FORCE_READONLY=1 or `start --read-only`: locked for the life of the process */
   forceReadOnly: boolean
+  log?: (line: string) => void
 }
 
 const EMPTY: AccountSnapshot = { accounts: [], positions: [], orders: [] }
@@ -248,6 +249,7 @@ export class ServerSession {
       env,
       transport,
       streamerUrl,
+      streamer: { log: this.opts.log },
       onStatus: (p) => this.brokerage === b && this.setStatus(p),
       onAccount: (s) => {
         if (this.brokerage !== b) return

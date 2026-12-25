@@ -88,6 +88,14 @@ const SOFT_BUFFER = 256 * 1024
 /** hard cap: Bun closes the socket (client reconnects and resubscribes) */
 const HARD_BUFFER = 8 * 1024 * 1024
 const MAX_CONNECTIONS = 256
+/**
+ * Connections that have not signed in yet: for each address, and in all. Counted apart from signed-in ones.
+ * For an address it is far more than one person's devices that connect in the same moment (after a restart,
+ * or all behind one router or proxy address): none of those may be closed before it had time to sign in.
+ */
+const MAX_UNSIGNED_PER_ADDRESS = 64
+const MAX_UNSIGNED = 256
+const MAX_REFUSED_ROWS_PER_MINUTE = 120
 const MAX_QUOTE_SUBS_PER_CONN = 20_000
 const MAX_SUB_BATCH = MAX_SUBSCRIPTION_BATCH
 /** removed order methods: answered with a pointer to what took their place */
@@ -374,6 +382,9 @@ export class DeskServer {
   private server: Server<SockData> | null = null
   private conns = new Map<number, Conn>()
   private authLimiter: KeyedRateLimiter
+  /** audit rows of refused sign-ins: "rate limited" ones for each address, and all of them together */
+  private limitedRows: KeyedRateLimiter
+  private refusedRows: KeyedRateLimiter
   private orderLimiter: KeyedRateLimiter
   private cancelLimiter: KeyedRateLimiter
   private timers: ReturnType<typeof setInterval>[] = []
@@ -409,6 +420,8 @@ export class DeskServer {
     })
     this.jobs = new JobRunner(() => ({ session: this.session, store: opts.store }))
     this.authLimiter = new KeyedRateLimiter(() => cfg.limits.authPerMinute)
+    this.limitedRows = new KeyedRateLimiter(() => 1)
+    this.refusedRows = new KeyedRateLimiter(() => MAX_REFUSED_ROWS_PER_MINUTE)
     this.orderLimiter = new KeyedRateLimiter(() => cfg.limits.orderActionsPerMinute)
     // Cancels get their own capacity: a flood of placements never blocks getting out.
     this.cancelLimiter = new KeyedRateLimiter(() => cfg.limits.cancelsPerMinute ?? 120)
@@ -744,7 +757,9 @@ export class DeskServer {
       case WS_PATH: {
         const origin = req.headers.get('origin')
         if (origin && !this.allowedOrigins().includes(origin.toLowerCase())) return new Response('Forbidden origin', { status: 403, headers })
-        if (this.conns.size >= MAX_CONNECTIONS) return new Response('Too many connections', { status: 503, headers })
+        let signedIn = 0
+        for (const c of this.conns.values()) if (c.device) signedIn++
+        if (signedIn >= MAX_CONNECTIONS) return new Response('Too many connections', { status: 503, headers })
         if (server.upgrade(req, { data: { ip } })) return undefined
         return new Response('Expected a WebSocket upgrade', { status: 426, headers })
       }
@@ -765,6 +780,7 @@ export class DeskServer {
     const c = new Conn(ws, ws.data.ip, (id) => this.opts.store.device(id))
     ws.data.conn = c
     this.conns.set(c.connId, c)
+    this.limitUnsigned(c.ip)
     c.authTimer = setTimeout(() => !c.device && c.kick(CLOSE.timeout, 'Authentication timed out'), AUTH_TIMEOUT_MS)
     c.send({
       t: 'hello',
@@ -773,6 +789,22 @@ export class DeskServer {
       server: { id: this.opts.config.serverId, name: this.opts.config.name, version: VERSION },
       nonce: c.nonce
     })
+  }
+
+  /**
+   * Connections that have not signed in are counted apart from signed-in
+   * devices and limited for each address and in all. Over a limit the newest
+   * stays, and the one that has waited longest without starting to sign in is
+   * closed: holding connections open keeps nobody out, a paired device at the
+   * same address included.
+   */
+  private limitUnsigned(ip: string) {
+    const waiting = [...this.conns.values()].filter((c) => !c.device) // oldest first
+    const here = waiting.filter((c) => c.ip === ip)
+    const over = here.length > MAX_UNSIGNED_PER_ADDRESS ? here : waiting.length > MAX_UNSIGNED ? waiting : undefined
+    const oldest = over?.find((c) => !c.authing)
+    if (!oldest) return
+    oldest.kick(CLOSE.timeout, 'Too many connections waiting to sign in')
   }
 
   private onClose(ws: ServerWebSocket<SockData>, _code: number) {
@@ -852,15 +884,25 @@ export class DeskServer {
     }
   }
 
+  private tooManyAttempts(c: Conn, what: 'auth' | 'pair') {
+    // One row a minute for each address says it; the attempts after it add nothing.
+    if (this.limitedRows.take(c.ip)) this.auditRefused({ actor: 'server', action: `device.${what}`, outcome: 'denied', detail: `rate limited ${c.ip}` })
+    c.kick(CLOSE.rateLimited, 'Too many attempts. Wait a minute and try again.')
+  }
+
+  /** The audit row of a refused sign-in. However many addresses try, a bounded number of rows a minute: a flood must not fill the disk. */
+  private auditRefused(row: Parameters<Store['audit']>[0]) {
+    if (this.refusedRows.take('')) this.record('a refused sign-in', () => this.opts.store.audit(row))
+  }
+
   private async onAuth(c: Conn, msg: AuthMsg | PairMsg) {
     c.authing = true
     const protocol: unknown = msg.protocol
     if (typeof protocol !== 'number' || !Number.isInteger(protocol) || protocol < MIN_PROTOCOL_VERSION || protocol > PROTOCOL_VERSION)
       return c.kick(CLOSE.badRequest, `Unsupported protocol version${typeof protocol === 'number' ? ` ${protocol}` : ''}; this server speaks ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`)
-    if (!this.authLimiter.take(c.ip)) {
-      this.record('a refused sign-in', () => this.opts.store.audit({ actor: 'server', action: `device.${msg.t}`, outcome: 'denied', detail: `rate limited ${c.ip}` }))
-      return c.kick(CLOSE.rateLimited, 'Too many attempts. Wait a minute and try again.')
-    }
+    // Every pairing attempt counts against its address. A sign-in counts only when it is refused (below):
+    // a paired device with a good key is never kept out by what someone else at its address tried.
+    if (msg.t === 'pair' && !this.authLimiter.take(c.ip)) return this.tooManyAttempts(c, msg.t)
     const ctx = { store: this.opts.store, serverId: this.opts.config.serverId, nonce: c.nonce, tlsFingerprint: this.tls?.fingerprint }
     let out: AuthOutcome
     try {
@@ -873,22 +915,20 @@ export class DeskServer {
       // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
       if (out.ok && isPhone(msg) && !out.device.needsTradeKey) out = { ...out, device: this.opts.store.requireTradeKey(out.device.id) }
     } catch (e) {
-      this.log(`auth error: ${(e as Error).message}`)
+      this.logSometimes('auth error', `auth error: ${(e as Error).message}`)
       if (isDiskFull(e)) return c.kick(CLOSE.internal, `The server's disk is full. Free some space, then try again${msg.t === 'pair' ? ' with a new pairing code' : ''}.`)
       return c.kick(CLOSE.internal, 'Authentication failed')
     }
     if (c.ws.readyState !== 1) return
     if (!out.ok) {
-      const { message } = out
-      this.record('a refused sign-in', () =>
-        this.opts.store.audit({
-          actor: 'server',
-          deviceId: msg.t === 'auth' && typeof msg.deviceId === 'string' ? msg.deviceId.slice(0, 64) : undefined,
-          action: `device.${msg.t}`,
-          outcome: 'denied',
-          detail: `${message} (${c.ip})`
-        })
-      )
+      if (msg.t === 'auth' && !this.authLimiter.take(c.ip)) return this.tooManyAttempts(c, msg.t)
+      this.auditRefused({
+        actor: 'server',
+        deviceId: msg.t === 'auth' && typeof msg.deviceId === 'string' ? msg.deviceId.slice(0, 64) : undefined,
+        action: `device.${msg.t}`,
+        outcome: 'denied',
+        detail: `${out.message} (${c.ip})`
+      })
       return c.kick(out.code === 'revoked' ? CLOSE.revoked : out.code === 'bad_request' ? CLOSE.badRequest : CLOSE.authFailed, out.message)
     }
     if (c.authTimer) clearTimeout(c.authTimer)

@@ -170,7 +170,7 @@ else
       expect(await refused(newClient(h!.url, await makeSigner()), code)).toEqual([CLOSE.internal, fullPairing])
       expect(h!.store.devices()).toHaveLength(devices)
       h!.config.limits.authPerMinute = 1
-      expect(await refused(newClient(h!.url, t.signer, t.deviceId))).toEqual([CLOSE.rateLimited, expect.any(String)])
+      expect(await refused(newClient(h!.url, revoked.signer, t.deviceId))).toEqual([CLOSE.rateLimited, expect.any(String)])
       expect(held(h!.config.dataDir)).toBe(RESERVE_BYTES)
       expect(t.client.state).toBe('ready')
       expect((await cancel(orderId)).outcome).toBe('accepted')

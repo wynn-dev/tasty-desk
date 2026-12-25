@@ -853,6 +853,10 @@ table.grid {
 .grid:not(.stacked) tr.linked > td:first-child {
   box-shadow: inset 3px 0 0 var(--accent);
 }
+/* the room of its scrollbar is there from the start: one that came with a new order would push the buttons aside */
+.orders-list {
+  scrollbar-gutter: stable;
+}
 /* the row the arrow keys are on: its cells draw the frame, as the buttons lie over the row's own */
 .orders-list:focus {
   outline: none;

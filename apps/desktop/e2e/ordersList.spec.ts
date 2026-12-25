@@ -122,6 +122,23 @@ test('Orders: a header sorts, and no row moves under the pointer or the keyboard
   expect(await sent(page)).toEqual([])
 })
 
+test('Orders: the scrollbar of a list that gets longer moves no row under the pointer', async () => {
+  const { page, orders } = await open()
+  const [first] = await place(page, [buy('MSFT', 20)])
+  const cancel = row(orders, first!).getByRole('button', { name: 'Cancel', exact: true })
+  await cancel.hover()
+  const list = orders.locator('.orders-list')
+  const scrolls = () => list.evaluate((el) => el.scrollHeight > el.clientHeight)
+  expect(await scrolls()).toBe(false)
+  const at = await cancel.boundingBox()
+  for (let n = 1; n <= 10; n++) {
+    await phonePlaces(buy('TSLA', 30 + n))
+    await expect(orders.locator('tr[data-key]')).toHaveCount(n + 1)
+    expect(await cancel.boundingBox()).toEqual(at)
+  }
+  expect(await scrolls()).toBe(true)
+})
+
 test('Orders: an order that ends keeps its row until the list is left, and no other row moves', async () => {
   const { page, orders } = await open()
   const ids = await place(page, Array.from({ length: 16 }, (_, n) => buy(['AAPL', 'MSFT', 'NVDA', 'SPY'][n % 4]!, 10 + n)))

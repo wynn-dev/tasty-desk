@@ -341,6 +341,10 @@ interface Tomb {
   version?: number
 }
 
+const isFutures = (p: Position) => p.instrumentType === 'Future' || p.instrumentType === 'Future Option'
+/** Its prices can be asked for, and a point of a future or its option is known in dollars. */
+const isLookedUp = (p: Position) => !!p.streamerSymbol && (p.multiplier !== undefined || !isFutures(p))
+
 /**
  * Live state of one account. Streamer messages patch it in place; a REST
  * resync installs a fresh snapshot without losing stream updates that
@@ -385,6 +389,10 @@ export class AccountStore {
   private closedReading = false
   private closedFails = 0
   private closedRetry: ReturnType<typeof setTimeout> | undefined
+  /** positions, by key, whose contract could not be looked up yet (see lookAgain) */
+  private lookupsFailed = new Set<string>()
+  private lookupTries = 0
+  private lookupRetry: ReturnType<typeof setTimeout> | undefined
   private nextReread: { at: number; timer: ReturnType<typeof setTimeout> } | undefined
   private rereading = false
   /** reads since the last doubt that did not settle everything */
@@ -818,24 +826,50 @@ export class AccountStore {
     p.multiplier ??= this.lastRead?.positions.find((r) => r.key === p.key && r.instrumentType === p.instrumentType)?.multiplier
   }
 
-  /** Attach streamer symbols so clients can subscribe marks. */
-  private async annotate(ps: Position[]) {
+  /**
+   * Attach streamer symbols so clients can subscribe marks. A contract whose
+   * lookup failed stays without one, and so without a price: `lookAgain` asks
+   * for it, and nothing else waits for that.
+   */
+  private async annotate(ps: Position[], again = false) {
     await Promise.all(
       ps.map(async (p) => {
-        if (p.streamerSymbol) return
+        if (isLookedUp(p) || (!again && this.lookupsFailed.has(p.key))) return
         try {
           const inst = await this.resolver.resolveTyped(p.symbol, p.instrumentType)
           p.streamerSymbol = inst.streamerSymbol
           // The equity option resolver assumes 100. Only futures look up actual contract terms.
-          if (p.instrumentType !== 'Future' && p.instrumentType !== 'Future Option') return
-          if (inst.symbol !== p.symbol || inst.instrumentType !== p.instrumentType) return
           const size = inst.multiplier
-          if (size !== undefined && Number.isFinite(size) && size > 0) p.multiplier ??= size
+          if (isFutures(p) && inst.symbol === p.symbol && inst.instrumentType === p.instrumentType && size !== undefined && Number.isFinite(size) && size > 0) p.multiplier ??= size
         } catch {
-          p.streamerSymbol = p.symbol
+          // A stock is quoted under its own symbol; no other contract is.
+          if (p.instrumentType === 'Equity') p.streamerSymbol = p.symbol
         }
+        if (isLookedUp(p)) this.lookupsFailed.delete(p.key)
+        else this.lookupsFailed.add(p.key)
       })
     )
+    this.lookLater()
+  }
+
+  private lookLater() {
+    if (this.disposed || this.lookupRetry || !this.lookupsFailed.size) return
+    const wait = Math.min(REREAD_MS[0] * 2 ** this.lookupTries++, REREAD_MS[1])
+    this.lookupRetry = setTimeout(() => void this.lookAgain(), Math.max(wait, (this.api.t.retryAt ?? 0) - Date.now()))
+  }
+
+  /** Look up the contracts that are still not known, again until they are. */
+  private async lookAgain() {
+    const missing = () => [...this.positions.values()].filter((p) => !isLookedUp(p))
+    const before = missing()
+    await this.annotate(before, true)
+    this.lookupRetry = undefined
+    if (this.disposed) return
+    // One may have been closed, or reported again, meanwhile.
+    this.lookupsFailed = new Set(missing().map((p) => p.key))
+    if (!this.lookupsFailed.size) this.lookupTries = 0
+    this.lookLater()
+    if (before.some(isLookedUp)) this.emit()
   }
 
   /** A streamer message for this account. */
@@ -1299,6 +1333,7 @@ export class AccountStore {
     if (this.emitTimer) clearTimeout(this.emitTimer)
     clearTimeout(this.nextReread?.timer)
     clearTimeout(this.closedRetry)
+    clearTimeout(this.lookupRetry)
   }
 }
 

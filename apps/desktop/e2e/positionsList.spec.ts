@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { rmSync, writeFileSync } from 'node:fs'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
 
@@ -65,8 +66,8 @@ async function setLink(page: Page, kind: string, color: string) {
   await panel(page, kind).locator(`.link-menu .link-${color}`).click()
 }
 
-async function open(opts: LaunchOptions & { preload?: string; rate?: number } = {}) {
-  if (!opts.server) server = opts.server = await startSimServer({ preload: `../server/tests/${opts.preload ?? 'mixedPositions'}.ts`, env: { TASTY_MOCK_RATE: String(opts.rate ?? 10) } })
+async function open(opts: LaunchOptions & { preload?: string; rate?: number; serverEnv?: Record<string, string> } = {}) {
+  if (!opts.server) server = opts.server = await startSimServer({ preload: `../server/tests/${opts.preload ?? 'mixedPositions'}.ts`, env: { TASTY_MOCK_RATE: String(opts.rate ?? 10), ...opts.serverEnv } })
   a = await launch(opts)
   await expectConnected(a.page)
   // room for every column, also where the screen is small
@@ -332,6 +333,28 @@ test('Positions: the line of an underlying adds up its positions, folds them, an
   await expect(open_).toHaveAttribute('title', 'Not current: waiting for the price of AAPL 01/15/27 290C (average cost)')
   await expect(open_).toHaveText(/\d/)
   await expect(heading('NVDA').locator('td').nth(5)).not.toHaveClass(/not-current/)
+})
+
+test('Positions: a contract that cannot be looked up has no price and counts in no total, and gets its price once it can be', async () => {
+  const failing = test.info().outputPath('failing')
+  writeFileSync(failing, '')
+  await open({ preload: 'failedLookups', serverEnv: { LOOKUPS_FAIL: failing } })
+  await expect(row('AMD').locator('td').nth(3)).not.toHaveText('—')
+  const futures = await inAccount().then((all) => all.map((p) => p.symbol).filter((s) => /^\.?\//.test(s)))
+  expect(futures).toHaveLength(3)
+  // Qty, Avg, Mark, Day P/L, Open P/L, Delta: the previous close must not pass for a price, nor its gain for one
+  const cells = (symbol: string) => box().locator('tr[data-key]').filter({ has: a.page.locator(`td.sym[title="${symbol}"]`) }).locator('td').allTextContents()
+  for (const symbol of futures) expect((await cells(symbol)).slice(3, 6)).toEqual(['—', '—', '—'])
+  const total = heading('/ES').locator('td').nth(5)
+  await expect(total).toHaveText('—')
+  await expect(total).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
+  await expect(list().locator('.totals')).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
+
+  rmSync(failing)
+  await expect(list().locator('.totals')).not.toHaveClass(/not-current/, { timeout: 30_000 })
+  for (const symbol of futures) expect((await cells(symbol)).slice(3, 6)).not.toContain('—')
+  await expect(total).toHaveText(/\d/)
+  await expect(total).not.toHaveClass(/not-current/)
 })
 
 test('Positions: find says how many, says that it is on, and shows what a fold hides; Esc ends it', async () => {

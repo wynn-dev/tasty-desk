@@ -110,6 +110,11 @@ describe('what an underlying adds up to', () => {
     // an older price counts, and is said
     expect(total('open', held, quotes, (s) => s !== 'AAPL')).toEqual({ text: '+800.00', waiting: expect.stringMatching(/AAPL$/) })
     expect(total('open', held.map((p) => ({ ...p, closePrice: undefined })), {}, () => false).text).toBe('—')
+    // the contract is not looked up yet: its previous close, 200 dollars away, is not added, and it is not worth 0
+    const unknown = [held[0], { ...call, streamerSymbol: undefined, closePrice: 4 }]
+    expect(total('open', unknown, { AAPL: at(103) }, (s) => s === 'AAPL')).toEqual({ text: '+600.00', waiting: expect.stringContaining('AAPL 12/18/26 270C') })
+    expect(total('value', unknown, { AAPL: at(103) }, (s) => s === 'AAPL')).toEqual({ text: '20,600.00', waiting: expect.stringContaining('AAPL 12/18/26 270C') })
+    expect(total('open', [unknown[1]], {}, () => false).text).toBe('—')
     // no price is in the delta of shares
     expect(total('delta', [stock('AAPL', 200)], {}, () => false)).toEqual({ text: '200', waiting: undefined })
     expect(total('delta', held, { ...quotes, [call.streamerSymbol!]: at(4) })).toEqual({ text: '200', waiting: expect.stringContaining('(Delta)') })

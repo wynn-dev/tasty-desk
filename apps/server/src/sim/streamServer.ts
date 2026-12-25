@@ -13,6 +13,7 @@ interface Client {
 interface SockData {
   kind: 'dx' | 'acct'
   client?: Client
+  sequence: number
 }
 
 const OPEN = 1
@@ -55,7 +56,7 @@ export class MockStreamServer {
       fetch: (req, server) => {
         const path = new URL(req.url).pathname
         const kind = path.startsWith('/account') ? 'acct' : 'dx'
-        if (server.upgrade(req, { data: { kind } })) return undefined
+        if (server.upgrade(req, { data: { kind, sequence: 0 } })) return undefined
         return new Response('websocket only', { status: 400 })
       },
       websocket: {
@@ -125,7 +126,14 @@ export class MockStreamServer {
       ws.send(JSON.stringify({ status: 'error', action: m.action, message: 'Unknown domain' }))
       return
     }
-    ws.send(JSON.stringify({ status: 'ok', action: m.action, 'web-socket-session-id': 'mock', value: m.value, 'request-id': m['request-id'] }))
+    const ack = { status: 'ok', action: m.action, 'web-socket-session-id': 'mock' }
+    const id = m['request-id']
+    // tastytrade-api-js#71 captured connect without value and with a string request id.
+    if (m.action === 'connect') {
+      ws.send(JSON.stringify({ ...ack, 'request-id': id == null ? undefined : String(id), 'ws-sequence': ++ws.data.sequence }))
+    } else {
+      ws.send(JSON.stringify({ ...ack, 'request-id': id, value: m.value }))
+    }
   }
 
   // ------------------------------------------------------------- dxlink

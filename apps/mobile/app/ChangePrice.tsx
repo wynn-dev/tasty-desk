@@ -16,12 +16,12 @@ import { sheetRoom } from '../lib/layout'
 import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
-import { parsePrice } from '../lib/priceText'
+import { commaRefused, parsePrice, USE_POINT } from '../lib/priceText'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
 import { changeHeadline, orderPrice, orderWords, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
-import { stepOf } from '../lib/ticks'
+import { stepOf, tickAt } from '../lib/ticks'
 import { pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
 import { EnvTag } from './bits'
@@ -40,11 +40,11 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const o = live ?? order
   const old = orderPrice(o)
   const [text, setText] = useState(String(price ?? old ?? ''))
-  const next = parsePrice(text) ?? NaN
   const working = useOrders().working.some((x) => x === live)
   // an order does not carry its tick: no stepping until the server has said it
   const inst = order.legs[0] && namedLeg(order.legs[0]) ? order.legs[0] : undefined
   const table = useTicks([inst])
+  const next = parsePrice(text, (p) => inst && tickAt(inst, p, table)) ?? NaN
   const sending = phase.kind === 'sending'
   const shape = useStore(windowShape)
 
@@ -104,6 +104,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
                     +{up ? exactPx(up.by) : ''}
                   </button>
                 </div>
+                {commaRefused(text, next) ? <span className="down">{USE_POINT}</span> : null}
               </>
             )}
             {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="down">{plainWords(m)}</span>) : null}

@@ -146,13 +146,17 @@ it('only a device that may send the close lifts the block of an unknown one, for
 
 it('a device that dismissed an unknown close before it might trade is shown it again once it may, and lifts the block then (simulator)', async () => {
   const { trader, traderId, lost, close, dismiss, blocked } = await lostClose()
+  // The server looks for changed permissions now and then: two changes between two looks are none to it.
+  const noticed = new Promise((r) => trader.on('device', r))
   h!.store.setPermissions(traderId, ['read', 'preview'])
+  await noticed
   expect(acknowledgement(await dismiss(trader), traderId)).toBeDefined()
 
   const told: OrderIntent[] = []
   trader.on('intent', (i) => told.push(i))
   h!.store.setPermissions(traderId, ['read', 'preview', 'trade'])
-  await waitFor(() => told.some((i) => i.id === lost.id))
+  // Word of the dismissal itself can still come in first, with this device's mark.
+  await waitFor(() => told.some((i) => i.id === lost.id && !acknowledgement(i, traderId)))
   expect(told.at(-1)).toMatchObject({ id: lost.id, outcome: 'unknown', stillCounts: true })
   expect(acknowledgement(told.at(-1)!, traderId)).toBeUndefined()
   const [listed] = await trader.call('intents.list', { unresolved: true })

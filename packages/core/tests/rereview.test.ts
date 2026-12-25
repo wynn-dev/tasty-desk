@@ -265,11 +265,14 @@ describe('M6: a failed resync after a (re)subscription is surfaced and retried',
   })
 
   it('replaces the pending retry on every drop and leaves no timer on stop', async () => {
+    // Reconnects after exactly 0.5, 1 and 2 seconds.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    onTestFinished(() => random.mockRestore())
     const { b, drop, calls } = await outage()
     for (let i = 0; i < 3; i++) {
       drop()
       expect(vi.getTimerCount()).toBe(1) // reconnect only
-      await vi.advanceTimersByTimeAsync(1000)
+      await vi.advanceTimersByTimeAsync(500 * 2 ** i + 500)
     }
     await vi.advanceTimersByTimeAsync(2000)
     expect(calls).toHaveLength(5)

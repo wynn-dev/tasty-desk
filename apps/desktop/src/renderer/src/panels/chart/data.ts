@@ -1,4 +1,4 @@
-import { monthIndex, type ChartState, type OrderLine, type SymbolChartState } from '@tasty-desk/charts'
+import { monthIndex, type OrderLine } from '@tasty-desk/charts'
 import type { Candle, Order } from '@shared/types'
 import { isDone, isUnconfirmed, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
@@ -142,30 +142,4 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     }
   }
   return out
-}
-
-// ---------------------------------------------------------------------------
-// Per-symbol state shared through the server (`chart/<symbol>`)
-
-export function pickSymbolState(s: ChartState): SymbolChartState {
-  return {
-    v: 1,
-    seriesType: s.seriesType,
-    showVolume: s.showVolume,
-    priceMode: s.priceScale.mode,
-    indicators: s.indicators,
-    panes: s.panes,
-    drawings: s.drawings
-  }
-}
-
-export function toEngineState(s: SymbolChartState): Partial<ChartState> {
-  return {
-    seriesType: s.seriesType,
-    showVolume: s.showVolume,
-    priceScale: { mode: s.priceMode, autoScale: true },
-    indicators: s.indicators,
-    panes: s.panes,
-    drawings: s.drawings
-  }
 }

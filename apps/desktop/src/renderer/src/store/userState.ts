@@ -18,14 +18,15 @@ export function getUserState<T>(key: string): T | undefined {
   return values.get(key) as T | undefined
 }
 
-/** `undefined` deletes the key. */
-export function setUserState(key: string, value: unknown, source?: unknown) {
+/** `undefined` deletes the key. `from`: the writer's own listener; given, this window's others hear of it too. */
+export function setUserState(key: string, value: unknown, source?: unknown, from?: (v: unknown) => void) {
   if (value === undefined) values.delete(key)
   else values.set(key, value)
   tasty.setUserState(key, value === undefined ? null : value, source)
+  if (from) for (const cb of listeners.get(key) ?? []) if (cb !== from) cb(value)
 }
 
-/** Another window or device changed `key`. */
+/** Another window, device or panel changed `key`. */
 export function onUserState(key: string, cb: (v: unknown) => void): () => void {
   let set = listeners.get(key)
   if (!set) listeners.set(key, (set = new Set()))

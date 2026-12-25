@@ -176,6 +176,8 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
     engine.handleGesture({ type: 'double-tap', x, y })
   }
   const onKey = (e: KeyboardEvent) => {
+    // with a modifier an arrow is someone else's shortcut
+    if (/^(Arrow|End)/.test(e.key) && (e.metaKey || e.ctrlKey || e.altKey)) return
     if (engine.handleKey(e.key)) e.preventDefault()
   }
 

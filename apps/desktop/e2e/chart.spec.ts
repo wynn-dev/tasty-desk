@@ -16,7 +16,8 @@ test.afterEach(async () => {
 
 type Engine = {
   series: { length: number; close: Float64Array; time: Float64Array }
-  mainScale: { toY(p: number): number; fromY(y: number): number }
+  seriesType: string
+  mainScale: { mode: string; toY(p: number): number; fromY(y: number): number }
   mainPane: { top: number; height: number }
   plotWidth: number
   getDrawings(): { id: string; type: string; text?: string; points: { time: number; price: number }[] }[]
@@ -160,12 +161,11 @@ test('draws with tools and shortcuts, and syncs drawings with another device', a
   const stored = await phone.call('state.get', { keys: ['chart/SPY'] })
   expect((stored.entries[0]!.value as { drawings: { type: string }[] }).drawings.map((d) => d.type).sort()).toEqual(['hline', 'trend', 'vline'])
 
-  // Indicators: add RSI from the picker; it follows the symbol too.
+  // Indicators: add RSI from the picker.
   await chart.getByRole('button', { name: 'Indicators' }).click()
   await page.locator('.ind-menu').getByRole('button', { name: /Relative Strength Index/ }).click()
   await page.keyboard.press('Escape')
   await expect.poll(() => engine(chart, ({ __engine: e }) => e.getIndicators().map((i) => i.type))).toEqual(['rsi'])
-  await expect.poll(async () => ((await phone!.call('state.get', { keys: ['chart/SPY'] })).entries[0]!.value as { indicators: unknown[] }).indicators.length).toBe(1)
 
   // The phone draws: the desktop shows it live.
   const cur = (await phone.call('state.get', { keys: ['chart/SPY'] })).entries[0]!.value as { drawings: unknown[] }
@@ -174,17 +174,17 @@ test('draws with tools and shortcuts, and syncs drawings with another device', a
   await expect.poll(count).toBe(4)
   expect(await engine(chart, ({ __engine: e }) => e.getDrawings().some((d) => d.id === 'from-phone'))).toBe(true)
 
-  // Series type and scale persist per symbol.
   await chart.getByRole('combobox', { name: 'Series type' }).selectOption('heikin-ashi')
   await chart.getByRole('button', { name: 'Log' }).click()
-  await expect.poll(async () => ((await phone!.call('state.get', { keys: ['chart/SPY'] })).entries[0]!.value as { seriesType: string; priceMode: string })).toMatchObject({ seriesType: 'heikin-ashi', priceMode: 'log' })
 
-  // Another symbol starts clean; coming back restores SPY's chart.
+  // Drawings are the symbol's; indicators, series type and scale stay with the chart.
+  const shown = () => engine(chart, ({ __engine: e }) => [e.getIndicators().length, e.seriesType, e.mainScale.mode])
   await pickSymbol(chart, 'QQQ')
   await expect.poll(count).toBe(0)
+  expect(await shown()).toEqual([1, 'heikin-ashi', 'log'])
   await pickSymbol(chart, 'SPY')
   await expect.poll(count).toBe(4)
-  expect(await engine(chart, ({ __engine: e }) => e.getIndicators().length)).toBe(1)
+  expect(await shown()).toEqual([1, 'heikin-ashi', 'log'])
 
   // Monthly bars come from daily history.
   await chart.getByRole('button', { name: 'M', exact: true }).click()

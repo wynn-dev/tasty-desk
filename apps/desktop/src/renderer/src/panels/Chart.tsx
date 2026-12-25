@@ -12,6 +12,7 @@ import {
   type IndicatorConfig,
   type MagnetMode,
   type OrderLine,
+  type SharedCrosshair,
   type SeriesType,
   type SymbolChartState
 } from '@tasty-desk/charts'
@@ -34,8 +35,11 @@ import { lookBox, useLook } from '../look'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
+import { onUndo } from '../undo'
 import { chartThemes } from './chart/chartThemes'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
+import { shareCrosshair } from './chart/crosshairs'
+import { applySetup, isSetup, lastSetup, pickSetup, setupOf, type ChartSetup } from './chart/setup'
 import {
   FAVORITE_INTERVALS,
   INTERVAL_LABEL,
@@ -44,9 +48,7 @@ import {
   MonthBuilder,
   normalizeInterval,
   orderLines,
-  pickSymbolState,
   serverPeriod,
-  toEngineState,
   type ChartInterval
 } from './chart/data'
 import type { BaseParams, PanelProps } from './types'
@@ -60,6 +62,8 @@ export interface ChartParams extends BaseParams {
   tick?: number
   magnet?: MagnetMode
   compare?: { symbol: string; streamer: string } | null
+  /** indicators, series type and scale; missing until the chart first shows or gets some */
+  setup?: ChartSetup
 }
 
 const SERIES_LABEL: Record<SeriesType, string> = {
@@ -116,6 +120,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const compare = params.compare ?? null
   const magnet = params.magnet ?? 'off'
 
+  const panelRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const domRef = useRef<DomChart | null>(null)
   const [engine, setEngine] = useState<ChartEngine | null>(null)
@@ -136,20 +141,31 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const offline = useOffline()
   const stop = useStop(review?.intent ? [review.intent.id] : [])
   const [notice, setNotice] = useState<string | null>(null)
-  const [editText, setEditText] = useState<{ id: string; text: string } | null>(null)
+  /** `fresh`: the words of a note just placed */
+  const [editText, setEditText] = useState<{ id: string; text: string; fresh?: boolean } | null>(null)
+  const [latestInView, setLatestInView] = useState(true)
 
   const stateKey = useRef<string | null>(null)
   const applying = useRef(false)
+  /** the symbol's saved state as last seen, with the drawings the engine took from it */
   const lastSaved = useRef(DEFAULT_SYMBOL_STATE)
+  /** hears of the symbol's state saved elsewhere */
+  const hear = useRef<((v: unknown) => void) | undefined>(undefined)
+  /** the setup as it was last seen; `own` once it is saved with the panel */
+  const setup = useRef({ text: '', own: false })
   const saveTimer = useRef<number | null>(null)
   const crosshair = useRef<{ time: number; price: number; pane: number } | null>(null)
+  const shareTo = useRef<(at: SharedCrosshair | null) => void>(() => {})
   const ordersRef = useRef(orders)
   ordersRef.current = orders
   const linesRef = useRef<OrderLine[]>([])
 
   useEffect(() => setTitle(symbol ? `${symbol} · ${INTERVAL_LABEL[interval]}` : 'Chart'), [symbol, interval, setTitle])
 
-  // ---------------------------------------------------------------- persistence (chart/<symbol>, shared via the server)
+  // ---------------------------------------------------------------- persistence
+  // Indicators, series type and scale stay with the panel (its params, in the layout). Drawings stay with the
+  // symbol, in chart/<symbol> on the server, which the owner's other devices share. Earlier versions kept both
+  // there: what else it holds is left as it is, for them and for a chart that has no setup of its own yet.
 
   const refreshUi = useCallback(() => {
     const e = domRef.current?.engine
@@ -164,26 +180,54 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     const e = domRef.current?.engine
     const key = stateKey.current
     if (!e || !key) return
-    const s = pickSymbolState(e.getState())
-    if (JSON.stringify(s) === JSON.stringify(lastSaved.current)) return
-    setUserState(key, s, lastSaved.current)
+    const base = lastSaved.current
+    const s = { ...base, drawings: e.getDrawings() }
+    if (JSON.stringify(s.drawings) === JSON.stringify(base.drawings)) return
     lastSaved.current = s
+    setUserState(key, s, base, hear.current)
   }, [])
 
-  const apply = useCallback(
-    (s: SymbolChartState) => {
-      const e = domRef.current?.engine
-      if (!e) return
+  /** The engine changes without that being an edit made here. */
+  const quietly = useCallback(
+    (change: () => void) => {
       applying.current = true
       try {
-        e.setState(toEngineState(s))
+        change()
       } finally {
         applying.current = false
       }
-      lastSaved.current = pickSymbolState(e.getState())
       refreshUi()
     },
     [refreshUi]
+  )
+
+  /** Save the setup with the panel if it is another one than before. */
+  const keepSetup = useCallback(
+    (e: ChartEngine) => {
+      const s = setupOf(e)
+      const text = JSON.stringify(s)
+      if (text === setup.current.text) return
+      setup.current = { text, own: true }
+      update({ setup: s })
+      lastSetup.current = s
+    },
+    [update]
+  )
+
+  /**
+   * A chart from before panels had a setup keeps what it shows: the one saved with its symbol, else its own as
+   * it is. Settled with the first symbol it opens on, so that no later symbol or device changes it.
+   */
+  const adoptSetup = useCallback(
+    (e: ChartEngine, saved: unknown) => {
+      if (setup.current.own) return
+      if (isSymbolState(saved)) quietly(() => applySetup(e, pickSetup(saved)))
+      const s = setupOf(e)
+      setup.current = { text: JSON.stringify(s), own: true }
+      update({ setup: s })
+      lastSetup.current ??= s
+    },
+    [quietly, update]
   )
 
   /** Move an order to `price`, or cancel it. */
@@ -210,7 +254,10 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   handlers.current = {
     stateChange: () => {
       refreshUi()
-      if (applying.current || !stateKey.current) return
+      const e = domRef.current?.engine
+      if (applying.current || !e) return
+      keepSetup(e)
+      if (!stateKey.current) return
       if (saveTimer.current !== null) clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(saveNow, 250)
     },
@@ -238,17 +285,27 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       onOrderDrag: (id, price, at) => handlers.current.orderDrag(id, price, at),
       onOrderCancel: (ids) => handlers.current.orderCancel(ids),
       onSelectionChange: (id) => setSelected(id),
+      onLatestInView: setLatestInView,
       onToolDone: (type) => {
         setTool(null)
         if (type === 'text') {
           const id = dom.engine.selectedDrawing
-          if (id) setEditText({ id, text: '' })
+          if (id) setEditText({ id, text: '', fresh: true })
         }
       },
-      onCrosshairMove: (info) => (crosshair.current = info ? { time: info.time, price: info.price, pane: info.pane } : null),
+      onCrosshairMove: (info) => {
+        crosshair.current = info && { time: info.time, price: info.price, pane: info.pane }
+        shareTo.current(info && { time: info.time, daily: info.daily, price: info.pane === 0 ? info.line : undefined })
+      },
       onDrawingDoubleClick: (id) => handlers.current.editText(id)
     })
     domRef.current = dom
+    const own = isSetup(params.setup)
+    if (own) {
+      quietly(() => applySetup(dom.engine, params.setup!))
+      lastSetup.current ??= params.setup
+    }
+    setup.current = { text: JSON.stringify(setupOf(dom.engine)), own }
     if (testHooks()) Object.assign(host, { __chart: dom, __engine: dom.engine })
 
     // TradingView-style shortcuts. Escape and Delete are the engine's own.
@@ -304,29 +361,52 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     engine.setTickSize(tick ?? 0.01)
   }, [engine, symbol, streamer, tick])
 
-  // indicators, drawings and series type follow the symbol (and the owner's other devices)
+  // drawings follow the symbol (and the owner's other devices)
   useEffect(() => {
     if (!engine || !symbol) return
     saveNow()
     const key = chartStateKey(symbol)
     stateKey.current = key
+    const show = (s: SymbolChartState) => {
+      quietly(() => engine.setDrawings(s.drawings))
+      lastSaved.current = { ...s, drawings: engine.getDrawings() }
+    }
     const v = getUserState(key)
-    apply(isSymbolState(v) ? v : DEFAULT_SYMBOL_STATE)
-    const off = onUserState(key, (next) => {
+    adoptSetup(engine, v)
+    // another symbol has other prices
+    quietly(() => engine.panes.forEach((_, k) => engine.setAutoScale(true, k)))
+    show(isSymbolState(v) ? v : DEFAULT_SYMBOL_STATE)
+    const onSaved = (next: unknown) => {
       if (next !== undefined && !isSymbolState(next)) return
       const remote = next ?? DEFAULT_SYMBOL_STATE
       // An update can arrive during the 250 ms before our edit is saved.
-      const mine = pickSymbolState(engine.getState())
+      const mine = { ...lastSaved.current, drawings: engine.getDrawings() }
       const merged = mergeSymbolState(lastSaved.current, mine, remote)
-      apply(merged)
-      if (JSON.stringify(merged) !== JSON.stringify(remote)) setUserState(key, merged, remote)
-    })
+      show(merged)
+      if (JSON.stringify(merged) !== JSON.stringify(remote)) setUserState(key, merged, remote, onSaved)
+    }
+    hear.current = onSaved
+    const off = onUserState(key, onSaved)
     return () => {
       off()
       saveNow()
       stateKey.current = null
     }
-  }, [engine, symbol, apply, saveNow])
+  }, [engine, symbol, adoptSetup, quietly, saveNow])
+
+  const group = params.link !== 'none' && symbol ? `${params.link}/${symbol}` : null
+  useEffect(() => {
+    if (!engine || !group) return
+    const { show, leave } = shareCrosshair(group, engine)
+    shareTo.current = show
+    return () => {
+      shareTo.current = () => {}
+      leave()
+    }
+  }, [engine, group])
+
+  // Undo and redo of drawings. Orders and their lines are no part of it.
+  useEffect(() => (engine && panelRef.current ? onUndo(panelRef.current, (what) => void engine[what]()) : undefined), [engine])
 
   // bars
   useEffect(() => {
@@ -485,10 +565,17 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
 
   // ---------------------------------------------------------------- toolbar actions
 
+  const focusChart = () => domRef.current?.element.focus({ preventScroll: true })
   const pickTool = (t: DrawingType | null) => {
     engine?.setDrawingTool(t)
     setTool(t)
-    domRef.current?.element.focus({ preventScroll: true })
+    focusChart()
+  }
+  const setText = () => editText && engine?.updateDrawing(editText.id, { text: editText.text || 'Note' }, { sameStep: editText.fresh })
+  /** The note's field closes, and its chart is selected again. */
+  const closeText = () => {
+    setEditText(null)
+    requestAnimationFrame(() => document.activeElement === document.body && focusChart())
   }
   const cycleMagnet = () => {
     const next: MagnetMode = magnet === 'off' ? 'weak' : magnet === 'weak' ? 'strong' : 'off'
@@ -501,7 +588,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const pendingLive = reviewedChange ? reviewedChange.env === 'production' : live
 
   return (
-    <div className="panel chart-panel">
+    <div className="panel chart-panel" ref={panelRef}>
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
         <SymbolInput
@@ -589,11 +676,13 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           magnet={magnet}
           onMagnet={cycleMagnet}
           selected={!!selected}
-          onDelete={() => selected && engine?.removeDrawing(selected)}
+          onDelete={() => {
+            if (selected) engine?.removeDrawing(selected)
+            focusChart() // the button is off now; Undo is about the chart
+          }}
           onClear={() => {
-            if (engine && confirm(`Remove all ${ui.drawings} drawing(s) on ${symbol}?`)) engine.setDrawings([])
-            // setDrawings is silent in the engine; persist it.
-            handlers.current.stateChange()
+            if (engine && confirm(`Remove all ${ui.drawings} drawing(s) on ${symbol}?`)) engine.clearDrawings()
+            focusChart()
           }}
           drawingCount={ui.drawings}
         />
@@ -602,6 +691,20 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           {!streamer && <Empty>Enter a symbol</Empty>}
           {streamer && loading && <div className="overlay-note">Loading history…</div>}
           {notice && <div className="chart-notice">{notice}</div>}
+          {!latestInView && engine && (
+            <button
+              className="icon to-latest"
+              style={{ width: engine.axisWidth }}
+              title="Back to the latest bar (End)"
+              aria-label="Back to the latest bar"
+              onClick={() => {
+                engine.scrollToLatest()
+                focusChart()
+              }}
+            >
+              <Icon name="latest" />
+            </button>
+          )}
           {editText && (
             <div className="chart-text-edit">
               <input
@@ -611,13 +714,13 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
                 onChange={(e) => setEditText({ ...editText, text: e.target.value })}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    engine?.updateDrawing(editText.id, { text: editText.text || 'Note' })
-                    setEditText(null)
-                  } else if (e.key === 'Escape') setEditText(null)
+                    setText()
+                    closeText()
+                  } else if (e.key === 'Escape') closeText()
                   e.stopPropagation()
                 }}
                 onBlur={() => {
-                  engine?.updateDrawing(editText.id, { text: editText.text || 'Note' })
+                  setText()
                   setEditText(null)
                 }}
               />

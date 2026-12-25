@@ -85,7 +85,9 @@ engine.setDrawingTool('fib-retracement')
 | Look | `setSeriesType('candles' \| 'hollow' \| 'heikin-ashi' \| 'bars' \| 'line' \| 'area' \| 'baseline')`, `setTheme`, `setShowVolume`, `setSessionShading`, `setMagnet('off' \| 'weak' \| 'strong')` |
 | Scales | `setPriceScaleMode('normal' \| 'log' \| 'percent')`, `setAutoScale`, `showLast(n)`, `scrollToLatest()`, `timeScale`, `panes[k].scale` |
 | Indicators | `addIndicator(type, params?, {style, hidden})`, `updateIndicator`, `setIndicatorHidden`, `removeIndicator`, `getIndicators`, `getIndicatorValues(id)` |
-| Drawings | `setDrawingTool(type \| null, sticky?)`, `getDrawings`/`setDrawings`/`addDrawing`/`updateDrawing`/`removeDrawing`, `select`, `handleKey('Delete' \| 'Escape')` |
+| Drawings | `setDrawingTool(type \| null, sticky?)`, `getDrawings`/`setDrawings`/`addDrawing`/`updateDrawing`/`removeDrawing`/`clearDrawings`, `undo()`, `redo()`, `select` |
+| Keyboard | `handleKey('Delete' \| 'Escape' \| 'ArrowLeft' \| 'ArrowRight' \| 'ArrowUp' \| 'ArrowDown' \| 'End')`; callback `onLatestInView` |
+| Shared crosshair | `setSharedCrosshair({time, daily, price?} \| null)` shows another chart's; callback `onCrosshairMove` |
 | Trading | `setPositions`, `setOrders`, `setAlerts`; callbacks `onOrderDrag`, `onOrderDragPreview`, `onOrderCancel`, `onAlertDrag` |
 | State | `getState(): ChartState` and `setState(state)`. These are plain JSON: series type, interval, scales, indicators with params and styles, pane heights, drawings |
 | Host loop | `resize(w, h)`, `handleGesture(e)`, `frame(now) → dirtyMask`, `paint(layer, painter)`, `render({background, main, overlay})`, `animating`, `cursor`, `on(callbacks)` |

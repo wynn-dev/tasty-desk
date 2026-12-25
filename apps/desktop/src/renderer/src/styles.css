@@ -1410,6 +1410,13 @@ td.clickable:hover {
   font-size: 11px;
   pointer-events: none; /* an order line under it can still be dragged */
 }
+/* in the corner under the price axis and beside the time axis, where the chart draws nothing */
+.to-latest {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+}
 .chart-text-edit {
   position: absolute;
   top: 40%;

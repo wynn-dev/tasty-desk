@@ -148,6 +148,8 @@ test('on the chart: set at the pointer by the bell and by keyboard, dragged, als
   const host = chart.locator('.chart-canvas')
   const engine = <T,>(fn: (e: any, x: any) => T, x?: unknown) => host.evaluate((el: any, [fn, x]) => (0, eval)(`(${fn})`)(el.__engine, x), [String(fn), x] as const) as Promise<T>
   await expect.poll(() => engine((e) => e.series.length)).toBeGreaterThan(50)
+  // laid out, also while the window has not painted yet
+  await expect.poll(() => engine((e) => (e.hitTest(0, 0), e.mainPane.height))).toBeGreaterThan(50)
   const box = (await host.boundingBox())!
   const plot = await engine((e) => ({ w: e.plotWidth, top: e.mainPane.top, h: e.mainPane.height }))
   const y = plot.top + plot.h * 0.12

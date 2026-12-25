@@ -301,13 +301,36 @@ describe('AccountStreamer says why it is not connected', () => {
     t.s.stop()
   })
 
-  it('a connection that drops right after each confirmation keeps backing off and does not fill the log', async () => {
-    const t = open([(ws, m) => (ok(ws, m), ws.end(1011))])
-    await vi.advanceTimersByTimeAsync(60_000)
-    // After 0.5, 1, 2, 4, 8, 16 seconds; the next after 30.
-    expect(t.sockets()).toBe(7)
-    expect(t.logged).toHaveLength(3)
+  /** How long each retry waited: from the close of one socket to the opening of the next. */
+  async function waits(n: number, reply: Reply, random: number) {
+    vi.mocked(Math.random).mockReturnValue(random)
+    const closed: number[] = []
+    const opened: number[] = []
+    const t = open([(ws, m) => (opened.push(Date.now()), reply(ws, m), closed.push(Date.now()))])
+    while (opened.length <= n) await vi.advanceTimersByTimeAsync(10)
     t.s.stop()
+    return { logged: t.logged, waits: closed.slice(0, n).map((at, i) => opened[i + 1] - at) }
+  }
+  const dropped: Reply = (ws, m) => (ok(ws, m), ws.say({ action: 'connect', status: 'error', message: 'failed' }))
+
+  it('seven drops in a row, each after a confirmation: never more than 5 seconds to the next try, and no rapid loop', async () => {
+    const longest = await waits(7, dropped, 0.999)
+    expect(Math.max(...longest.waits)).toBeLessThanOrEqual(5010)
+    expect(longest.waits[0]).toBeLessThan(1000)
+    const shortest = await waits(7, dropped, 0)
+    expect(Math.min(...shortest.waits.slice(3))).toBeGreaterThanOrEqual(2000)
+  })
+
+  it('attempts that are never confirmed back off up to 45 seconds', async () => {
+    const { waits: w } = await waits(8, (ws) => ws.say({ action: 'connect', status: 'error', message: 'failed' }), 0.999)
+    expect(w[6]).toBeGreaterThan(44_000)
+    expect(w[7]).toBeGreaterThan(44_000)
+  })
+
+  it('every drop after a logged "connected" is logged, once', async () => {
+    const { logged } = await waits(7, dropped, 0.5)
+    const lost = expect.stringContaining('Account stream: tastytrade refused the account stream after confirming it (failed).')
+    expect(logged.slice(0, 14)).toEqual(Array.from({ length: 7 }, () => ['Account stream: connected.', lost]).flat())
   })
 
   const hidden = `No ${ACCOUNTS[0]} for Bearer ${TOKEN}`
@@ -326,7 +349,7 @@ describe('AccountStreamer says why it is not connected', () => {
       expect(t.states.at(-1)).toEqual(['connected', undefined])
       expect(t.sockets()).toBe(3)
       expect(t.synced).toEqual([ACCOUNTS, ACCOUNTS, ACCOUNTS])
-      expect(t.logged).toHaveLength(3)
+      expect(t.logged).toHaveLength(5)
       expect(t.logged[1]).toContain(`Account stream: ${why}. Fields received: action: string, status: string`)
       for (const secret of [...ACCOUNTS, TOKEN]) expect(JSON.stringify([t.logged, t.states])).not.toContain(secret)
       t.s.stop()
@@ -348,18 +371,18 @@ describe('AccountStreamer says why it is not connected', () => {
     t.s.stop()
   })
 
-  it('heartbeats answered with an error count as lost, back off and do not fill the log', async () => {
+  it('heartbeats answered with an error count as lost and are retried within 5 seconds', async () => {
     let broken = true
     const t = open([(ws, m) => (m.action === 'heartbeat' && broken ? ws.say({ action: 'heartbeat', status: 'error', message: hidden, 'request-id': m['request-id'] }) : ok(ws, m))], { heartbeatMs: 2000, heartbeatAckMs: 1000 })
     const why = 'tastytrade reported an error on the account stream (No [hidden] for Bearer [hidden])'
     await vi.advanceTimersByTimeAsync(2100)
     expect(t.states.at(-1)).toEqual(['connecting', why])
     await vi.advanceTimersByTimeAsync(300_000)
-    // Each connection lives 2 seconds; the waits grow to 30.
-    expect(t.sockets()).toBeGreaterThan(10)
-    expect(t.sockets()).toBeLessThan(17)
+    // Each connection lives 2 seconds; the waits grow to 4.
+    expect(t.sockets()).toBeGreaterThan(45)
+    expect(t.sockets()).toBeLessThan(55)
     expect(t.synced).toHaveLength(t.sockets())
-    expect(t.logged).toHaveLength(3)
+    expect(t.logged.filter((l) => l.includes(why))).toHaveLength(t.logged.filter((l) => l === 'Account stream: connected.').length)
     expect(t.logged[1]).toContain(`Account stream: ${why}. Answer to a heartbeat. Fields received: action: string, status: string`)
     for (const secret of [...ACCOUNTS, TOKEN]) expect(JSON.stringify([t.logged, t.states])).not.toContain(secret)
     // A good answer ends the outage: the next loss is retried after half a second again.

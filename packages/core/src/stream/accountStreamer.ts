@@ -15,7 +15,7 @@ export interface AccountStreamerOptions {
   /** how long a heartbeat may go unanswered */
   heartbeatAckMs?: number
   createSocket?: (url: string) => WebSocket
-  /** why the stream is down, once per reason, and when it is back */
+  /** why the stream is down, once per reason until it is back, and when it is back */
   log?: (line: string) => void
 }
 
@@ -50,7 +50,9 @@ function shapeOf(msg: unknown): string {
  *   open but dead is detected. An error for an answer, or for the accounts after
  *   they were acknowledged, ends the connection too.
  * - Retries wait longer each time until a heartbeat is answered: a server that
- *   confirms the accounts and then fails is not asked again at once.
+ *   confirms the accounts and then fails is not asked again at once. After a
+ *   confirmed connection the wait is at most 5 seconds, because nothing can be
+ *   sent or cancelled meanwhile.
  * - Whatever ends a connection is kept as the reason while the stream
  *   reconnects, and dropped once the server acknowledges the accounts again.
  * - `onSynced` fires after EVERY acknowledged (re)connection, including the
@@ -77,7 +79,7 @@ export class AccountStreamer {
   private ackedId = 0
   /** why the stream is down: the last failure since it was last acknowledged */
   private failure?: string
-  /** the reasons logged in this outage; an outage ends with the first heartbeat answered without an error */
+  /** the reasons logged since the accounts were last acknowledged */
   private logged = new Set<string>()
   private saidConnected = false
   /** the current socket is being closed for a reason already given */
@@ -234,7 +236,9 @@ export class AccountStreamer {
         this.setFailure(said ? `${what} (${said})` : what)
       }
       this.onState('connecting', this.failure)
-      const delay = Math.min(30_000, 500 * 2 ** this.attempt++) * (0.5 + Math.random())
+      if (acked) this.attempt = Math.min(this.attempt, 3)
+      const backoff = Math.min(30_000, 500 * 2 ** this.attempt++) * (0.5 + Math.random())
+      const delay = acked ? Math.min(5000, backoff) : backoff
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null
         void this.connect()
@@ -251,7 +255,6 @@ export class AccountStreamer {
       if (msg.status === 'error') return this.fail(ws, `tastytrade reported an error on the account stream (${worded(msg.message) || 'no reason given'})`, `Answer to a heartbeat. Fields received: ${shapeOf(msg)}`)
       this.heartbeatAcked = true
       this.attempt = 0
-      this.logged.clear()
       return
     }
     if (msg?.type && msg.data) this.onMessage(msg as AccountMessage)
@@ -293,6 +296,7 @@ export class AccountStreamer {
     this.ackedAccounts = p.accounts
     this.ackedId = p.id
     this.failure = undefined
+    this.logged.clear()
     if (!this.saidConnected) this.opts.log?.('Account stream: connected.')
     this.saidConnected = true
     this.onState('connected')

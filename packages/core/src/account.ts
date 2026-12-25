@@ -179,7 +179,7 @@ const showsAll = (a: Order, b: Order) => {
 }
 
 /** What an order is, and a report may leave out. That means not said, never gone. */
-const FACTS = ['complexOrderId', 'complexOrderTag', 'replacesOrderId', 'externalIdentifier', 'gtcDate', 'beforeUpgrade', 'cancelSaid'] as const
+const FACTS = ['complexOrderId', 'complexOrderTag', 'replacesOrderId', 'externalIdentifier', 'gtcDate', 'beforeUpgrade'] as const
 
 /** A report of an order with the `FACTS` that are known otherwise and it leaves out. */
 function withFacts(o: Order, by: Order | undefined): Order {
@@ -223,11 +223,13 @@ function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, cancelSaid: _c, ..
 /**
  * An order in the list that the apps and the agents get. One that has not ended
  * keeps its Cancel unless tastytrade said that it can't be cancelled: leaving
- * that out is no such report. What is decided before a send goes by the report itself.
+ * that out is no such report, and a no to one status (`Cancel Requested`) is none
+ * to the next. What is decided before a send goes by the report itself.
  */
 function inList(o: Order): Order {
   const s = shown(o)
-  return isDone(s) ? s : { ...s, cancellable: o.cancelSaid ?? true }
+  const no = o.cancelSaid?.can === false && o.cancelSaid.status === o.status
+  return isDone(s) ? s : { ...s, cancellable: !no }
 }
 
 /** Do two versions of an order show the same status and the same fills? */
@@ -999,6 +1001,12 @@ export class AccountStore {
     const early = tied && source === 'rest' && asOf < (this.readAt.get(o.id) ?? 0)
     const take = !prev || clears || (o.status !== prev.status || !short === !wasShort ? verdict === 'take' && !early : !short)
     let merged = take ? o : withFacts(prev, o)
+    // Goes by its own date: a late report can be the last that has it, and one that isn't taken the newest.
+    const was = prev?.cancelSaid
+    const now = o.cancelSaid
+    const newer = !was || (was.at !== undefined && now?.at !== undefined && was.at !== now.at ? now.at > was.at : verdict === 'take' && !early)
+    const cancelSaid = now && !late && newer ? now : was
+    if (merged.cancelSaid !== cancelSaid) merged = { ...merged, cancelSaid }
     const behind = past && source === 'rest' && prev && !isTerminal(prev.status) ? unlike(prev, o) : undefined
     // The report that has the legs stays the record. What a later one says otherwise is named: a cancel's review compares this text.
     const later = prev && !past && !take ? (Object.keys(TERMS) as (keyof typeof TERMS)[]).filter((f) => (o[f] ?? prev[f]) !== prev[f]).map((f) => `, and ${TERMS[f]} is ${o[f]} in the last one`) : []
@@ -1228,6 +1236,11 @@ export class AccountStore {
   /** The record of an order just reported, as everyone sees it. */
   shown(o: Order): Order {
     return shown(this.record(o))
+  }
+
+  /** The same, as the list has it. */
+  inList(o: Order): Order {
+    return inList(this.record(o))
   }
 
   order(id: string): Order | undefined {

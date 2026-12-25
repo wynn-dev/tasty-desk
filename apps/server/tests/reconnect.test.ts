@@ -560,7 +560,12 @@ describe('S5: a change is never sent over a known fill', () => {
     expect(listed()).toMatchObject({ cancellable: false })
     report(5, { cancellable: true })
     expect(listed()).toMatchObject({ cancellable: true })
-    report(6, { status: 'Cancelled', cancellable: undefined })
+    // The no to a cancel's status isn't one to the order that works on, also after a restart.
+    report(6, { status: 'Cancel Requested', cancellable: false })
+    expect(listed()).toMatchObject({ status: 'Cancel Requested', cancellable: false })
+    await restart([{ ...o, status: 'Live', cancellable: undefined, 'updated-at': at + 7 }])
+    expect(listed()).toMatchObject({ status: 'Live', cancellable: true })
+    report(8, { status: 'Cancelled', cancellable: undefined })
     expect(listed()).toMatchObject({ status: 'Cancelled', cancellable: false })
   })
 

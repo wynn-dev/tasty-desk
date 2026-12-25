@@ -139,6 +139,42 @@ describe('AccountStore resync (finding #8)', () => {
     store.dispose()
   })
 
+  it('a refused cancel gives a working order its Cancel back, also when the reports leave out whether it can be cancelled', () => {
+    const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], () => {})
+    const says = (status: string, at: number, cancellable?: boolean) => {
+      store.apply({ type: 'Order', data: { ...rawOrder(7, status, at), cancellable } })
+      const [o] = store.snapshot().orders
+      return [o!.status, o!.cancellable]
+    }
+    expect(says('Live', 100, true)).toEqual(['Live', true])
+    for (const [n, asked] of ['Cancel Requested', 'Replace Requested'].entries()) {
+      expect(says(asked, 200 + 10 * n, false)).toEqual([asked, false])
+      expect(says(asked, 201 + 10 * n)).toEqual([asked, false])
+      expect(says('Live', 202 + 10 * n)).toEqual(['Live', true])
+      expect(says('Live', 203 + 10 * n)).toEqual(['Live', true])
+    }
+    store.dispose()
+  })
+
+  it('goes by the newest report that says whether the order can be cancelled, in whatever order they come and whichever is kept', () => {
+    const after = (...reports: object[]) => {
+      const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], () => {})
+      for (const r of reports) store.apply({ type: 'Order', data: r } as never)
+      const [o] = store.snapshot().orders
+      store.dispose()
+      return [o!.status, o!.updatedAt, o!.cancellable]
+    }
+    const live = (at: number, cancellable?: boolean, over = {}) => ({ ...rawOrder(7, 'Live', at), cancellable, ...over })
+    const received = { ...rawOrder(7, 'Received', 100), cancellable: false }
+    const [no, yes, none] = [live(100, false), live(200, true), live(300)]
+    for (const reports of [[no, yes, none], [no, none, yes], [yes, no, none], [yes, none, no], [none, no, yes], [none, yes, no], [received, none, yes], [received, yes, none]]) expect(after(...reports)).toEqual(['Live', 300, true])
+    const later = live(200, false)
+    for (const reports of [[live(100, true), later, none], [live(100, true), none, later], [none, later, live(100, true)]]) expect(after(...reports)).toEqual(['Live', 300, false])
+    // One that leaves out the legs isn't kept, but says it all the same.
+    expect(after(no, live(200, true, { legs: [] }), none)).toEqual(['Live', 300, true])
+    expect(after(live(100, true), live(200, false, { legs: [] }), none)).toEqual(['Live', 300, false])
+  })
+
   it('uses only reported sizes or exact futures terms across position updates and reads', async () => {
     const call = { ...rawPos('A1', 'SPY   270115C00670000', 2), 'instrument-type': 'Equity Option', multiplier: undefined }
     const next = { ...call, symbol: 'SPY   270115C00675000' }

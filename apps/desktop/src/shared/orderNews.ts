@@ -2,7 +2,7 @@
 // news, once each, and their words. Pure, except for the book it writes in.
 import { QTY_EPS, executedLeg, executedOf, fillPrice, filledNothing, isDone, isUnconfirmed, namedLeg, orderStatus, quantityText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { contractOf, orderPrices, plainWords, priceText, spreadEffect, spreadOf, withKnownEffect } from '@tasty-desk/core/orderWords'
-import { isBuy, orderRole } from '@tasty-desk/core/orders'
+import { isBuy, isOpening, orderRole } from '@tasty-desk/core/orders'
 import { replacements } from '@tasty-desk/core/replaced'
 import type { AccountSnapshot, Order, OrderIntent } from './types'
 
@@ -143,9 +143,22 @@ const cancelledByOwner = (o: Order, intents: readonly OrderIntent[]) =>
   intents.some((i) => i.operation === 'cancel' && i.principal.kind === 'device' && i.accountNumber === o.accountNumber && SENT.includes(i.outcome) &&
     (i.targetOrderId === o.id || (!!o.complexOrderId && i.targetComplexOrderId === o.complexOrderId) || !!i.broker?.orders?.some((x) => x.id === o.id)))
 
-/** Did it end because of another order of its bracket: the other exit filled, or the entry never did? That order's news says it. */
-const endedWithBracket = (o: Order, orders: readonly Order[]) =>
-  !!o.complexOrderId && orders.some((x) => x.id !== o.id && x.complexOrderId === o.complexOrderId && (orderRole(x) === 'entry' ? isDone(x) && filledNothing(x) : executedOf(x) > QTY_EPS))
+/** The order the others of its group wait for: by its tag, or as it opens the position. Of an OCO there is none. */
+function isEntry(o: Order): boolean {
+  const [type, part] = o.complexOrderTag?.split('::') ?? []
+  return part === 'trigger-order' || (type !== 'OCO' && o.legs.some((l) => !!l.action && isOpening(l.action)))
+}
+/** Do they trade a contract in opposite ways, as an entry and its exit do? */
+const opposite = (a: Order, b: Order) => a.legs.some((l) => b.legs.some((m) => l.symbol === m.symbol && !!l.action && !!m.action && isBuy(l.action) !== isBuy(m.action)))
+
+/**
+ * Did it end because of another order of its bracket: the other exit filled in
+ * full, or the entry never did at all? That order's news says it. In doubt it did
+ * not: a position that lost its stop is told.
+ */
+const endedWithBracket = (o: Order, orders: readonly Order[], replaced: (o: Order) => boolean) =>
+  !!o.complexOrderId && !isEntry(o) && orders.some((x) => x.id !== o.id && x.complexOrderId === o.complexOrderId && !isUnconfirmed(x) &&
+    (isEntry(x) ? isDone(x) && filledNothing(x) && !replaced(x) : orderStatus(x) === 'Filled' && (!!x.complexOrderTag?.startsWith('OCO') || !opposite(x, o))))
 
 export interface News {
   /** to be heard, and seen outside the app; everything in the line is told, this is the part that calls */
@@ -204,7 +217,7 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
       const old = since === undefined || (!was && at < since)
       // one whose legs nobody can name is Filled without a quantity
       const more = is.filled > (was?.filled ?? 0) + QTY_EPS || (end === 'Filled' && was?.end !== end)
-      const quiet = () => cancelledByOwner(o, intents) || replaced(o) || endedWithBracket(o, orders)
+      const quiet = () => cancelledByOwner(o, intents) || replaced(o) || endedWithBracket(o, orders, replaced)
       if (old) {
         // as it was when the account was first seen
       } else if (more && (end || !was?.filled)) tell(say(), true)
@@ -252,6 +265,9 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
 const RANK = { rejected: 0, fill: 1, ended: 2 }
 /** What the one line says first: of what was told together, a rejection, then a fill, then what only ended. */
 export const inOrder = (line: readonly NewsItem[]) => [...line].sort((a, b) => b.told - a.told || RANK[a.kind] - RANK[b.kind] || b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true }))
+
+/** What a click shows: the first of them, and the others of its account. */
+export const ofFirst = (items: readonly NewsItem[]) => inOrder(items).filter((n, _, all) => n.accountNumber === all[0].accountNumber)
 
 export const fullText = (n: NewsItem) => [n.words, n.price, n.rest, n.why].join('')
 

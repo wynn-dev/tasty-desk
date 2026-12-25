@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Order, OrderIntent, OrderLeg } from '@shared/types'
-import { EXPLAIN_MS, fullText, inOrder, isLate, lookForNews, newBook, noticeOf, type NewsBook } from '@shared/orderNews'
+import { EXPLAIN_MS, fullText, inOrder, isLate, lookForNews, newBook, noticeOf, ofFirst, type NewsBook } from '@shared/orderNews'
 
 const ACCT = '5WT00001'
 const T0 = Date.parse('2026-12-28T15:00:00Z')
@@ -139,6 +139,45 @@ describe('order news', () => {
     const bare = following([bought, profit(), loss()])
     bare.at([bought, profit(), loss({ status: 'Cancelled' })])
     expect(bare.at([bought, profit(), loss({ status: 'Cancelled' })], [], EXPLAIN_MS).calls).toEqual(['Cancelled: Sell 100 MSFT · stop 470.00'])
+  })
+
+  it('tells of an exit cancelled elsewhere whenever its bracket still needs it', () => {
+    const part = (id: string, tag: string | undefined, patch: Partial<Order>) => order(id, { complexOrderId: '88', complexOrderTag: tag, ...patch })
+    const bought = (tag?: string, patch: Partial<Order> = {}) => part('1', tag, { status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])], ...patch })
+    const profit = (fills: [number, number][] = [], patch: Partial<Order> = {}) => part('2', 'OTOCO::order', { price: 500, priceEffect: 'Credit', legs: [leg('Sell to Close', 'MSFT', 100, fills)], ...patch })
+    const loss = (patch: Partial<Order> = {}) => part('3', 'OTOCO::order', { orderType: 'Stop', stopTrigger: 470, price: undefined, legs: [leg('Sell to Close', 'MSFT', 100)], ...patch })
+    const after = (was: Order[], is: Order[]) => {
+      const d = following(was)
+      d.at(is)
+      d.at(is, [], EXPLAIN_MS)
+      return d.line()
+    }
+    const gone = 'Cancelled: Sell 100 MSFT · stop 470.00'
+    const off = { status: 'Cancelled' } as const
+    // the other exit filled in part: the rest has no stop any more
+    expect(after([bought('OTOCO::trigger-order'), profit(), loss()], [bought('OTOCO::trigger-order'), profit([[30, 500]]), loss(off)])).toEqual(expect.arrayContaining([gone, 'Sold 30 of 100 MSFT at 500.00 · take profit']))
+    // the entry's own fill explains nothing, whatever it is tagged, also when only its side tells
+    for (const tag of ['OTOCO::order', 'OTOCO', undefined]) expect(after([bought(tag), profit(), loss()], [bought(tag), profit(), loss(off)])).toEqual([gone])
+    const future = (o: Order, action: OrderLeg['action']) => ({ ...o, complexOrderTag: undefined, legs: o.legs.map((l) => ({ ...l, action })) })
+    expect(after([future(bought(), 'Buy'), future(loss(), 'Sell')], [future(bought(), 'Buy'), future(loss(off), 'Sell')])).toEqual([gone])
+    // nor does an entry that was changed for the one that filled
+    const changed = [part('1', 'OTOCO::trigger-order', off), bought('OTOCO::trigger-order', { id: '4', replacesOrderId: '1' }), profit()]
+    expect(after([...changed, loss()], [...changed, loss(off)])).toEqual([gone])
+    // of two that cancel each other without an entry, either's fill says it, whichever way they trade
+    const either = [order('5', { complexOrderId: '9', complexOrderTag: 'OCO::order' }), order('6', { complexOrderId: '9', complexOrderTag: 'OCO::order', legs: [leg('Sell to Open', 'MSFT', 100)] })]
+    expect(after(either, [{ ...either[0], status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] }, { ...either[1], ...off }])).toEqual(['Bought 100 MSFT at 480.00'])
+  })
+
+  it('opens the order the line names first, with the others of its account only', () => {
+    const other = '5WT00002'
+    const of = (accountNumber: string, id: string, patch: Partial<Order> = {}) => order(id, { accountNumber, ...patch })
+    const filled = { status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] } as const
+    const book = newBook('s')
+    const look = (mine: Order[], theirs: Order[], now: number) => lookForNews(book, { accounts: [[ACCT, mine] as const, [other, theirs] as const].map(([accountNumber, orders]) => ({ accountNumber, accounts: [], positions: [], orders })), intents: [] }, new Map(), now)
+    look([of(ACCT, '1'), of(ACCT, '3')], [of(other, '2')], T0)
+    look([of(ACCT, '1', { status: 'Rejected' }), of(ACCT, '3', { ...filled, legs: [...filled.legs] })], [of(other, '2', { ...filled, legs: [...filled.legs] })], T0 + 10)
+    expect(inOrder(book.line)[0].id).toBe(`${ACCT}:1`)
+    expect(ofFirst(book.line).map((n) => n.id)).toEqual([`${ACCT}:1`, `${ACCT}:3`])
   })
 
   it('names a spread with its net price, part of it too, and every leg of one without a name', () => {

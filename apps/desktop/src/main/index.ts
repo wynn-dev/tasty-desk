@@ -7,6 +7,7 @@ import type { BootState, DesktopInit, Freshness, LockSettings, OrdersToShow, Sta
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
 import { asLook, lookOf } from '@shared/looks'
+import { ofFirst, type NewsItem } from '@shared/orderNews'
 import type {
   AccountSnapshot,
   AgentApproval,
@@ -249,17 +250,15 @@ const news = new OrderNews({
     const all = windows.all().filter((w) => !w.isDestroyed() && !reloading.has(w.webContents))
     ;(all.find((w) => w.isFocused()) ?? all[0])?.webContents.send(EVT.newsSound)
   },
-  open: (items) => {
-    news.dismiss(items.map((n) => n.id))
-    void showOrders(ordersOf(items))
-  }
+  open: (items) => void openNews(items)
 })
 let screenLocked = false
 
-/** One account's: that of the first. */
-const ordersOf = (items: { accountNumber: string; orderId: string }[]): OrdersToShow => {
-  const { accountNumber } = items[0]
-  return { accountNumber, orderIds: items.filter((n) => n.accountNumber === accountNumber).map((n) => n.orderId) }
+/** Shows one account's, that of the first; what another account has to say stays in the line. */
+function openNews(items: NewsItem[], from?: number) {
+  const shown = ofFirst(items)
+  news.dismiss(shown.map((n) => n.id))
+  return showOrders({ accountNumber: shown[0].accountNumber, orderIds: shown.map((n) => n.orderId) }, from)
 }
 
 /** asked for behind the lock: shown once it opens */
@@ -1047,8 +1046,7 @@ function registerIpc() {
   handle(IPC.openNews, async (e, ids: string[]) => {
     const items = news.state().items.filter((n) => ids.includes(n.id))
     if (!items.length || lock.isLocked) return
-    news.dismiss(ids)
-    await showOrders(ordersOf(items), e.sender.id)
+    await openNews(items, e.sender.id)
   })
   ipcMain.on(SEND.newsMute, (_e, muted: boolean) => news.mute(muted === true))
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))

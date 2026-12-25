@@ -1,10 +1,11 @@
-import { BrowserWindow, screen, shell, type Rectangle } from 'electron'
+import { BrowserWindow, screen, shell, type BaseWindow, type Rectangle } from 'electron'
 import { join } from 'node:path'
+import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
 import { EVT } from '@shared/ipc'
 import { LOOK_ARG, lookOf } from '@shared/looks'
 import type { PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
-import { store, type LayoutProfile, type WindowRecord } from './settings'
+import { store, type Closed, type LayoutProfile, type WindowRecord } from './settings'
 
 const DEFAULT_SEED: PanelSeed[] = [
   { component: 'watchlist' },
@@ -35,6 +36,11 @@ function visibleOnSomeDisplay(b: Rectangle): boolean {
 /** Smallest windows: several panels need a desk's room; one alone, a popout, works in less. */
 export const DESK_MIN = { width: 720, height: 480 }
 export const POPOUT_MIN = { width: 480, height: 380 }
+
+/** How many closed tabs and windows Reopen goes back. */
+const KEEP_CLOSED = 20
+
+const panelsIn = (layout: unknown) => (layout as { panels?: Record<string, { contentComponent?: string }> } | undefined)?.panels ?? {}
 
 /** The minimum for a window with this saved layout, or these panels to open. */
 function minimumFor(layout: unknown, seed: PanelSeed[] = []) {
@@ -74,6 +80,10 @@ interface Managed {
   /** runs while a move or resize is not read yet */
   settling?: NodeJS.Timeout
   seed?: PanelSeed[]
+  /** its desk is there and takes commands */
+  ready?: boolean
+  /** its last panel moved to another window: nothing to reopen */
+  movedBack?: boolean
 }
 
 export class WindowManager {
@@ -173,7 +183,7 @@ export class WindowManager {
     const m: Managed = {
       id,
       win,
-      record: { id, bounds, maximized: record?.maximized, fullscreen: record?.fullscreen, layout: record?.layout },
+      record: { id, bounds, maximized: record?.maximized, fullscreen: record?.fullscreen, layout: record?.layout, from: record?.from },
       track: () => {
         clearTimeout(m.settling)
         m.settling = undefined
@@ -231,7 +241,11 @@ export class WindowManager {
       this.windows.delete(id)
       this.byWebContents.delete(wcId)
       // A window the user closes is gone from the layout; on quit we keep everything.
-      if (!this.quitting) this.persist()
+      if (this.quitting) return
+      // The last one stays in the layout, and opens again by itself.
+      if (this.windows.size && !m.movedBack && Object.keys(panelsIn(m.record.layout)).length) this.keepClosed({ record: { ...m.record } })
+      this.persist()
+      this.tellMoveBack()
     })
 
     // External links open in the browser, never inside the app.
@@ -278,6 +292,8 @@ export class WindowManager {
   saveLayout(webContentsId: number, layout: unknown) {
     const m = this.byWebContents.get(webContentsId)
     if (!m) return
+    // Emptied, it closes: what it had last is what Reopen brings back.
+    if (this.windows.size > 1 && !Object.keys(panelsIn(layout)).length) return
     m.record.layout = layout
     // A second panel makes a popout a desk; back to one, it may shrink again.
     const min = minimumFor(layout)
@@ -306,13 +322,100 @@ export class WindowManager {
   withPanel(kind: PanelKind, from?: number): BrowserWindow | undefined {
     const all = [...this.windows.values()]
     const front = all.find((m) => m.win.webContents.id === from) ?? all.find((m) => m.win.isFocused()) ?? all[0]
-    const has = (m?: Managed) => Object.values((m?.record.layout as { panels?: Record<string, { contentComponent?: string }> } | undefined)?.panels ?? {}).some((p) => p.contentComponent === kind)
+    const has = (m?: Managed) => Object.values(panelsIn(m?.record.layout)).some((p) => p.contentComponent === kind)
     return (has(front) ? front : (all.find(has) ?? front))?.win
   }
 
-  addPanelToFocused(seed: PanelSeed) {
-    if (!this.windows.size) this.create(undefined, [seed])
-    else this.sendToFocused(EVT.addPanel, seed)
+  command(command: DeskCommand) {
+    this.sendToFocused(EVT.desk, command)
+  }
+
+  /** Only in the window in front: with none there, nothing closes unseen. */
+  closeTab(front: BaseWindow | undefined) {
+    if (front instanceof BrowserWindow) front.webContents.send(EVT.desk, { do: 'closeTab' } satisfies DeskCommand)
+  }
+
+  /** The window's desk has been drawn. */
+  ready(webContentsId: number) {
+    const m = this.byWebContents.get(webContentsId)
+    if (!m) return
+    m.ready = true
+    this.tellMoveBack()
+  }
+
+  popout(from: number, seed: PanelSeed, x: number, y: number, place?: PanelPlace) {
+    const window = this.byWebContents.get(from)?.id
+    const win = this.create(undefined, [seed], { x, y })
+    if (window) this.byWebContents.get(win.webContents.id)!.record.from = { window, component: seed.component, place }
+  }
+
+  /** The window `m` was moved out of; once that is closed, another. */
+  private homeOf(m: Managed): Managed | undefined {
+    const from = m.record.from
+    if (!from) return undefined
+    return this.windows.get(from.window) ?? [...this.windows.values()].find((o) => o !== m && !o.record.from) ?? [...this.windows.values()].find((o) => o !== m)
+  }
+
+  private tellMoveBack() {
+    for (const m of this.windows.values()) if (m.record.from && !m.win.isDestroyed()) m.win.webContents.send(EVT.canMoveBack, !!this.homeOf(m))
+  }
+
+  moveBack(webContentsId: number, seed: PanelSeed, alone: boolean): boolean {
+    const m = this.byWebContents.get(webContentsId)
+    const home = m && this.homeOf(m)
+    if (!m || !home?.ready) return false
+    const from = m.record.from!
+    this.show(home, { do: 'put', panel: { seed, place: from.component === seed.component && home.id === from.window ? from.place : undefined } })
+    if (alone) {
+      m.movedBack = true
+      m.win.close()
+    }
+    return true
+  }
+
+  private show(m: Managed, command: DeskCommand) {
+    if (m.win.isMinimized()) m.win.restore()
+    m.win.show()
+    m.win.webContents.send(EVT.desk, command)
+  }
+
+  askOther(webContentsId: number, kind: PanelKind, command: DeskCommand): boolean {
+    const m = [...this.byWebContents].find(([id, o]) => id !== webContentsId && o.ready && Object.values(panelsIn(o.record.layout)).some((p) => p.contentComponent === kind))?.[1]
+    if (m) this.show(m, command)
+    return !!m
+  }
+
+  panelClosed(webContentsId: number, panel: PlacedPanel, last: boolean) {
+    const m = this.byWebContents.get(webContentsId)
+    // The window closes with its last panel, and comes back with it.
+    if (!m || (last && this.windows.size > 1)) return
+    this.keepClosed({ window: m.id, panel })
+  }
+
+  private keepClosed(c: Closed) {
+    store.setClosed([...store.closed, c].slice(-KEEP_CLOSED))
+  }
+
+  /** The last closed tab or window again, with its settings. Asked again, the one before it. */
+  reopen() {
+    const closed = [...store.closed]
+    for (let c = closed.pop(); c; c = closed.pop()) {
+      if ('record' in c) {
+        // docking the screens may have brought it back by itself
+        if (this.windows.has(c.record.id)) continue
+        this.create(c.record)
+      } else {
+        const front = BrowserWindow.getFocusedWindow()
+        const m = this.windows.get(c.window) ?? (front && this.byWebContents.get(front.webContents.id)) ?? [...this.windows.values()][0]
+        if (c.panel.id && panelsIn(m?.record.layout)[c.panel.id]) continue
+        if (!m) this.create(undefined, [c.panel.seed])
+        // still opening: the next press brings it back
+        else if (!m.ready) return
+        else this.show(m, { do: 'put', panel: c.panel })
+      }
+      break
+    }
+    store.setClosed(closed)
   }
 
   private schedulePersist() {

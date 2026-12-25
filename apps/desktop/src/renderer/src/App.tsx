@@ -8,6 +8,7 @@ import {
   type IDockviewPanelProps,
   type SerializedDockview
 } from 'dockview-react'
+import type { PanelPlace } from '@shared/desk'
 import type { DesktopInit } from '@shared/desktop'
 import type { PanelKind, PanelSeed } from '@shared/types'
 import { tasty } from './api'
@@ -18,8 +19,12 @@ import { Icon, PanelId, PanelLink } from './components/common'
 import { LockScreen } from './components/LockScreen'
 import { LookDialog } from './components/LookDialog'
 import { ServerDialog } from './components/ServerDialog'
+import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { StatusBar } from './components/StatusBar'
+import { bringForward, covered, deskKeys, kindOf, runCommand } from './deskKeys'
 import { returnTo } from './dockLayout'
+import { closeMoved, placeOf, watchClosed } from './panelPlace'
+import { Box } from './store/box'
 import { lockBox, setLinked, showOrdersBox, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
@@ -122,7 +127,7 @@ let panelSeq = 0
 const newPanelId = (kind: string) => `${kind}-${Date.now().toString(36)}-${(panelSeq++).toString(36)}`
 
 function addPanel(api: DockviewApi, seed: PanelSeed, position?: Parameters<DockviewApi['addPanel']>[0]['position']) {
-  // a panel from another window brings its params, `kind` with them; a new chart is set up as the last one was
+  // a panel from another window brings its params, `kind` with them; a chart with none to copy is set up as the last one was
   const fresh = seed.component === 'chart' && !seed.params?.kind ? { setup: lastSetup.current } : undefined
   return api.addPanel({
     id: newPanelId(seed.component),
@@ -131,6 +136,31 @@ function addPanel(api: DockviewApi, seed: PanelSeed, position?: Parameters<Dockv
     params: { link: 'red', ...fresh, ...seed.params, kind: seed.component },
     position
   })
+}
+
+/**
+ * A new panel of this kind as a tab of `group`. A chart starts as a copy of the
+ * one beside it: in its group, else the one last in front, with all its settings.
+ */
+function newPanel(api: DockviewApi, kind: PanelKind, group = api.activeGroup) {
+  const charts = kind === 'chart' ? [group?.activePanel, ...(group?.panels ?? []), api.activePanel, ...api.panels].filter((p) => p && kindOf(p) === 'chart') : []
+  const beside = charts.find((p) => p!.group === group) ?? charts.find((p) => p!.api.isVisible) ?? charts[0]
+  return addPanel(api, { component: kind, params: beside && structuredClone(beside.params) }, group && { referenceGroup: group, direction: 'within' })
+}
+
+/** A panel with its settings, where it was if that is still there. */
+function putPanel(api: DockviewApi, seed: PanelSeed, place?: PanelPlace) {
+  const within = (g: DockviewApi['groups'][number], index?: number) => addPanel(api, seed, { referenceGroup: g, direction: 'within', index })
+  const own = api.groups.find((g) => g.id === place?.group)
+  if (own) return within(own, Math.min(place!.index, own.panels.length))
+  const beside = place?.beside
+  const next = api.groups.find((g) => g.id === beside?.group)
+  // A group made again keeps its name: the other tabs it had, and what stood beside it, find it by that.
+  const id = place?.group
+  if (!beside || (beside.group && !next)) return within(api.activeGroup ?? api.addGroup({ id, direction: 'right' }))
+  const panel = within(api.addGroup(next ? { id, referenceGroup: next, direction: beside.side } : { id, direction: beside.side }))
+  panel.group.api.setSize(beside.side === 'left' || beside.side === 'right' ? { width: place!.width } : { height: place!.height })
+  return panel
 }
 
 /** Lays out a new window. A desk's panels: side by side, the rest of its width to the middle. Says whether it was the desk. */
@@ -187,7 +217,11 @@ function keepWidths(api: DockviewApi) {
   /** the width a kind of panel last had beside the middle */
   const last = new Map<string, number>()
   let widest: string[] = []
+  /** a group made for a panel about to be put in it: the two are one change */
+  const halfway = () => docked().some((g) => !g.panels.length)
   api.onWillMutateLayout(() => {
+    // the others have no size while one fills the window: what they had before that counts
+    if (api.hasMaximizedGroup() || halfway()) return
     before = new Map(docked().map((g) => [g.id, { r: rect(g), panels: g.panels.length }]))
     const mid = middle()
     widest = mid.map((g) => g.id)
@@ -196,7 +230,7 @@ function keepWidths(api: DockviewApi) {
     for (const g of docked()) if (!isMiddle(g) && apart(rect(g), m)) for (const k of kindsOf(g)) last.set(k, g.width)
   })
   api.onDidMutateLayout(({ kind }) => {
-    if (!['add', 'remove', 'move', 'float'].includes(kind)) return
+    if (!['add', 'remove', 'move', 'float'].includes(kind) || api.hasMaximizedGroup() || halfway()) return
     const left = middle()
     const takes = widest.map((id) => left.find((g) => g.id === id)).find(Boolean) ?? left[0]
     if (!takes) return
@@ -253,56 +287,103 @@ function useFirstSymbol(newDesk: boolean) {
   }, [newDesk, linked, first])
 }
 
+/** this window was popped out, and the desk it came from (or another) is still open */
+const moveBackBox = new Box(false)
+
+/** What the + of a tab strip can add. By keyboard: arrows, Enter, and Escape or Tab out of it. */
+function AddMenu({ byKey, onPick, onClose }: { byKey: boolean; onPick: (kind: PanelKind) => void; onClose: () => void }) {
+  const menu = useRef<HTMLDivElement>(null)
+  const items = () => [...menu.current!.children] as HTMLElement[]
+  useEffect(() => (byKey ? items()[0] : menu.current)?.focus(), [byKey])
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const all = items()
+    const at = all.indexOf(document.activeElement as HTMLElement)
+    const to = { ArrowDown: (at + 1) % all.length, ArrowUp: at <= 0 ? all.length - 1 : at - 1, Home: 0, End: all.length - 1 }[e.key]
+    if (to !== undefined) all[to].focus()
+    else if (e.key === 'Enter' || e.key === ' ') all[at]?.click()
+    else if (e.key === 'Escape' || e.key === 'Tab') onClose()
+    else return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  return (
+    <div className="add-menu" role="menu" aria-label="Add panel" tabIndex={-1} ref={menu} onKeyDown={onKeyDown} onMouseLeave={onClose}>
+      {(Object.keys(PANELS) as PanelKind[]).map((k) => (
+        <div key={k} role="menuitem" tabIndex={-1} onMouseMove={(e) => e.currentTarget.focus({ preventScroll: true })} onClick={() => onPick(k)}>
+          {PANELS[k].title}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function HeaderActions(props: IDockviewHeaderActionsProps) {
-  const [open, setOpen] = useState(false)
+  const api = props.containerApi
+  const [menu, setMenu] = useState<'mouse' | 'keys' | null>(null)
+  const add = useRef<HTMLButtonElement>(null)
   /** its panel is all the window holds: moved out, it would leave an empty one behind */
-  const [alone, setAlone] = useState(props.containerApi.panels.length === 1)
+  const [alone, setAlone] = useState(api.panels.length === 1)
+  /** this group fills the window */
+  const [full, setFull] = useState(props.group.api.isMaximized())
+  const canMoveBack = moveBackBox.use()
   useEffect(() => {
-    const count = () => setAlone(props.containerApi.panels.length === 1)
+    const count = () => setAlone(api.panels.length === 1)
     count()
-    const added = props.containerApi.onDidAddPanel(count)
-    const removed = props.containerApi.onDidRemovePanel(count)
-    return () => (added.dispose(), removed.dispose())
-  }, [props.containerApi])
-  const moveTitle = props.activePanel?.api.component === 'ticket'
-    ? 'Move to a new window (clears the draft and unlinks the ticket)'
-    : 'Move to a new window (drag it to any monitor)'
-  const popout = (e: React.MouseEvent) => {
+    const listeners = [api.onDidAddPanel(count), api.onDidRemovePanel(count), api.onDidMaximizedGroupChange(() => setFull(props.group.api.isMaximized()))]
+    return () => listeners.forEach((l) => l.dispose())
+  }, [api, props.group])
+  const isTicket = props.activePanel?.api.component === 'ticket'
+  const moveTitle = canMoveBack
+    ? `Move back${isTicket ? ' (clears the draft)' : ''}`
+    : isTicket
+      ? 'Move to a new window (clears the draft and unlinks the ticket)'
+      : 'Move to a new window (drag it to any monitor)'
+  const move = async (e: React.MouseEvent) => {
     const panel = props.group.activePanel
     // the second click of a double click was meant for what the first one closed: a dialog over this button
     if (!panel || e.detail > 1) return
-    const component = panel.api.component as PanelKind
+    // the place it has among the others, not the whole window
+    if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
+    const component = kindOf(panel)
     // The draft and its review are local. Following the old link here would
     // create a different order for the same symbol in the new window.
     const seed: PanelSeed = component === 'ticket'
       ? { component, params: { link: 'none' } }
       : { component, title: panel.title, params: { ...panel.params } }
-    void tasty.popout(seed, e.screenX, e.screenY).then(() => panel.api.close())
+    if (!canMoveBack) await tasty.popout(seed, e.screenX, e.screenY, placeOf(api, panel))
+    // its last panel takes the window with it
+    else if (!(await tasty.moveBack(seed, api.panels.length === 1)) || api.panels.length === 1) return
+    closeMoved(panel)
+  }
+  const close = () => {
+    // the focus goes back only when it was in the menu: a click elsewhere has it by now
+    if (document.activeElement?.closest('.add-menu')) add.current?.focus()
+    setMenu(null)
   }
   return (
-    <div className="dv-actions">
-      <button className="icon" title="Add panel" aria-label="Add panel" onClick={() => setOpen((o) => !o)}>
-        <Icon name="plus" />
-      </button>
-      {!alone && (
-        <button className="icon" title={moveTitle} aria-label="Move to a new window" onClick={popout}>
-          <Icon name="popout" />
+    <div className="dv-actions" onBlur={(e) => menu && !e.currentTarget.contains(e.relatedTarget) && setMenu(null)}>
+      {full && (
+        <button className="icon" title="Put the other panels back (⌥↩, or double-click the tab)" aria-label="Put the other panels back" onClick={() => api.exitMaximizedGroup()}>
+          <Icon name="putback" />
         </button>
       )}
-      {open && (
-        <div className="add-menu" onMouseLeave={() => setOpen(false)}>
-          {(Object.keys(PANELS) as PanelKind[]).map((k) => (
-            <div
-              key={k}
-              onClick={() => {
-                setOpen(false)
-                addPanel(props.containerApi, { component: k }, { referenceGroup: props.group, direction: 'within' })
-              }}
-            >
-              {PANELS[k].title}
-            </div>
-          ))}
-        </div>
+      <button className="icon" title="Add panel" aria-label="Add panel" aria-haspopup="menu" aria-expanded={!!menu} ref={add} onClick={(e) => setMenu(menu ? null : e.detail ? 'mouse' : 'keys')}>
+        <Icon name="plus" />
+      </button>
+      {(canMoveBack || !alone) && (
+        <button className="icon" title={moveTitle} aria-label={canMoveBack ? 'Move back' : 'Move to a new window'} onClick={(e) => void move(e)}>
+          <Icon name={canMoveBack ? 'moveback' : 'popout'} />
+        </button>
+      )}
+      {menu && (
+        <AddMenu
+          byKey={menu === 'keys'}
+          onClose={close}
+          onPick={(kind) => {
+            setMenu(null)
+            newPanel(api, kind, props.group)
+          }}
+        />
       )}
     </div>
   )
@@ -323,6 +404,7 @@ export function App({ init }: { init: DesktopInit }) {
   const [connectionDialog, setConnectionDialog] = useState<'initial' | 'prompt' | 'manual' | 'closed'>('initial')
   const [showAgents, setShowAgents] = useState(false)
   const [showLooks, setShowLooks] = useState(false)
+  const [showShortcuts, setShowShortcuts] = useState(false)
   const [newDesk, setNewDesk] = useState(false)
   useFirstSymbol(newDesk)
 
@@ -333,10 +415,24 @@ export function App({ init }: { init: DesktopInit }) {
 
   useEffect(
     () =>
-      tasty.on('addPanel', (seed) => {
+      tasty.on('desk', (c) => {
         const api = apiRef.current
         if (!api || lockBox.get()?.locked) return
-        addPanel(api, seed, api.activeGroup ? { referenceGroup: api.activeGroup, direction: 'within' } : undefined)
+        if (c.do === 'put') putPanel(api, c.panel.seed, c.panel.place)
+        else if (c.do === 'shortcuts') setShowShortcuts((on) => on || !covered())
+        else void runCommand(api, c, (kind) => newPanel(api, kind))
+      }),
+    []
+  )
+  useEffect(() => tasty.on('canMoveBack', (can) => moveBackBox.set(can)), [])
+  // An order put in a ticket here is seen, also when another panel fills the window or is in front of it.
+  useEffect(
+    () =>
+      tasty.on('stage', (o) => {
+        const api = apiRef.current
+        if (!api || (o.color === 'none' && !document.hasFocus())) return
+        const tickets = api.panels.filter((p) => kindOf(p) === 'ticket' && (p.params?.link ?? 'red') === o.color)
+        if (tickets.length && !tickets.some((p) => p.api.isVisible && !api.hasMaximizedGroup())) bringForward(api, tickets[0])
       }),
     []
   )
@@ -383,6 +479,12 @@ export function App({ init }: { init: DesktopInit }) {
       nameWindow()
       api.onDidActivePanelChange(nameWindow)
       keepWidths(api)
+      watchClosed(api, (panel, last) => {
+        tasty.panelClosed(panel, last)
+        // Reopen, however soon, must find it gone from here
+        queueMicrotask(() => tasty.saveLayout(api.toJSON()))
+      })
+      deskKeys(api, dockRef.current!)
       // More groups side by side than the window has room for: the desk scrolls, none is out of reach.
       const fit = () => {
         dockRef.current!.style.minWidth = `${api.minimumWidth}px`
@@ -419,6 +521,7 @@ export function App({ init }: { init: DesktopInit }) {
         )}
         {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
         {showLooks && <LookDialog onClose={() => setShowLooks(false)} />}
+        {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
         <AgentApprovalPrompt />
       </div>
       <LockScreen />

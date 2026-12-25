@@ -1,8 +1,9 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { PanelPlace, PlacedPanel } from '@shared/desk'
 import type { LockSettings } from '@shared/desktop'
-import type { Settings, Watchlist } from '@shared/types'
+import type { PanelKind, Settings, Watchlist } from '@shared/types'
 import { asLook, type Look } from '@shared/looks'
 import { readBook, type NewsBook } from '@shared/orderNews'
 import { readResults, type OrderResult } from '@shared/results'
@@ -14,7 +15,12 @@ export interface WindowRecord {
   maximized?: boolean
   fullscreen?: boolean
   layout?: unknown
+  /** the window its panel was moved out of, and where it was there */
+  from?: { window: string; component: PanelKind; place?: PanelPlace }
 }
+
+/** What Reopen brings back: a tab with the window it was in, or a whole window. */
+export type Closed = { window: string; panel: PlacedPanel } | { record: WindowRecord }
 
 export interface LayoutProfile {
   updatedAt: number
@@ -38,6 +44,8 @@ interface StateFile {
   ownLists?: Watchlist[]
   /** keyed by display-configuration fingerprint */
   layouts: Record<string, LayoutProfile>
+  /** the last closed tabs and windows, newest last */
+  closed?: Closed[]
   server?: ServerRecord
   /** order actions of this computer, to any server, whose order has not ended or whose result is not known and seen yet */
   sent?: SentAction[]
@@ -97,6 +105,7 @@ class Store {
       settings: { ...DEFAULT_SETTINGS, ...settings },
       ownLists: parsed.ownLists ?? watchlists,
       layouts: parsed.layouts ?? {},
+      closed: Array.isArray(parsed.closed) ? parsed.closed : [],
       server: parsed.server && (server as ServerRecord),
       sent: [...readSent(old).map((a) => ({ ...a, serverId: server.serverId })), ...readSent(parsed.sent)],
       failed: readResults(parsed.failed),
@@ -231,6 +240,15 @@ class Store {
 
   setLayoutProfile(key: string, profile: LayoutProfile) {
     this.state.layouts[key] = profile
+    this.scheduleSave()
+  }
+
+  get closed(): Closed[] {
+    return this.state.closed ?? []
+  }
+
+  setClosed(closed: Closed[]) {
+    this.state.closed = closed
     this.scheduleSave()
   }
 

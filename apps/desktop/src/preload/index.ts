@@ -42,8 +42,9 @@ const events: Record<string, string> = {
   stageTaken: EVT.stageTaken,
   settings: EVT.settings,
   look: EVT.look,
-  addPanel: EVT.addPanel,
   undo: EVT.undo,
+  desk: EVT.desk,
+  canMoveBack: EVT.canMoveBack,
   dockLayout: EVT.dockLayout,
   windowVisible: EVT.windowVisible,
   agentStatus: EVT.agentStatus,
@@ -72,8 +73,11 @@ const api: TastyApi = {
   // while its bundles load, before any status listener exists.
   init: () => invoke(IPC.init),
   saveLayout: (layout) => ipcRenderer.send(IPC.saveLayout, layout),
-  popout: (seed, x, y) => invoke(IPC.popout, seed, x, y),
+  popout: (seed, x, y, place) => invoke(IPC.popout, seed, x, y, place),
   newWindow: () => invoke(IPC.newWindow),
+  moveBack: (seed, alone) => invoke(IPC.moveBack, seed, alone),
+  askOtherWindow: (kind, command) => invoke(IPC.askOtherWindow, kind, command),
+  panelClosed: (panel, last) => ipcRenderer.send(SEND.panelClosed, panel, last),
 
   status: () => invoke(IPC.status),
   settings: () => invoke(IPC.settingsGet),

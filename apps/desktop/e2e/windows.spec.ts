@@ -153,7 +153,7 @@ test('locked windows ignore menu shortcuts and incoming panel commands until Spa
   a = await launch()
   await expectConnected(a.page)
   const shortcut = (key: string) => a.app.evaluate(({ Menu }, key) => {
-    const item = Menu.getApplicationMenu()!.items.flatMap((m) => m.submenu?.items ?? []).find((i) => i.accelerator === 'CmdOrCtrl+' + key)!
+    const item = Menu.getApplicationMenu()!.items.flatMap((m) => m.submenu?.items ?? []).find((i) => i.accelerator === ('CmdOrCtrl+' + key).replace('CmdOrCtrl+Shift+', 'Shift+CmdOrCtrl+'))!
     if (item.enabled) item.click()
   }, key)
   const [other] = await Promise.all([a.app.waitForEvent('window'), shortcut('N')])
@@ -166,17 +166,18 @@ test('locked windows ignore menu shortcuts and incoming panel commands until Spa
     await expect(page.locator('.lock-screen')).toBeVisible()
     await page.keyboard.press('Escape')
     await page.keyboard.press('ControlOrMeta+Enter')
-    await (await a.app.browserWindow(page)).evaluate((w, channel) => w.webContents.send(channel, { component: 'chart' }), EVT.addPanel)
+    await (await a.app.browserWindow(page)).evaluate((w, channel) => w.webContents.send(channel, { do: 'put', panel: { seed: { component: 'chart' } } }), EVT.desk)
   }
-  await shortcut('5')
-  await shortcut('N')
+  for (const key of ['5', 'N', 'W', 'J', '/', 'Shift+T']) await shortcut(key)
   for (const page of pages) await expect(page.locator('.lock-screen')).toBeVisible()
   await other.keyboard.press('Space')
   for (const page of pages) await expect(page.locator('.lock-screen')).toHaveCount(0)
   expect(await tabs()).toEqual(before)
   expect(a.app.windows()).toHaveLength(2)
+  // the window in front has no such panel, but another has: that one is shown, and nothing is added
   await shortcut('5')
-  await expect.poll(async () => (await tabs()).reduce((sum, n) => sum + n)).toBe(before[0] + before[1] + 1)
+  await expect(a.page.locator('.dv-active-group .dv-active-tab')).toHaveText('Positions')
+  expect(await tabs()).toEqual(before)
 })
 
 /**
@@ -303,7 +304,7 @@ test('docking again reopens a window closed on the laptop, once, also when the s
 test('a ticket opened on the laptop takes the place of the one closed there, with its order still on its way', async () => {
   const { docked } = await undocked('wait')
   await closeTab('Ticket')
-  await (await a.app.browserWindow(a.page)).evaluate((w, channel) => w.webContents.send(channel, { component: 'ticket' }), EVT.addPanel)
+  await (await a.app.browserWindow(a.page)).evaluate((w, channel) => w.webContents.send(channel, { do: 'put', panel: { seed: { component: 'ticket' } } }), EVT.desk)
   const ticket = panel(a.page, 'ticket')
   await pickSymbol(ticket, 'AAPL')
   await ticket.locator('label', { hasText: 'Quantity' }).locator('input').fill('3')

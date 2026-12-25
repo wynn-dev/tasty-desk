@@ -151,6 +151,24 @@ async function findSymbols(q: string): Promise<Hit[]> {
   return (first ? [first, ...found.filter((h) => h.symbol !== first.symbol)] : found).slice(0, 8)
 }
 
+/** Where the focus was when typing went into a symbol box by itself. */
+let typedFrom: { box: HTMLInputElement; back: HTMLElement | null } | undefined
+
+/** Puts the focus in a panel's symbol box for the key being pressed, which then lands there. */
+export function typeInto(box: HTMLInputElement) {
+  typedFrom = { box, back: document.activeElement as HTMLElement | null }
+  box.focus({ preventScroll: true })
+}
+
+/** That text was entered or given up: the keys work again where they did. Never on a button, which the next Enter would press. */
+function endTyping(box: HTMLInputElement | null) {
+  const from = typedFrom
+  typedFrom = undefined
+  if (!box || from?.box !== box || document.activeElement !== box) return
+  box.blur()
+  if (from.back?.isConnected && !from.back.closest('button, a, .dv-tab')) from.back.focus({ preventScroll: true })
+}
+
 /**
  * Symbol picker. Enter takes the highlighted row, and nothing else; with no
  * rows on screen for the current text it resolves exactly that text. An
@@ -158,6 +176,8 @@ async function findSymbols(q: string): Promise<Hit[]> {
  * entered, shown (`initial`, `selection`) or picked in the panel's link group,
  * unless `keepAll` is set. A symbol the panel gets from elsewhere never mixes
  * with typing: text being typed stays, and any other text is replaced whole.
+ * Text that was not entered goes with Escape, or once the box is left: it then
+ * names what the panel shows.
  */
 export function SymbolInput({
   onResolve,
@@ -204,6 +224,8 @@ export function SymbolInput({
   const typing = useRef(false)
   /** the panel's symbol changed under this typing; the box shows it once left */
   const missed = useRef(false)
+  /** what an Enter here put in the panel before its lookup answered (`onLookup`): the panel shows that, not `initial` */
+  const entered = useRef<string>(undefined)
 
   /** Close the list and drop any search still on its way: rows on screen always belong to the current text. */
   const closeHits = () => {
@@ -221,12 +243,13 @@ export function SymbolInput({
   }
 
   const showPanelSymbol = () => {
-    missed.current = false
+    typing.current = missed.current = false
     supersede()
-    show(initial ?? '')
+    show(entered.current ?? initial ?? '')
   }
 
   useEffect(() => {
+    entered.current = undefined
     if (typing.current) missed.current = true
     else showPanelSymbol()
   }, [initial, selection])
@@ -260,13 +283,14 @@ export function SymbolInput({
     const my = ++submitSeq.current
     const newest = startPick(link)
     const failed = onLookup?.(v)
+    if (onLookup) entered.current = v
     const dropped = () => {
       if (keepAll) return false
       if (my !== submitSeq.current) return true
       if (newest()) return false
       // Another panel picked after this Enter: show the panel's symbol again.
-      supersede()
-      show(initial ?? '')
+      entered.current = undefined
+      showPanelSymbol()
       return true
     }
     closeHits()
@@ -281,8 +305,13 @@ export function SymbolInput({
       shown.current = inst.symbol
       setText((t) => (t === said ? nameOfSymbol(inst.symbol) : t))
       onResolve(inst)
+      endTyping(box.current)
     } catch (e) {
-      if (!dropped()) setErr(cleanError(e))
+      if (!dropped()) {
+        // the box was left meanwhile: it names what the panel shows, and the message what did not load
+        if (!keepAll && !box.current?.matches(':focus')) showPanelSymbol()
+        setErr(cleanError(e))
+      }
       failed?.(newest() ? cleanError(e) : undefined)
     } finally {
       if (my === submitSeq.current) setBusy(false)
@@ -310,8 +339,9 @@ export function SymbolInput({
         }}
         onBlur={() => {
           closeHits()
+          // an Enter being looked up goes on, and names the panel once it is known
+          if (!busy && initial !== undefined && (typing.current || !text || err || missed.current)) showPanelSymbol()
           typing.current = false
-          if (missed.current) showPanelSymbol()
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' && hits.length) {
@@ -322,8 +352,10 @@ export function SymbolInput({
             setHi((h) => Math.max(0, h - 1))
           } else if (e.key === 'Enter') void submit(hits[hi]?.symbol ?? text)
           else if (e.key === 'Escape') {
-            closeHits()
-            setErr(null)
+            // what an Enter put in the ticket is its symbol already, and goes on being looked up
+            if (busy && entered.current !== undefined) closeHits()
+            else showPanelSymbol()
+            endTyping(e.currentTarget)
           }
         }}
       />
@@ -352,6 +384,8 @@ const ICONS: Record<string, string> = {
   minus: 'M3 8h10',
   close: 'M4 4l8 8M12 4l-8 8',
   popout: 'M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5',
+  moveback: 'M7.5 4.5v4h4M7.5 8.5L13 3M11 9.5V13H3V5h2.5',
+  putback: 'M9.5 3v3.5H13M6.5 13V9.5H3M9.5 6.5L13 3M6.5 9.5L3 13',
   trash: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5',
   chevron: 'M4 6l4 4 4-4',
   check: 'M3.5 8.5l3 3 6-7',

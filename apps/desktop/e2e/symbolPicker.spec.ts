@@ -142,6 +142,32 @@ test('a slow answer to an earlier Enter never replaces a later symbol', async ()
   await expect(ticket.input).toHaveValue('MSFT')
 })
 
+test('a box that was left names what its panel shows, also when the lookup fails later', async () => {
+  const { page, chart, ticket, release } = await start({ resolve: ['ABCD', 'MSFT'] })
+  await chart.input.fill('APPL')
+  await chart.input.press('Enter')
+  await expect(chart.alert).toHaveText('Unknown symbol APPL')
+  await expect(chart.input).toHaveValue('APPL')
+  await page.locator('.tdc-chart').click()
+  await expect(chart.input).toHaveValue('SPY')
+  await expect(chart.alert).toHaveCount(0)
+  await chart.input.fill('ABCD')
+  await chart.input.press('Enter')
+  await page.locator('.tdc-chart').click()
+  await release('resolve ABCD')
+  await expect(chart.input).toHaveAttribute('title', 'Unknown symbol ABCD')
+  await expect(chart.input).toHaveValue('SPY')
+  // The ticket is for what was entered from the Enter on: Escape changes neither its order nor its name.
+  await ticket.input.fill('MSFT')
+  await ticket.input.press('Enter')
+  await ticket.input.press('Escape')
+  await expect(ticket.input).toHaveValue('MSFT')
+  await release('resolve MSFT')
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.input).toHaveValue('MSFT')
+  await expect(chart.input).toHaveValue('MSFT')
+})
+
 test('arrow keys, mouse and Escape', async () => {
   const { page, ticket, watchlist } = await start()
   // A list that opens under a resting pointer keeps its first row highlighted.
@@ -166,13 +192,10 @@ test('arrow keys, mouse and Escape', async () => {
   await ticket.input.hover()
   await page.mouse.up()
   await expect(ticket.hits).toHaveCount(2)
-  // Escape closes the list; Enter is then the text again.
+  // Escape gives the typing up: the box names what the ticket shows.
   await ticket.input.press('Escape')
   await expect(ticket.hits).toHaveCount(0)
-  await ticket.input.press('Enter')
-  await expect(ticket.input).toHaveValue('AAP')
-  await expect(ticket.legs).toContainText('AAP')
-  await expect(ticket.legs).not.toContainText('AAPL')
+  await expect(ticket.input).toHaveValue('SPY')
   // A click takes the clicked row, here into the watchlist.
   await watchlist.input.fill('FED')
   await watchlist.hits.filter({ hasText: 'FDX' }).click()

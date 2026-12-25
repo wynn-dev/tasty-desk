@@ -48,10 +48,12 @@ export function closeItem(link: LinkColor, symbol: string): MenuItem | false {
   const p = accountBox.get().positions.find((x) => x.symbol === symbol)
   return !!p?.quantity && closeThis(p, link)
 }
+/** Not confirmed since the connection came back: how much is held, and which way, may be otherwise by now. */
+export const cached = (p: Position) => !freshnessBox.get().live || !!p.stale
 export const closeThis = (p: Position, link: LinkColor): MenuItem => ({
   label: 'Close position in ticket',
   hint: `${p.quantity > 0 ? 'sell' : 'buy'} ${fmtQty(Math.abs(p.quantity))}`,
-  disabled: !freshnessBox.get().live || p.stale ? 'Waiting for live account data: a cached position cannot be closed from here' : undefined,
+  disabled: cached(p) ? 'Waiting for live account data: a cached position cannot be closed from here' : undefined,
   act: () => fillTicket(closeOrder(p, link))
 })
 
@@ -87,6 +89,10 @@ export async function showIn(kind: PanelKind, link: LinkColor, symbol: string) {
   }
 }
 
+/** What to show for a contract: its underlying, but a future itself, as its product (/ES) is the front month. */
+export const shownFor = (c: { symbol?: string; instrumentType: string } | undefined, underlying: string) =>
+  c?.symbol && (c.instrumentType.startsWith('Future') || !underlying) ? c.symbol : underlying
+
 /** Chart, and option chain where there is one, of what `symbol` is about: an option's underlying. */
 export function showItems(link: LinkColor, symbol: string): MenuItem[] {
   const about = underlyingSymbol(symbol)
@@ -97,8 +103,10 @@ export function showItems(link: LinkColor, symbol: string): MenuItem[] {
 
 export const copyItem = (symbol: string): MenuItem => ({ label: isOption(instrumentTypeOfSymbol(symbol)) ? 'Copy option symbol' : 'Copy symbol', act: () => tasty.copyText(symbol) })
 
-async function addTo(list: string, i: Instrument) {
+/** Without a streamer symbol it is looked up first: a future's product (/ES) has no quotes of its own. */
+async function addTo(list: string, item: Instrument) {
   try {
+    const i = item.streamerSymbol ? item : await tasty.resolve(item.symbol)
     await tasty.editWatchlists({ op: 'add', list, item: { symbol: i.symbol, instrumentType: i.instrumentType, streamerSymbol: i.streamerSymbol } })
     notice(`${nameOfSymbol(i.symbol)} is in ${list} now.`, undefined, true)
   } catch (e) {

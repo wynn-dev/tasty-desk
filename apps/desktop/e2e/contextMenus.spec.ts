@@ -890,6 +890,9 @@ test('a position that is gone, or only a cached one, cannot be closed from its m
   await a.server.stop()
   await expect(item(page, 'Close position in ticket')).toHaveAttribute('aria-disabled', 'true')
   await expect(menu(page)).toContainText('Waiting for live account data: a cached position cannot be closed from here')
+  // which way adding goes is not known either
+  await expect(item(page, 'Add to position in ticket')).toHaveAttribute('aria-disabled', 'true')
+  await expect(menu(page)).toContainText('Waiting for live account data: this position may have changed')
   await page.keyboard.press('Escape')
   await watchMenu(page, 'AAPL')
   await expect(item(page, 'Close position in ticket')).toHaveAttribute('aria-disabled', 'true')
@@ -923,6 +926,61 @@ test('a watchlist menu is about its symbol while the list changes under it', asy
   await watchMenu(page, left)
   await item(page, 'Add to watchlist Tech').click()
   await expect(said(page)).toHaveText(`${left} is in Tech now.`)
+})
+
+test('a symbol is removed from the list its menu was opened in, also when the panel shows another by then', async () => {
+  const page = await open()
+  const main = await listed(page)
+  await editLists(page, { op: 'create', list: 'Tech' })
+  const which = panel(page, 'watchlist').locator('select').first()
+  await which.selectOption('Tech')
+  await editLists(page, { op: 'delete', list: 'Tech' })
+  await expect.poll(() => listed(page)).toEqual(main)
+  await watchMenu(page, 'QQQ')
+  await editLists(page, { op: 'create', list: 'Tech' })
+  await editLists(page, { op: 'add', list: 'Tech', item: { symbol: 'QQQ', instrumentType: 'Equity', streamerSymbol: 'QQQ' } })
+  await expect.poll(() => listed(page)).toEqual(['QQQ'])
+  await item(page, 'Remove from Main').click()
+  await which.selectOption('Main')
+  await expect.poll(() => listed(page)).toEqual(main.filter((s) => s !== 'QQQ'))
+  await which.selectOption('Tech')
+  await expect.poll(() => listed(page)).toEqual(['QQQ'])
+})
+
+test('a future is charted as the contract held, and its group is watched as one with prices', async () => {
+  const page = await open()
+  const front = await page.evaluate(async () => (await (window as any).tasty.resolve('/ES')).symbol as string)
+  const [, month, year] = front.match(/^\/ES([HMUZ])(\d)$/)!
+  const later = `/ES${month === 'Z' ? `H${(Number(year) + 1) % 10}` : `${'HMUZ'['HMUZ'.indexOf(month!) + 1]}${year}`}`
+  await placeOrder(page, { ...buy(later, 9000), legs: [{ instrumentType: 'Future', symbol: later, quantity: 1, action: 'Buy' }] })
+  await heldRow(page, later).click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, `Chart ${later}`).click()
+  await expect(panel(page, 'chart').locator('.symbol-input input').first()).toHaveValue(later)
+  await expect(panel(page, 'ticket').locator('.symbol-input input').first()).toHaveValue(later)
+
+  await panel(page, 'positions').locator('.group-row', { hasText: '/ES' }).click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Add to watchlist Main').click()
+  await expect(said(page)).toHaveText(`${front} is in Main now.`)
+  await expect.poll(() => watchGrid(page).evaluate((el: any, s) => el.__grid.getRow(s)?.bid, front)).toMatch(/\d/)
+})
+
+test('by keyboard: without a link, a row of the watchlist is marked for its menu and nothing else follows', async () => {
+  const page = await open()
+  await mouseAway(page)
+  const watch = panel(page, 'watchlist')
+  await watch.locator('.link-dot, .link-picker button').first().click()
+  await page.locator('.link-menu .link-none').click()
+  const shown = await panel(page, 'chart').locator('.symbol-input input').first().inputValue()
+  await watch.locator('.grid-scroll').focus()
+  for (const symbol of (await listed(page)).slice(0, 3)) {
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Shift+F10')
+    await expect(menu(page).locator('.ctx-title b')).toHaveText(symbol)
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Meta+c')
+    await expect.poll(copied).toMatch(new RegExp(`^${symbol}\\t`))
+  }
+  await expect(panel(page, 'chart').locator('.symbol-input input').first()).toHaveValue(shown)
 })
 
 test('both tables copy what they show, and a heading hides its column', async () => {

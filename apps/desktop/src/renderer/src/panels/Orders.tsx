@@ -8,7 +8,7 @@ import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, PriceEffect, TimeInForce } from '@shared/types'
-import { showItems } from '../actions'
+import { showItems, shownFor } from '../actions'
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { AskDismiss } from '../components/AskDismiss'
@@ -306,7 +306,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
         working && o.cancellable && { label: 'Cancel order…', disabled: noChanges, danger: true, act: cancelThis },
         working && !!o.complexOrderId && { label: 'Cancel the whole bracket…', disabled: noChanges, danger: true, act: cancelBracket },
         'line',
-        ...showItems(link, o.underlying),
+        ...showItems(link, shownFor(o.legs[0], o.underlying)),
         'line',
         { label: 'Copy order number', act: () => tasty.copyText(o.id) },
         ...copyTableItems(row)

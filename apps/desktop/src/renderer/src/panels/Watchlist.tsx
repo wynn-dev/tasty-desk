@@ -86,7 +86,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       return false
     }
   }
-  const removeSymbol = (item: WatchItem) => current && void edit({ op: 'remove', list: current.name, symbol: item.symbol })
+  const removeSymbol = (item: WatchItem, list = current?.name) => list !== undefined && void edit({ op: 'remove', list, symbol: item.symbol })
   const add = (inst: Instrument) => void edit({ op: 'add', list: current?.name ?? 'Main', item: toItem(inst) })
 
   useEffect(() => {
@@ -133,6 +133,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   }
 
   // Keep latest props in refs so canvas loop never tears down on selection changes.
+  /** the picked symbol; without a link, the one marked by keyboard */
   const selectedSymRef = useRef(linked?.symbol)
   const redrawRef = useRef<() => void>(() => {})
 
@@ -141,7 +142,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       selectedSymRef.current = linked?.symbol
       redrawRef.current()
     }
-  }, [linked?.symbol])
+  }, [linked?.symbol, params.link])
 
   const columnsRef = useRef(columns)
   const relayoutRef = useRef<() => void>(() => {})
@@ -180,7 +181,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           ...showItems(params.link, symbol),
           'line',
           watchItem(instrument, list),
-          { label: `Remove from ${list}`, disabled: now.locked, act: () => shown.current.removeSymbol(item) },
+          { label: `Remove from ${list}`, disabled: now.locked, act: () => shown.current.removeSymbol(item, list) },
           'line',
           copyItem(symbol),
           ...copyItems(() => cells(item), table)
@@ -191,7 +192,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   const menuRef = useRef(onMenu)
   menuRef.current = onMenu
 
-  /** ↑ and ↓ pick the row above or below the picked one, as a click on it would; from no row, the first or the last. */
+  /** ↑ and ↓ pick the row above or below the picked one, as a click on it would; from no row, the first or the last. Without a link they only mark it, for its menu and ⌘C. */
   const onKey = (e: React.KeyboardEvent) => {
     if (e.metaKey && e.key === 'c' && !e.altKey && !e.ctrlKey && !e.shiftKey) {
       const picked = items.find((i) => i.symbol === selectedSymRef.current)
@@ -199,14 +200,16 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       return
     }
     if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
-    // Without a link no row is ever picked: the keys scroll.
-    if (params.link === 'none' || !items.length) return
+    if (!items.length) return
     e.preventDefault()
     const down = e.key === 'ArrowDown'
     const at = items.findIndex((i) => i.symbol === selectedSymRef.current)
     const r = at < 0 ? (down ? 0 : items.length - 1) : Math.min(items.length - 1, Math.max(0, at + (down ? 1 : -1)))
     showRow(r)
-    if (r !== at) pickRow(items[r])
+    if (r === at) return
+    if (params.link !== 'none') return pickRow(items[r])
+    selectedSymRef.current = items[r].symbol
+    redrawRef.current()
   }
   /** The whole row comes into view, below the heading. */
   const showRow = (r: number) => {

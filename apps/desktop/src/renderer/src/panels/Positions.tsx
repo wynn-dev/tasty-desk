@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { nameOf } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
 import { newYorkDate } from '@tasty-desk/core/pnl'
-import { bare, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
+import { bare, cached, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, shownFor, watchItem } from '../actions'
 import { ActButton } from '../components/ActButton'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
@@ -260,9 +260,9 @@ export function Positions({ params, update }: PanelProps) {
         detail: `${long ? 'long' : 'short'} ${fmtQty(Math.abs(p.quantity))}`,
         items: [
           closeThis(p, params.link),
-          { label: 'Add to position in ticket', hint: long ? 'buy' : 'sell', act: () => fillNew(params.link, instrument, long ? 'buy' : 'sell') },
+          { label: 'Add to position in ticket', hint: long ? 'buy' : 'sell', disabled: cached(p) ? 'Waiting for live account data: this position may have changed' : undefined, act: () => fillNew(params.link, instrument, long ? 'buy' : 'sell') },
           'line',
-          ...showItems(params.link, p.underlying || p.symbol),
+          ...showItems(params.link, shownFor(p, p.underlying)),
           watchItem(instrument),
           'line',
           copyItem(p.symbol),
@@ -275,7 +275,7 @@ export function Positions({ params, update }: PanelProps) {
     openMenu(e, () =>
       !accountBox.get().positions.some((p) => (p.underlying || p.symbol) === underlying)
         ? `${underlying} is no longer among your positions.`
-        : { title: underlying, items: [...showItems(params.link, underlying), watchItem(bare(underlying)), 'line', copyItems(() => [], table)[1]] }
+        : { title: underlying, items: [...showItems(params.link, underlying), watchItem(bare(underlying, undefined, '')), 'line', copyItems(() => [], table)[1]] }
     )
   const onHeadMenu = (e: MouseEvent, c?: PositionColumn) => {
     const at = e.currentTarget

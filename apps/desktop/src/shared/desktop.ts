@@ -2,6 +2,7 @@
 // protocol types live in @tasty-desk/core and @tasty-desk/protocol.
 import type { UserStateEntry } from '@tasty-desk/protocol'
 import type { Look } from './looks'
+import type { NewsItem } from './orderNews'
 import type { OrderResult } from './results'
 import type { WatchlistsView } from './watchlists'
 import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
@@ -38,6 +39,18 @@ export interface Freshness {
   asOf?: number
 }
 
+/** Fills, rejections and ends told and not clicked yet, and whether they are told without a sound. */
+export interface NewsState {
+  items: NewsItem[]
+  muted: boolean
+}
+
+/** Orders to bring into view, by the row each has in the Orders panel. */
+export interface OrdersToShow {
+  accountNumber: string
+  orderIds: string[]
+}
+
 /** Everything a window needs for its first frame, in one IPC round trip. */
 export interface BootState {
   status: ConnectionStatus
@@ -54,6 +67,7 @@ export interface BootState {
   lock: LockState
   /** what came of the orders, changes and cancels sent from this app */
   results: OrderResult[]
+  news: NewsState
   /** an order action could not be written to disk, and still is not */
   unsaved: boolean
   /** e2e only: expose test handles in the renderer */

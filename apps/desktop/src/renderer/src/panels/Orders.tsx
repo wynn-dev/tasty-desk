@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { isDone, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { contractOf, doubtText, orderListNotice, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
@@ -13,16 +13,18 @@ import { ActButton } from '../components/ActButton'
 import { AskDismiss } from '../components/AskDismiss'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
-import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
+import { cleanError, Empty, LinkPicker, PanelId, Seg, Toolbar } from '../components/common'
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtFill, fmtLeft, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
-import { linkTo, putIntent, useAccount, useIntents, useLacks, useOffline, useSettings, useStatus, useStop } from '../store/app'
+import { linkTo, putIntent, showOrdersBox, useAccount, useIntents, useLacks, useOffline, useSettings, useStatus, useStop } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
 export interface OrdersParams extends BaseParams {
   filter?: 'working' | 'filled' | 'all'
 }
+
+const keyOf = (o: Order) => `${o.accountNumber}:${o.id}`
 
 function legText(o: Order) {
   return wholeOrder(o)
@@ -92,7 +94,7 @@ function intoView(row: Element | null) {
 }
 
 /** `replacedBy`: the order in its place, while its own end is not reported yet; `unsure`: what to show while that is not known. */
-const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Order; replacedBy?: string; unsure?: string; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
+const Row = memo(function Row({ o, replacedBy, unsure, link, lit, onCancel }: { o: Order; replacedBy?: string; unsure?: string; link: LinkColor; lit?: boolean; onCancel: (t: CancelTarget[]) => void }) {
   const [editing, setEditing] = useState(false)
   const [price, setPrice] = useState('')
   /** the one price a change edits: the trigger of a stop, the limit of anything else */
@@ -209,7 +211,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   const changeAllowed = editable && !noChanges
   return (
     <>
-    <tr className={working ? '' : 'dim'} title={[o.rejectReason ?? err, doubtText(o)].filter(Boolean).join(' · ') || (time ? `Received ${time} ET` : undefined)}>
+    <tr data-key={keyOf(o)} className={`${working ? '' : 'dim'}${lit ? ' lit' : ''}`} title={[o.rejectReason ?? err, doubtText(o)].filter(Boolean).join(' · ') || (time ? `Received ${time} ET` : undefined)}>
       <td className="muted">{time}</td>
       <td className="sym wrap">
         <span className="muted">#{o.id}</span>{' '}
@@ -474,6 +476,28 @@ function InFlight({ account }: { account?: string }) {
   )
 }
 
+/** Orders that a click on their news asks to see: in the view that has them all, the first in the middle of the list, lit for a moment. */
+function useAskedFor(orders: Order[], account: string | undefined, works: (o: Order) => boolean, view: (filter: OrdersParams['filter']) => void, list: RefObject<HTMLDivElement | null>) {
+  const panelId = useContext(PanelId)
+  const asked = showOrdersBox.use()
+  const [lit, setLit] = useState<string[]>([])
+  useEffect(() => {
+    if (asked?.panelId !== panelId || asked.accountNumber !== account) return
+    showOrdersBox.set(null)
+    const found = asked.orderIds.flatMap((id) => orders.find((o) => o.id === id) ?? [])
+    if (!found.length) return
+    view(found.every(works) ? 'working' : found.every((o) => orderStatus(o) === 'Filled') ? 'filled' : 'all')
+    setLit(found.map(keyOf))
+  }, [asked, account])
+  useEffect(() => {
+    if (!lit.length) return
+    list.current?.querySelector(`tr[data-key="${CSS.escape(lit[0])}"]`)?.scrollIntoView({ block: 'center' })
+    const t = setTimeout(() => setLit([]), 2500)
+    return () => clearTimeout(t)
+  }, [lit])
+  return lit
+}
+
 export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const { orders, accountNumber, selected } = useAccount()
   const account = accountNumber ?? selected
@@ -492,6 +516,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   // One request per bracket (its complex id), one per standalone order: never a sibling twice (main drops repeats).
   const all: CancelTarget[] = working.map((o) => ({ accountNumber: o.accountNumber, ...(o.complexOrderId ? { complexOrderId: o.complexOrderId } : { orderId: o.id }) }))
   const list = useRef<HTMLDivElement>(null)
+  const lit = useAskedFor(orders, account, works, (f) => update({ filter: f }), list)
   useLayoutEffect(() => {
     const box = list.current
     if (!box) return
@@ -545,7 +570,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             </thead>
             <tbody>
               {shown.map((o) => (
-                <Row key={`${o.accountNumber}:${o.id}`} o={o} replacedBy={replacedBy(o)} unsure={maybeReplacedText(o)} link={params.link} onCancel={setAsking} />
+                <Row key={keyOf(o)} lit={lit.includes(keyOf(o))} o={o} replacedBy={replacedBy(o)} unsure={maybeReplacedText(o)} link={params.link} onCancel={setAsking} />
               ))}
             </tbody>
           </table>

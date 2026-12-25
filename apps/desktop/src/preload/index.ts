@@ -55,6 +55,9 @@ const events: Record<string, string> = {
   unsaved: EVT.unsaved,
   intent: EVT.intent,
   results: EVT.results,
+  news: EVT.news,
+  newsSound: EVT.newsSound,
+  showOrders: EVT.showOrders,
   waiting: EVT.waiting,
   alarm: EVT.alarm,
   metrics: EVT.metrics,
@@ -103,6 +106,8 @@ const api: TastyApi = {
   acknowledgeIntent: (id, seen, outcome) => invoke(IPC.acknowledgeIntent, id, seen, outcome),
   dismissResults: (ids) => invoke(IPC.dismissResults, ids),
   resultsShown: (ids) => ipcRenderer.send(SEND.resultsShown, ids),
+  openNews: (ids) => invoke(IPC.openNews, ids),
+  muteNews: (muted) => ipcRenderer.send(SEND.newsMute, muted),
 
   remoteWatchlists: () => invoke(IPC.remoteWatchlists),
   editWatchlists: (e) => invoke(IPC.editWatchlists, e),

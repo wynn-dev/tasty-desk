@@ -2,17 +2,20 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { quoteMid } from '@shared/orders'
 import { CHAIN_COLUMNS, chainMarks, chosenExpiration, easternDateOf, expirationKey, expirationMarks, expirationViews, isFixedColumn, legMarksOn, metricsIvFor, nearestStrikeIndex, type ChainColumn, type ChainColumnId, type ExpirationChoice, type LegMark } from '@shared/options'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain as Chain, Quote } from '@shared/types'
+import { nameOfSymbol } from '@shared/symbols'
+import { bare, closeItem, columnsItem, copyItem, fillTicket, watchItem } from '../actions'
 import { tasty } from '../api'
 import { getGridTheme } from '../components/canvasGrid'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
+import { openMenu } from '../components/ContextMenu'
 import { decimalsFor, fmtPrice } from '../format'
 import { useLook } from '../look'
 import { useMetrics } from '../store/analytics'
 import { setLinked, useAccount, useLinked, useWorkingOrders } from '../store/app'
 import { chainColumns } from '../store/columns'
 import { getLiveQuote, getQuote, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
-import { ChainGrid, type Right } from './chain/ChainGrid'
+import { ChainGrid, type ChainGridProps, type Right } from './chain/ChainGrid'
 import { ExpirationPick, expirationLabel, Expirations } from './chain/Expirations'
 import { OptionsHeader } from './options/OptionsHeader'
 import type { BuilderChoice } from './options/builder'
@@ -254,16 +257,16 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
 
   const tickSizes = exp?.tickSizes ?? chain?.tickSizes
   const decimals = useMemo(() => Math.max(2, ...(tickSizes ?? []).map((t) => decimalsFor(t.value))), [tickSizes])
-  const pick = useCallback(
+  const order = useCallback(
     (s: ChainStrike, right: Right, side: 'buy' | 'sell', append: boolean) => {
-      if (!chain) return
+      if (!chain) return undefined
       const [symbol, streamerSymbol] = right === 'call' ? [s.call, s.callStreamer] : [s.put, s.putStreamer]
       // Only a price from this connection may go into a ticket.
       const q = getLiveQuote(streamerSymbol)
-      tasty.stage({
+      return {
         color: params.link,
         replace: !append,
-        usualSize: true,
+        usualSize: true as const,
         legs: [
           {
             instrument: {
@@ -280,9 +283,16 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
           }
         ],
         price: side === 'buy' ? q?.ask : q?.bid
-      })
+      }
     },
     [chain, exp, params.link, tickSizes]
+  )
+  const pick = useCallback(
+    (...at: Parameters<typeof order>) => {
+      const o = order(...at)
+      if (o) tasty.stage(o)
+    },
+    [order]
   )
 
   // ---- strategy builder: its legs are marked in the grid, a click on a strike places it ----
@@ -291,6 +301,62 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
   const choice = useRef<BuilderChoice | undefined>(undefined)
   const [clicked, setClicked] = useState<{ strike: number; n: number } | undefined>()
   const pickStrike = useCallback((strike: number) => setClicked((c) => ({ strike, n: (c?.n ?? 0) + 1 })), [])
+  const canPlace = !!params.builder
+  /** the chain on screen: a menu opened on another one is of no more use */
+  const now = useRef<{ chain?: Chain; expKey?: string; columns: readonly ChainColumnId[]; order: typeof order }>({ columns, order })
+  now.current = { chain, expKey, columns, order }
+  const onMenu = useCallback<NonNullable<ChainGridProps['onMenu']>>(
+    (e, { strike: s, right, column }) => {
+      const at = e.target as Element
+      if (!s) {
+        const fixed = !!column && isFixedColumn(column.id)
+        return openMenu(e, () => ({
+          title: column?.name ?? 'Columns',
+          items: [
+            column && !fixed && { label: 'Hide this column', act: () => chainColumns.set(now.current.columns.filter((c) => c !== column.id)) },
+            columnsItem(at)
+          ]
+        }))
+      }
+      const fill = (kind: Right, side: 'buy' | 'sell', append = false) => {
+        const o = now.current.order(s, kind, side, append)
+        if (o) fillTicket(o)
+      }
+      openMenu(e, () => {
+        if (now.current.chain !== chain || now.current.expKey !== expKey) return 'The chain now shows something else.'
+        if (!right) {
+          return {
+            // both contracts: the name of one without its letter
+            title: nameOfSymbol(s.call).replace(/(\d)C(?= |$)/, '$1'),
+            items: [
+              { label: 'Buy the call in ticket', act: () => fill('call', 'buy') },
+              { label: 'Sell the call in ticket', act: () => fill('call', 'sell') },
+              'line',
+              { label: 'Buy the put in ticket', act: () => fill('put', 'buy') },
+              { label: 'Sell the put in ticket', act: () => fill('put', 'sell') },
+              'line',
+              canPlace && { label: 'Place the strategy here', act: () => pickStrike(s.strike) }
+            ]
+          }
+        }
+        const [symbol, streamerSymbol] = right === 'call' ? [s.call, s.callStreamer] : [s.put, s.putStreamer]
+        return {
+          title: nameOfSymbol(symbol),
+          items: [
+            { label: 'Buy in ticket', hint: 'at the ask', act: () => fill(right, 'buy') },
+            { label: 'Sell in ticket', hint: 'at the bid', act: () => fill(right, 'sell') },
+            { label: 'Add a bought leg', act: () => fill(right, 'buy', true) },
+            { label: 'Add a sold leg', act: () => fill(right, 'sell', true) },
+            closeItem(params.link, symbol),
+            'line',
+            watchItem(bare(symbol, chain?.instrumentType, streamerSymbol)),
+            copyItem(symbol)
+          ]
+        }
+      })
+    },
+    [chain, expKey, canPlace, params.link, pickStrike]
+  )
   // A click belongs to the chain it was made in, and to the builder that was open.
   useEffect(() => setClicked(undefined), [chain, params.builder])
 
@@ -350,6 +416,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
               onPick={pick}
               onStrike={params.builder ? pickStrike : undefined}
               onVisible={setVisible}
+              onMenu={onMenu}
             />
           </div>
         )}

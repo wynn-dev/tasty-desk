@@ -596,6 +596,8 @@ export interface StagedOrder {
   legs: { instrument: Instrument; side: 'buy' | 'sell'; ratio: number }[]
   /** limit price per spread unit, a magnitude */
   price?: number
+  /** instead of `price`: a stop order with this trigger */
+  stop?: number
   /** what `price` is for a multi-leg order; absent = worked out from live quotes */
   priceEffect?: PriceEffect
   /** set by a panel that wants to know a ticket took the draft (`stageTaken`) */

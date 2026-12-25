@@ -841,6 +841,11 @@ function registerIpc() {
   handle(IPC.newWindow, () => {
     windows.create(undefined, [{ component: 'watchlist' }])
   })
+  handle(IPC.showPanel, (e, kind: PanelKind, color: LinkColor) => windows.showPanel(e.sender.id, kind, color))
+  ipcMain.on(SEND.edit, (e, what: unknown) => {
+    if (what === 'cut' || what === 'copy' || what === 'paste') e.sender[what]()
+  })
+  ipcMain.on(SEND.copyText, (_e, text: unknown) => typeof text === 'string' && clipboard.writeText(text))
 
   handle(IPC.status, () => link.connectionStatus())
   handle(IPC.settingsGet, () => settingsView())

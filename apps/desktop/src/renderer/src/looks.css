@@ -176,6 +176,7 @@
   .chart-notice,
   .dv-tabs-and-actions-container,
   .add-menu,
+  .ctx-menu,
   .search-hits,
   .ind-menu,
   .col-menu,
@@ -196,6 +197,7 @@
     color: #ffffff;
   }
   .add-menu,
+  .ctx-menu,
   .search-hits,
   .ind-menu,
   .col-menu,
@@ -597,7 +599,7 @@
   .grid tbody tr:nth-child(even):not(.group-row, .spacer-row, .selected) {
     background: var(--zebra);
   }
-  .grid tbody tr:hover:not(.group-row, .spacer-row, .widths) {
+  .grid tbody tr:is(:hover, .menu-open):not(.group-row, .spacer-row, .widths) {
     background: var(--hover);
   }
   .grid.positions td.sym {
@@ -605,7 +607,7 @@
     color: var(--sym-ink);
     font-weight: 400;
   }
-  .grid.positions tr:hover td.sym {
+  .grid.positions tr:is(:hover, .menu-open) td.sym {
     background: #ffffff;
   }
   .grid.positions td.num.up {
@@ -1013,6 +1015,7 @@
 
   /* menus */
   .add-menu div,
+  .ctx-item,
   .search-hits .hit,
   .tool-flyout button:not(.icon),
   .ind-list button:not(.icon) {
@@ -1020,7 +1023,13 @@
     border: 0;
     background: none;
   }
+  .ctx-title,
+  .ctx-why {
+    padding-left: 9px;
+    padding-right: 9px;
+  }
   .add-menu div:is(:hover, :focus),
+  .ctx-item.hi,
   .search-hits .hit.hi,
   .tool-flyout button:is(:hover, .on):not(.icon),
   .ind-list button:hover:not(.icon),
@@ -1548,6 +1557,7 @@
 
   .modal,
   .add-menu,
+  .ctx-menu,
   .search-hits,
   .ind-menu,
   .col-menu,
@@ -1588,6 +1598,7 @@
     border-color: #000000;
   }
   .add-menu div:is(:hover, :focus),
+  .ctx-item.hi,
   .search-hits .hit.hi,
   .tool-flyout button:is(:hover, .on),
   .ind-list button:hover,

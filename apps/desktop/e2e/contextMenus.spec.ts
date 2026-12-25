@@ -1,0 +1,796 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { QF_ASK, QF_BID } from '../src/shared/ipc'
+import { clickOption, confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, type Launched } from './app'
+
+// The right-click menus. No item sends, changes or cancels anything: it fills the
+// ticket or opens the review or confirmation there already is. A menu is about
+// the row it was opened on, whatever the list does meanwhile.
+
+let a: Launched
+test.afterEach(async () => {
+  await a?.close()
+})
+
+async function open(opts: Parameters<typeof launch>[0] = {}): Promise<Page> {
+  a = await launch(opts)
+  await expectConnected(a.page)
+  return a.page
+}
+
+/** The mouse off every panel; the screen's own pointer too, which the browser reports when a menu closes over it. */
+const mouseAway = async (page: Page) => {
+  await a.app.evaluate(({ BrowserWindow, screen }) => {
+    const at = screen.getCursorScreenPoint()
+    BrowserWindow.getAllWindows()[0]!.setPosition(at.x + 2, at.y + 2)
+  })
+  await page.mouse.move(2, 2)
+}
+
+const menu = (page: Page) => page.getByRole('menu')
+/** exactly that item, whatever its hint */
+const item = (page: Page, name: string) => menu(page).locator('.ctx-item').filter({ has: page.getByText(name, { exact: true }) })
+const said = (page: Page) => page.locator('.press-again.said')
+const copied = () => a.app.evaluate(({ clipboard }) => clipboard.readText())
+
+const buy = (symbol: string, price: number) => ({ orderType: 'Limit', timeInForce: 'Day', price, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }] })
+const place = async (page: Page, symbol: string, price: number) => (await placeOrder(page, buy(symbol, price))).intent.broker.orderId as string
+const row = (page: Page, id: string) => panel(page, 'orders').locator('tbody tr', { hasText: `#${id}` }).first()
+
+/** What this device sent, and what it only had checked. */
+const intents = (page: Page) =>
+  page.evaluate(async () => {
+    const all = await (window as any).tasty.intents()
+    return { sent: all.filter((i: any) => i.dispatch !== undefined).length, all: all.length }
+  })
+
+/** The ticket of the panel, as the words on its button: exactly the order it has. */
+const inTicket = (page: Page) => panel(page, 'ticket').locator('.ticket-actions .primary')
+
+async function chartReady(page: Page, symbol: string) {
+  const chart = panel(page, 'chart')
+  await pickSymbol(chart, symbol)
+  await expect(chart.locator('.overlay-note')).toHaveCount(0, { timeout: 20_000 })
+  const canvas = chart.locator('.chart-canvas')
+  await expect.poll(() => canvas.evaluate((el: any) => (el.__engine.hitTest(0, 0), el.__engine.series.length)), { timeout: 20_000 }).toBeGreaterThan(50)
+  return canvas
+}
+/** Right-clicks where the chart's `part` of the height is, in the middle of the plot. */
+async function chartMenu(page: Page, canvas: Locator, part: number) {
+  const b = (await canvas.boundingBox())!
+  const top = await canvas.evaluate((el: any) => el.__engine.mainPane)
+  await page.mouse.click(b.x + b.width * 0.4, b.y + top.top + top.height * part, { button: 'right' })
+  await expect(menu(page)).toBeVisible()
+}
+
+const otherWindow = async () => {
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(() => (window as any).tasty.popout({ component: 'orders', params: { link: 'none' } }, 200, 200))])
+  await expect(pop.locator('[data-panel]').first()).toBeAttached()
+  return pop
+}
+
+test('an order menu acts on its own order while the list changes, and only asks', async () => {
+  const page = await open()
+  await showTab(page, 'Orders')
+  const first = await place(page, 'AAPL', 1)
+  await expect(row(page, first)).toBeVisible()
+  await row(page, first).click({ button: 'right', position: { x: 200, y: 8 } })
+  await expect(menu(page)).toContainText(`#${first} Buy to Open 1 AAPL`)
+
+  // others come in above it: the row under the menu is another one now
+  const second = await place(page, 'MSFT', 2)
+  await expect(row(page, second)).toBeVisible()
+  await expect(menu(page)).toContainText(`#${first} Buy to Open 1 AAPL`)
+  await expect(row(page, first)).toHaveClass(/menu-open/)
+  const before = await intents(page)
+  await item(page, 'Cancel order…').click()
+  const dialog = page.getByRole('alertdialog')
+  await confirmCancel(page)
+  await expect(dialog).toContainText('AAPL')
+  await expect(dialog).not.toContainText('MSFT')
+  expect((await intents(page)).sent).toBe(before.sent)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  // Change opens the price to be typed and reviewed, of that order
+  await row(page, first).click({ button: 'right', position: { x: 200, y: 8 } })
+  await item(page, 'Change the limit price…').click()
+  await expect(row(page, first).getByLabel('New limit price')).toBeFocused()
+  await expect(row(page, second).getByLabel('New limit price')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  expect((await intents(page)).sent).toBe(before.sent)
+})
+
+test('an order that ended under its menu: every item is off and says so, and a press does nothing', async () => {
+  const page = await open()
+  const phone = await pairPhone(a.server, 'read,preview,trade,modify')
+  await showTab(page, 'Orders')
+  const id = await place(page, 'AAPL', 1)
+  await place(page, 'MSFT', 2)
+  await row(page, id).click({ button: 'right', position: { x: 200, y: 8 } })
+  const cancel = item(page, 'Cancel order…')
+  await expect(cancel).toBeVisible()
+  await phoneCancels(phone, id)
+  await expect(row(page, id)).toHaveCount(0)
+  // the other device's cancel is in the list too
+  const before = await intents(page)
+  await expect(menu(page)).toContainText(`#${id} Buy to Open 1 AAPL`)
+  await expect(menu(page)).toContainText(`Order #${id} is no longer in this list.`)
+  for (const i of await menu(page).locator('.ctx-item').all()) await expect(i).toHaveAttribute('aria-disabled', 'true')
+  await cancel.click({ force: true })
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(400)
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(await intents(page)).toEqual(before)
+  phone.close()
+})
+
+test('read-only: changing and cancelling are off with the reason of their buttons', async () => {
+  const page = await open()
+  await showTab(page, 'Orders')
+  const id = await place(page, 'AAPL', 1)
+  await page.evaluate(() => (window as any).tasty.updateSettings({ readOnly: true }))
+  await expect(row(page, id).getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled()
+  await row(page, id).click({ button: 'right', position: { x: 200, y: 8 } })
+  await expect(item(page, 'Cancel order…')).toHaveAttribute('aria-disabled', 'true')
+  await expect(item(page, 'Change the limit price…')).toHaveAttribute('aria-disabled', 'true')
+  await expect(menu(page).locator('.ctx-why')).toHaveText('Read-only mode')
+  await item(page, 'Cancel order…').click({ force: true })
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  // the rest still works: it is only reading
+  await item(page, 'Copy order number').click()
+  await expect.poll(copied).toBe(id)
+})
+
+test('the connection goes while a menu is open: what needs it goes off, and a cached position cannot be closed', async () => {
+  const page = await open()
+  await showTab(page, 'Orders')
+  const id = await place(page, 'AAPL', 1)
+  const chart = await chartReady(page, 'AAPL')
+  await row(page, id).click({ button: 'right', position: { x: 200, y: 8 } })
+  await expect(item(page, 'Cancel order…')).not.toHaveAttribute('aria-disabled', 'true')
+  await a.server.stop()
+  await expect(item(page, 'Cancel order…')).toHaveAttribute('aria-disabled', 'true')
+  await expect(menu(page).locator('.ctx-why')).toHaveText('Offline: not connected to the server')
+  await page.keyboard.press('Escape')
+  await chartMenu(page, chart, 0.3)
+  await expect(item(page, 'Close position in ticket')).toHaveAttribute('aria-disabled', 'true')
+  await expect(menu(page)).toContainText('Waiting for live account data: a cached position cannot be closed from here')
+})
+
+test('the chart: the price clicked goes into the ticket as the order it can be there, and nothing is sent', async () => {
+  const page = await open()
+  const chart = await chartReady(page, 'AAPL')
+  const before = await intents(page)
+  const priceOf = async (word: string) => (await menu(page).locator('.ctx-item', { hasText: word }).innerText()).match(/[\d,.]+/)![0]
+
+  // above the market a buy limit would fill at once: there it is a buy stop, or a sell limit
+  await chartMenu(page, chart, 0.06)
+  await expect(menu(page)).not.toContainText('Buy limit')
+  const high = await priceOf('Sell limit')
+  await expect(menu(page)).toContainText(`AAPL at ${high}`)
+  // what the menu says stays, with prices moving under it
+  await page.waitForTimeout(1200)
+  await item(page, `Buy stop ${high} in ticket`).click()
+  await expect(inTicket(page)).toContainText(`BUY 1 AAPL · STP ${high}`, { ignoreCase: true })
+
+  await chartMenu(page, chart, 0.06)
+  const again = await priceOf('Sell limit')
+  await item(page, `Sell limit ${again} in ticket`).click()
+  await expect(inTicket(page)).toContainText(new RegExp(`SELL .*1 AAPL · LMT ${again.replace('.', '\\.')}`, 'i'))
+
+  // the whole position, from its own data
+  await chartMenu(page, chart, 0.06)
+  await item(page, 'Close position in ticket').click()
+  await expect(inTicket(page)).toContainText(/SELL TO CLOSE 100 AAPL/i)
+
+  // a chart that shows something else by now takes no press for what it was
+  const pop = await otherWindow()
+  await chartMenu(page, chart, 0.06)
+  await pop.evaluate(async () => {
+    const t = (window as any).tasty
+    t.setLink('red', await t.resolve('MSFT'))
+  })
+  await expect(menu(page)).toContainText('The chart now shows MSFT.')
+  await expect(menu(page)).toContainText('AAPL at')
+  await menu(page).locator('.ctx-item', { hasText: 'Sell limit' }).click({ force: true })
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await expect(inTicket(page)).toContainText('BUY 1 MSFT', { ignoreCase: true })
+  expect(await intents(page)).toEqual(before)
+})
+
+test('the chart: an order drawn there is cancelled by asking, a drawing and an indicator have their own menus', async () => {
+  const page = await open()
+  const chart = await chartReady(page, 'AAPL')
+  const last = await chart.evaluate((el: any) => el.__engine.series.close.at(-1) as number)
+  const id = await place(page, 'AAPL', Math.round(last - 1))
+  await expect.poll(() => chart.evaluate((el: any) => el.__engine.orders.length)).toBe(1)
+  const before = await intents(page)
+  /** where the engine has something, in the window */
+  const point = async (get: (el: any) => number[]) => {
+    const [x, y] = await chart.evaluate(get)
+    const b = (await chart.boundingBox())!
+    return [b.x + x!, b.y + y!] as const
+  }
+  await expect(async () => {
+    await page.keyboard.press('Escape')
+    await page.mouse.click(...(await point((el) => [el.__engine.plotWidth * 0.3, el.__engine.mainScale.toY(el.__engine.orders[0].price)])), { button: 'right' })
+    await expect(menu(page)).toContainText('Buy to Open 1 AAPL', { timeout: 1000 })
+  }).toPass()
+  await item(page, 'Cancel order…').click()
+  await confirmCancel(page)
+  await expect(page.getByRole('alertdialog')).toContainText(id)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect((await intents(page)).sent).toBe(before.sent)
+
+  await chartMenu(page, chart, 0.1)
+  await item(page, 'Horizontal line here').click()
+  const drawings = () => chart.evaluate((el: any) => el.__engine.getDrawings().map((d: any) => [d.type, !!d.locked]))
+  expect(await drawings()).toEqual([['hline', false]])
+  const onLine = () => point((el) => [el.__engine.plotWidth * 0.3, el.__engine.mainScale.toY(el.__engine.getDrawings()[0].points[0].price)])
+  await page.waitForTimeout(400)
+  await page.mouse.click(...(await onLine()), { button: 'right' })
+  await item(page, 'Lock in place').click()
+  expect(await drawings()).toEqual([['hline', true]])
+  await page.waitForTimeout(400)
+  await page.mouse.click(...(await onLine()), { button: 'right' })
+  await item(page, 'Remove').click()
+  expect(await drawings()).toEqual([])
+
+  await chart.evaluate((el: any) => el.__engine.addIndicator('rsi'))
+  await page.waitForTimeout(400)
+  await page.mouse.click(...(await point((el) => [el.__engine.plotWidth * 0.3, el.__engine.mainPane.bottom + 30])), { button: 'right' })
+  await expect(menu(page)).toContainText('RSI')
+  await item(page, 'Settings…').click()
+  await expect(panel(page, 'chart').locator('.ind-params')).toBeVisible()
+})
+
+test('the option chain: a price goes into the ticket, a heading hides its column, a tab moves out', async () => {
+  const page = await open()
+  await panel(page, 'chart').locator('.symbol-input input').first().waitFor()
+  await page.locator('.dv-tab', { hasText: 'SPY' }).first().click({ button: 'right' })
+  await item(page, 'Add panel…').click()
+  await item(page, 'Option Chain').click()
+  const chain = panel(page, 'chain')
+  const at = await clickOption(page, chain, 'cAsk', { rows: 2 })
+  await page.waitForTimeout(400)
+  const before = await intents(page)
+  await page.mouse.click(at.x, at.y, { button: 'right' })
+  await expect(menu(page)).toContainText(`${at.strike}C`)
+  await item(page, 'Sell in ticket').click()
+  await expect(inTicket(page)).toContainText(new RegExp(`SELL .*1 SPY .*${at.strike}C`, 'i'))
+  expect(await intents(page)).toEqual(before)
+
+  const grid = chain.locator('canvas.grid-canvas')
+  const columns = () => grid.evaluate((el: any) => el.__grid.columns() as string[])
+  expect(await columns()).toContain('cDelta')
+  const box = (await grid.boundingBox())!
+  const head = await grid.evaluate((el: any) => el.__grid.cellPoint(0, 'cDelta')?.x)
+  await page.mouse.click(box.x + head, box.y + 26, { button: 'right' })
+  await expect(menu(page)).toContainText('Delta')
+  await item(page, 'Hide this column').click()
+  await expect.poll(columns).not.toContain('cDelta')
+
+  await page.locator('.dv-tab', { hasText: 'Chain' }).click({ button: 'right' })
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), item(page, 'Move to a new window').click()])
+  // a menu of a small window stays inside it, and fills the ticket of the other
+  const canvas = pop.locator('canvas.grid-canvas')
+  await expect.poll(() => canvas.evaluate((el: any) => el.__grid?.still() && !!el.__grid.getRow(0)?.strike)).toBe(true)
+  const c = (await canvas.boundingBox())!
+  await pop.mouse.click(c.x + c.width - 16, c.y + c.height - 8, { button: 'right' })
+  const m = (await menu(pop).boundingBox())!
+  const [w, h] = await pop.evaluate(() => [innerWidth, innerHeight])
+  expect(m.x).toBeGreaterThanOrEqual(0)
+  expect(m.y).toBeGreaterThanOrEqual(0)
+  expect(m.x + m.width).toBeLessThanOrEqual(w!)
+  expect(m.y + m.height).toBeLessThanOrEqual(h!)
+  const name = await menu(pop).locator('.ctx-title b').innerText()
+  await item(pop, 'Buy in ticket').click()
+  await expect(inTicket(page)).toContainText(new RegExp(`BUY .*1 ${name}`, 'i'))
+  expect(await intents(page)).toEqual(before)
+})
+
+test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async () => {
+  const page = await open()
+  await showTab(page, 'Orders')
+  const id = await place(page, 'AAPL', 1)
+  await place(page, 'MSFT', 2.5)
+  await row(page, id).click({ button: 'right', position: { x: 200, y: 8 } })
+
+  // a click beside the menu closes it and presses nothing there
+  await panel(page, 'orders').getByRole('button', { name: 'Cancel all' }).click({ force: true })
+  await expect(menu(page)).toHaveCount(0)
+  await page.waitForTimeout(400)
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+
+  // the menu key opens the menu of what has the focus; arrows go round
+  const button = row(page, id).getByRole('button', { name: 'Cancel', exact: true })
+  await button.focus()
+  await page.keyboard.press('Shift+F10')
+  const lit = menu(page).locator('.ctx-item.hi')
+  await expect(lit).toHaveText('Change the limit price…')
+  await page.keyboard.press('ArrowUp')
+  await expect(lit).toHaveText('Copy table')
+  await page.keyboard.press('Enter')
+  await expect(menu(page)).toHaveCount(0)
+  await expect.poll(copied).toContain('MSFT')
+  const lines = (await copied()).split('\n').map((l) => l.split('\t'))
+  expect(lines.map((l) => l.length)).toEqual([7, 7, 7])
+  expect(lines[0]).toEqual(['Time ET', 'Order', 'Type', 'Price', 'TIF', 'Status', 'Fill'])
+  expect(lines[1]).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/), expect.stringMatching(/^#\d+ Buy to Open 1 MSFT$/), 'Limit', '2.50 db', 'Day', expect.any(String), ''])
+  // the focus is back where it was
+  await expect(button).toBeFocused()
+  await page.keyboard.press('Shift+F10')
+  await page.keyboard.press('Escape')
+  await expect(menu(page)).toHaveCount(0)
+  await page.keyboard.press('Shift+F10')
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toMatch(new RegExp(`^[\\d:]+\\t#${id} Buy to Open 1 AAPL\\tLimit\\t1.00 db`))
+  await expect(menu(page)).toHaveCount(0)
+
+  // text fields: what they always could, and only what works now
+  const qty = panel(page, 'ticket').getByLabel('Quantity')
+  await qty.fill('37')
+  await qty.selectText()
+  await qty.click({ button: 'right' })
+  await expect(menu(page).locator('.ctx-item')).toHaveText([/^Cut/, /^Copy/, /^Paste/])
+  await item(page, 'Copy').click()
+  await expect.poll(copied).toBe('37')
+  await expect(qty).toHaveValue('37')
+  await item(page, 'Copy').waitFor({ state: 'detached' })
+  await qty.selectText()
+  await qty.click({ button: 'right' })
+  await item(page, 'Cut').click()
+  await expect(qty).toHaveValue('')
+  await qty.click({ button: 'right' })
+  await expect(item(page, 'Cut')).toHaveAttribute('aria-disabled', 'true')
+  await item(page, 'Paste').click()
+  await expect(qty).toHaveValue('37')
+  await expect(said(page)).toHaveCount(0)
+})
+
+test('what a tab menu moves out goes back from its menu there, and what it closes can be reopened', async () => {
+  const page = await open()
+  const tabs = () => page.locator('.dv-tab').allInnerTexts()
+  await expect(page.locator('.dv-tab', { hasText: 'Orders' })).toBeVisible()
+  const before = await tabs()
+  const orders = page.locator('.dv-tab', { hasText: 'Orders' })
+  await orders.click({ button: 'right' })
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), item(page, 'Move to a new window').click()])
+  await expect(orders).toHaveCount(0)
+  await expect(pop.getByRole('button', { name: 'Move back' })).toBeVisible()
+  await pop.locator('.dv-tab').click({ button: 'right' })
+  await Promise.all([pop.waitForEvent('close'), item(pop, 'Move back').click()])
+  await expect.poll(tabs).toEqual(before)
+
+  await orders.click({ button: 'right' })
+  await item(page, 'Close').click()
+  await expect(orders).toHaveCount(0)
+  await a.app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('reopen')!.click())
+  await expect.poll(tabs).toEqual(before)
+})
+
+/** A panel from the menu of the chain's or chart's tab, in the same group. */
+async function add(page: Page, tab: string, name: string) {
+  await page.locator('.dv-tab', { hasText: tab }).first().click({ button: 'right' })
+  await item(page, 'Add panel…').click()
+  await item(page, name).click()
+}
+
+test('a chart whose bars are not here yet offers no price', async () => {
+  const page = await open()
+  const chart = await chartReady(page, 'AAPL')
+  await chart.evaluate(async (el: any) => {
+    const t = (window as any).tasty
+    t.setLink('red', await t.resolve('MSFT'))
+    const e = el.__engine
+    await new Promise<void>((done) => {
+      const look = () => (e.symbol === 'MSFT' && !e.series.length ? done() : setTimeout(look, 0))
+      look()
+    })
+    const b = el.getBoundingClientRect()
+    el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + b.width * 0.4, clientY: b.y + b.height * 0.25, button: 2 }))
+  })
+  await expect(menu(page).locator('.ctx-title')).toHaveText('MSFT')
+  await expect(menu(page)).not.toContainText(/limit|stop|price|line here/i)
+  // nor when they come under the open menu
+  await expect.poll(() => chart.evaluate((el: any) => el.__engine.series.length), { timeout: 20_000 }).toBeGreaterThan(50)
+  await page.waitForTimeout(400)
+  await expect(menu(page)).not.toContainText(/limit|stop/i)
+})
+
+test('a fifth leg is refused with the reason, and the order in the ticket stays as it was', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Option Chain')
+  const chain = panel(page, 'chain')
+  // the grid stands still and has its quotes
+  await clickOption(page, chain, 'cAsk')
+  await page.waitForTimeout(400)
+  // A contract that is on the screen at that moment, as CI's window has few rows and they move with the price: one not used yet, or one that is a leg.
+  const legs: string[] = []
+  const pick = async (name: string, used = false) => {
+    const at = await chain.locator('canvas.grid-canvas').evaluate(
+      (el: any, { legs, used }) => {
+        const g = el.__grid
+        const b = el.getBoundingClientRect()
+        return Array.from({ length: g.rowCount() as number }, (_, r) =>
+          ['cAsk', 'pAsk'].map((column) => {
+            const p = g.cellPoint(r, column)
+            return { x: b.x + p.x, y: b.y + p.y, name: `${g.getRow(r).strike}${column === 'cAsk' ? 'C' : 'P'}` }
+          })
+        ).flat().find((p) => legs.some((l) => l.endsWith(` ${p.name}`)) === used && p.y > b.y + 45 && document.elementFromPoint(p.x, p.y) === el)! // below its two heading lines
+      },
+      { legs, used }
+    )
+    await page.mouse.click(at.x, at.y, { button: 'right' })
+    // the menu says which one it is
+    const title = (await menu(page).locator('.ctx-title b').textContent())!
+    expect(legs.includes(title)).toBe(used)
+    await item(page, name).click()
+    await page.waitForTimeout(400)
+    return title
+  }
+  for (const name of ['Buy in ticket', 'Add a bought leg', 'Add a bought leg', 'Add a bought leg']) legs.push(await pick(name))
+  const ticket = panel(page, 'ticket')
+  await expect(ticket.locator('table tbody tr')).toHaveCount(4)
+  await ticket.getByLabel('Limit price').fill('9.87')
+  const fifth = await pick('Add a bought leg')
+  await expect(ticket.locator('.ticket-notice')).toContainText('at most four legs: SPY')
+  await expect(ticket.locator('.ticket-notice')).toContainText(`${fifth.split(' ').at(-1)} was not added`)
+  await expect(ticket.getByLabel('Limit price')).toHaveValue('9.87')
+  // one that is there already only changes its side
+  await pick('Add a sold leg', true)
+  await expect(ticket.locator('.ticket-notice')).toHaveCount(0)
+})
+
+test('a print goes into the ticket at the exact price its menu names, and is one that is on the screen', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Time & Sales')
+  const tape = panel(page, 'timesales')
+  await pickSymbol(tape, 'SPY')
+  const canvas = tape.locator('canvas.grid-canvas')
+  await expect(canvas).toBeVisible({ timeout: 20_000 })
+  await a.server.stop()
+  const print = (size: number, price: number) => ({ symbol: 'SPY', items: [{ time: Date.now(), price, size, bid: price, ask: price, side: 'BUY', exchange: 'Q' }] })
+  const send = (u: unknown) => a.app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:ts', u), u)
+  await send(print(222, 123.4567))
+  await page.waitForTimeout(300)
+  // the next one is known, but not drawn yet
+  await canvas.evaluate((el: any) => {
+    const off = (window as any).tasty.on('timesales', () => {
+      off()
+      const b = el.getBoundingClientRect()
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + 20, clientY: b.y + 30, button: 2 }))
+    })
+  })
+  await send(print(111, 100))
+  await expect(menu(page)).toContainText('222 at')
+  await item(page, 'Buy at 123.4567 in ticket').click()
+  await expect(panel(page, 'ticket').getByLabel('Limit price')).toHaveValue('123.4567')
+})
+
+test('the contract marked by keyboard stays the marked one while the price moves, and no other takes its place', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Option Chain')
+  await mouseAway(page)
+  const grid = panel(page, 'chain').locator('canvas.grid-canvas')
+  await expect.poll(() => grid.evaluate((el: any) => el.__grid?.still() && el.__grid.levels().spot > 0)).toBe(true)
+  await a.server.stop()
+  const scroll = panel(page, 'chain').locator('.grid-scroll')
+  const title = menu(page).locator('.ctx-title b')
+  const spot = () => grid.evaluate((el: any) => el.__grid.levels().price as number)
+  /** the strikes there are now: the window of them follows the price */
+  const listed = () => grid.evaluate((el: any) => Array.from({ length: el.__grid.rowCount() }, (_, r) => el.__grid.getRow(r).strike as number))
+  const start = await spot()
+  const priceAt = async (p: number) => {
+    await a.app.evaluate(({ BrowserWindow }, q) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:quotes', q), { defs: [[99_999, 'SPY']], ts: Date.now(), data: [99_999, QF_BID | QF_ASK, p, p] })
+    await expect.poll(spot).toBe(p)
+    await page.waitForTimeout(150)
+  }
+  /** opens the menu by key and reads what it is about */
+  const named = async () => {
+    await page.keyboard.press('Shift+F10')
+    return title.innerText()
+  }
+  await scroll.focus()
+  await page.keyboard.press('ArrowDown')
+  const marked = await named()
+  const strike = Number(marked.match(/([\d.]+)C$/)![1])
+
+  // with its menu open, and between two menus
+  for (const [far, open] of [[30, true], [-30, true], [30, false], [10, true], [-20, false], [0, true]] as const) {
+    const before = await listed()
+    if (!open) await page.keyboard.press('Escape')
+    await priceAt(start + far)
+    if (far === 30) expect(await listed()).not.toEqual(before)
+    // an open menu keeps its contract
+    if (open) {
+      await expect(title).toHaveText(marked)
+      await page.keyboard.press('Escape')
+    }
+    await expect(scroll).toBeFocused()
+    expect(await listed()).toContain(strike)
+    expect(await named(), `${far} away`).toBe(marked)
+  }
+  await page.keyboard.press('Escape')
+
+  // An arrow goes on from the contract, wherever it is drawn now.
+  await priceAt(start + 30)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  expect(await named()).toBe(marked.replace(/C$/, 'P'))
+
+  // Gone from the list, its mark goes too: the keys start anew, in the middle of what is in view, not at the strike in its place.
+  await priceAt(start + 200)
+  await page.keyboard.press('Escape')
+  const now = await listed()
+  expect(now).not.toContain(strike)
+  const [first, last] = await grid.evaluate((el: any) => el.__grid.visibleRows() as [number, number])
+  const row = now.indexOf(Number((await named()).match(/([\d.]+)C$/)![1]))
+  expect(Math.abs(row - (first + last) / 2)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await priceAt(start)
+  expect(await listed()).toContain(strike)
+})
+
+test('the print marked by keyboard stays the marked one while new ones come in', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Time & Sales')
+  const tape = panel(page, 'timesales')
+  await pickSymbol(tape, 'SPY')
+  await expect(tape.locator('canvas.grid-canvas')).toBeVisible({ timeout: 20_000 })
+  await a.server.stop()
+  let price = 100
+  const prints = async (count: number) => {
+    const items = Array.from({ length: count }, () => ({ time: Date.now(), price: price++, size: 5, bid: 1, ask: 1, side: 'BUY', exchange: 'Q' }))
+    await a.app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:ts', u), { symbol: 'SPY', items })
+    await page.waitForTimeout(150)
+  }
+  const scroll = tape.locator('.grid-scroll')
+  const title = menu(page).locator('.ctx-title b')
+  const named = async () => {
+    await page.keyboard.press('Shift+F10')
+    return title.innerText()
+  }
+  await mouseAway(page)
+  await prints(10)
+  await scroll.focus()
+  await page.keyboard.press('ArrowDown')
+  await prints(1)
+  expect(await named()).toBe('SPY 108.00')
+  await prints(3)
+  await expect(title).toHaveText('SPY 108.00')
+  await page.keyboard.press('Escape')
+  // far below what is in view by now, on a tape not drawn that long yet
+  await page.evaluate(() => {
+    const off = (window as any).tasty.on('timesales', () => {
+      off()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, cancelable: true }))
+    })
+  })
+  await prints(60)
+  await expect(title).toHaveText('SPY 108.00')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ArrowUp')
+  expect(await named()).toBe('SPY 109.00')
+  await page.keyboard.press('Escape')
+  // No longer listed: the keys start at the first one in view.
+  await tape.getByTitle('Back to the newest trade (Home)').click()
+  await prints(300)
+  await mouseAway(page)
+  expect(await named()).toBe(`SPY ${price - 1}.00`)
+})
+
+test('by keyboard alone: the chart, a contract, a print and a row of the account have their menus', async () => {
+  const page = await open()
+  const chart = await chartReady(page, 'SPY')
+  // away from every panel that has the focus here
+  await mouseAway(page)
+  const last = await chart.evaluate((el: any) => el.__engine.series.close.at(-1) as number)
+  await chart.locator('.tdc-chart').focus()
+  await page.keyboard.press('Shift+F10')
+  await expect(menu(page).locator('.ctx-title')).toContainText(/^SPY at \d/)
+  const at = Number((await menu(page).locator('.ctx-title').innerText()).match(/[\d.]+$/)![0])
+  expect(Math.abs(at - last)).toBeLessThan(last * 0.02)
+  await expect(menu(page)).toContainText('Buy limit')
+  await page.keyboard.press('Escape')
+  await expect(chart.locator('.tdc-chart')).toBeFocused()
+
+  await add(page, 'SPY', 'Option Chain')
+  await mouseAway(page)
+  const grid = panel(page, 'chain').locator('canvas.grid-canvas')
+  await expect.poll(() => grid.evaluate((el: any) => el.__grid?.still() && !!el.__grid.getRow(0)?.strike)).toBe(true)
+  const scroll = panel(page, 'chain').locator('.grid-scroll')
+  const title = menu(page).locator('.ctx-title b')
+  const named = async () => {
+    await page.keyboard.press('Shift+F10')
+    const t = await title.innerText()
+    await page.keyboard.press('Escape')
+    await expect(menu(page)).toHaveCount(0)
+    await expect(scroll).toBeFocused()
+    return t
+  }
+  await scroll.focus()
+  const strikes = await grid.evaluate((el: any) => Array.from({ length: el.__grid.rowCount() }, (_, i) => el.__grid.getRow(i).strike as number))
+  const strikeOf = (t: string) => Number(t.match(/([\d.]+)[CP]?$/)![1])
+  const first = await named()
+  expect(first).toMatch(/^SPY .*C$/)
+  await page.keyboard.press('ArrowDown')
+  const below = await named()
+  expect(strikes.indexOf(strikeOf(below))).toBe(strikes.indexOf(strikeOf(first)) + 1)
+  await page.keyboard.press('ArrowRight')
+  expect(await named()).toMatch(/\d$/)
+  await page.keyboard.press('ArrowRight')
+  expect(await named()).toBe(below.replace(/C$/, 'P'))
+  // past the edge the grid scrolls, to the last strike
+  for (let i = 0; i < strikes.length; i++) {
+    await page.keyboard.press('ArrowDown')
+    await page.waitForTimeout(20)
+  }
+  await page.waitForTimeout(200)
+  expect(strikeOf(await named())).toBe(strikes.at(-1))
+
+  await add(page, 'Chain', 'Time & Sales')
+  await pickSymbol(panel(page, 'timesales'), 'SPY')
+  await expect(panel(page, 'timesales').locator('canvas.grid-canvas')).toBeVisible({ timeout: 20_000 })
+  await mouseAway(page)
+  await panel(page, 'timesales').locator('.grid-scroll').focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Shift+F10')
+  await expect(menu(page)).toContainText(/Buy at [\d,.]+ in ticket/)
+  await page.keyboard.press('Escape')
+
+  await showTab(page, 'Account')
+  await mouseAway(page)
+  await panel(page, 'account').locator('table').focus()
+  // out of the table and back in: Tab lands on its first row
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Tab')
+  await expect(panel(page, 'account').locator('tbody tr').first()).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toHaveText('Day P/L (marks)')
+  await expect(item(page, 'Copy value')).toBeVisible()
+})
+
+test('by keyboard, wherever the pointer rests on the chart: its menu is about the price', async () => {
+  const page = await open()
+  const chart = await chartReady(page, 'SPY')
+  const el = chart.locator('.tdc-chart')
+  const b = (await el.boundingBox())!
+  const title = menu(page).locator('.ctx-title')
+  // on the time axis, which has no menu: with the focus from a click there, and from a Tab
+  await page.mouse.click(b.x + 72, b.y + b.height - 6)
+  await expect(el).toBeFocused()
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toContainText(/^SPY at \d/)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Tab')
+  await expect(el).toBeFocused()
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toContainText(/^SPY at \d/)
+  await page.keyboard.press('Escape')
+  // on the price axis: a hand on the mouse means that, one that came with Tab does not
+  await page.mouse.move(b.x + b.width - 20, b.y + 40)
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toContainText('Price scale')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toContainText(/^SPY at \d/)
+})
+
+test('by keyboard in a narrow option chain: the side the arrows go to scrolls into view and has its menu', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Option Chain')
+  const grid = panel(page, 'chain').locator('canvas.grid-canvas')
+  const scroll = panel(page, 'chain').locator('.grid-scroll')
+  await expect.poll(() => grid.evaluate((el: any) => el.__grid?.still() && !!el.__grid.getRow(0)?.strike)).toBe(true)
+  await scroll.evaluate((el) => void (el.style.width = '190px'))
+  await expect.poll(() => grid.evaluate((el: any) => el.__grid.still() && el.clientWidth <= 190 && el.__grid.roomy())).toBe(true)
+  await mouseAway(page)
+  await scroll.focus()
+  const named = async () => {
+    await page.keyboard.press('Shift+F10')
+    const t = await menu(page).locator('.ctx-title b').innerText()
+    await page.keyboard.press('Escape')
+    await expect(scroll).toBeFocused()
+    return t
+  }
+  const call = await named()
+  expect(call).toMatch(/^SPY .*C$/)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  const put = await named()
+  expect(put).toBe(call.replace(/C$/, 'P'))
+  // and back, also once the reader has scrolled away from it
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowLeft')
+  expect(await named()).toBe(call)
+  await scroll.evaluate((el) => void (el.scrollLeft = el.scrollWidth))
+  await page.waitForTimeout(100)
+  expect(await named()).toBe(call)
+})
+
+test('by keyboard, the arrows reach the last print of the tape at any height, and the menu names the marked one', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Time & Sales')
+  const tape = panel(page, 'timesales')
+  await pickSymbol(tape, 'SPY')
+  await expect(tape.locator('canvas.grid-canvas')).toBeVisible({ timeout: 20_000 })
+  await a.server.stop()
+  const items = Array.from({ length: 300 }, (_, i) => ({ time: Date.now(), price: 100 + i, size: i + 1, bid: 1, ask: 1, side: 'BUY', exchange: 'Q' }))
+  await a.app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:ts', u), { symbol: 'SPY', items })
+  const scroll = tape.locator('.grid-scroll')
+  const title = menu(page).locator('.ctx-title b')
+  const height = async (px: number) => {
+    await scroll.evaluate((el, px) => {
+      el.style.flex = 'none'
+      el.style.height = `${px}px`
+    }, px)
+    await page.waitForTimeout(100)
+  }
+  const named = async () => {
+    await page.keyboard.press('Shift+F10')
+    const t = await title.innerText()
+    await page.keyboard.press('Escape')
+    return t
+  }
+  await mouseAway(page)
+  // every way the last row can be cut
+  for (const px of [176, 180, 185, 190]) {
+    await height(px)
+    await scroll.focus()
+    await scroll.evaluate((el) => void (el.scrollTop = el.scrollHeight))
+    await page.waitForTimeout(100)
+    for (let i = 0; i < 14; i++) await page.keyboard.press('ArrowDown')
+    expect(await named()).toBe('SPY 100.00')
+    await page.keyboard.press('ArrowUp')
+    expect(await named()).toBe('SPY 101.00')
+  }
+  // a tape made lower under the mark
+  await height(100)
+  expect(await named()).toBe('SPY 101.00')
+})
+
+test('a menu in place of another takes the very next key', async () => {
+  const page = await open()
+  const tab = page.locator('.dv-tab', { hasText: 'SPY' }).first()
+  await tab.click({ button: 'right' })
+  /** both in one task: no time for anything between them */
+  const keys = (...names: string[]) => page.evaluate(async (names) => {
+    for (const key of names) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      await new Promise((r) => setTimeout(r, 0))
+    }
+  }, names)
+  await keys('ArrowUp', 'ArrowUp', 'ArrowUp')
+  while ((await menu(page).locator('.hi').innerText()) !== 'Add panel…') await keys('ArrowDown')
+  await keys('Enter', 'ArrowDown')
+  await expect(menu(page).locator('.ctx-title')).toHaveText('Add panel')
+  await expect(menu(page).locator('.hi')).toHaveCount(1, { timeout: 100 })
+  await keys('Escape')
+  await expect(menu(page)).toHaveCount(0, { timeout: 100 })
+})
+
+test('a ticket behind another tab, in another window, comes forward with what was put in it', async () => {
+  const page = await open()
+  await page.locator('.dv-tab', { hasText: 'Ticket' }).first().click({ button: 'right' })
+  await item(page, 'Add panel…').click()
+  await item(page, 'Account').click()
+  await expect(panel(page, 'ticket').locator('.ticket-actions')).toBeHidden()
+  const [pop] = await Promise.all([
+    a.app.waitForEvent('window'),
+    page.evaluate(() => (window as any).tasty.popout({ component: 'chart', params: { link: 'red' } }, 200, 200))
+  ])
+  const chart = await chartReady(pop, 'AAPL')
+  await chartMenu(pop, chart, 0.06)
+  await item(pop, 'Close position in ticket').click()
+  await expect(panel(page, 'ticket').locator('.ticket-actions .primary')).toBeVisible()
+  await expect(inTicket(page)).toContainText(/SELL TO CLOSE 100 AAPL/i)
+})

@@ -8,16 +8,19 @@ import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
+import { showItems } from '../actions'
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { AskDismiss } from '../components/AskDismiss'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
+import { tableKeys, useRowMenu } from '../components/ContextMenu'
 import { cleanError, Empty, LinkPicker, PanelId, Seg, Toolbar } from '../components/common'
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtFill, fmtLeft, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
 import { linkTo, putIntent, showOrdersBox, useAccount, useIntents, useLacks, useOffline, useSettings, useStatus, useStop } from '../store/app'
+import { copyTableItems } from '../tableText'
 import type { BaseParams, PanelProps } from './types'
 
 export interface OrdersParams extends BaseParams {
@@ -73,7 +76,7 @@ function arrange(box: HTMLElement) {
 }
 
 /** Why this device can neither change nor cancel orders, when it cannot. */
-function useNoChanges(): string | undefined {
+export function useNoChanges(): string | undefined {
   const readOnly = !!useSettings()?.readOnly
   const noModify = useLacks('modify')
   const offline = useOffline()
@@ -209,9 +212,28 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, lit, onCancel }: { 
   const received = Date.parse(o.receivedAt ?? '')
   const time = Number.isFinite(received) ? fmtTimeET(received) : ''
   const changeAllowed = editable && !noChanges
+  const cancelThis = () => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])
+  const cancelBracket = () => onCancel([{ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId }])
+  const onMenu = useRowMenu(
+    (row) => ({
+      title: `#${o.id} ${legText(o)}`,
+      detail: prices.join(' / '),
+      items: [
+        editable && { label: `Change the ${priceName}…`, disabled: noChanges ?? (editing ? 'Its price is already being changed.' : undefined), act: startEdit },
+        working && o.cancellable && { label: 'Cancel order…', disabled: noChanges, danger: true, act: cancelThis },
+        working && !!o.complexOrderId && { label: 'Cancel the whole bracket…', disabled: noChanges, danger: true, act: cancelBracket },
+        'line',
+        ...showItems(link, o.underlying),
+        'line',
+        { label: 'Copy order number', act: () => tasty.copyText(o.id) },
+        ...copyTableItems(row)
+      ]
+    }),
+    `Order #${o.id} is no longer in this list.`
+  )
   return (
     <>
-    <tr data-key={keyOf(o)} className={`${working ? '' : 'dim'}${lit ? ' lit' : ''}`} title={[o.rejectReason ?? err, doubtText(o)].filter(Boolean).join(' · ') || (time ? `Received ${time} ET` : undefined)}>
+    <tr tabIndex={-1} data-key={keyOf(o)} className={`${working ? '' : 'dim'}${lit ? ' lit' : ''}`} onContextMenu={onMenu} title={[o.rejectReason ?? err, doubtText(o)].filter(Boolean).join(' · ') || (time ? `Received ${time} ET` : undefined)}>
       <td className="muted">{time}</td>
       <td className="sym wrap">
         <span className="muted">#{o.id}</span>{' '}
@@ -263,12 +285,12 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, lit, onCancel }: { 
       <td className="num">{fmtFill(shown)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${prices.join(' / ')}${unconfirmedText(o)}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
+          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${prices.join(' / ')}${unconfirmedText(o)}`} onClick={cancelThis}>
             Cancel
           </button>
         )}
         {working && o.complexOrderId && (
-          <button className="small" disabled={!!noChanges} title={noChanges ?? 'Cancel the whole bracket'} onClick={() => onCancel([{ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId }])}>
+          <button className="small" disabled={!!noChanges} title={noChanges ?? 'Cancel the whole bracket'} onClick={cancelBracket}>
             Cancel bracket
           </button>
         )}
@@ -555,7 +577,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
         <Empty>No {filter === 'all' ? '' : filter} orders</Empty>
       ) : (
         <div className="scroll" ref={list}>
-          <table className="grid orders">
+          <table className="grid orders" {...tableKeys}>
             <thead>
               <tr>
                 <th>Time ET</th>

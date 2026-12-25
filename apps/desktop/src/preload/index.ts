@@ -45,6 +45,7 @@ const events: Record<string, string> = {
   undo: EVT.undo,
   desk: EVT.desk,
   canMoveBack: EVT.canMoveBack,
+  showPanel: EVT.showPanel,
   dockLayout: EVT.dockLayout,
   windowVisible: EVT.windowVisible,
   agentStatus: EVT.agentStatus,
@@ -78,6 +79,9 @@ const api: TastyApi = {
   moveBack: (seed, alone) => invoke(IPC.moveBack, seed, alone),
   askOtherWindow: (kind, command) => invoke(IPC.askOtherWindow, kind, command),
   panelClosed: (panel, last) => ipcRenderer.send(SEND.panelClosed, panel, last),
+  showPanel: (kind, link) => invoke(IPC.showPanel, kind, link),
+  edit: (what) => ipcRenderer.send(SEND.edit, what),
+  copyText: (text) => ipcRenderer.send(SEND.copyText, text),
 
   status: () => invoke(IPC.status),
   settings: () => invoke(IPC.settingsGet),

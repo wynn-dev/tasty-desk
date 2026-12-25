@@ -213,6 +213,8 @@ export class ChartEngine {
   private pinchPrev = 1
   private pinchFocalX = 0
   cursor: Cursor = 'crosshair'
+  /** Rows of the main pane's legend that name an indicator, as painted. */
+  private legendRows: { id: string; x1: number; y: number }[] = []
   /** Where the orders' labels and × are painted; a × stands for every order beside it, topmost first. */
   private orderBoxes: { ids: string[]; x0: number; x1: number; y: number; cancel: boolean }[] = []
 
@@ -1802,6 +1804,7 @@ export class ChartEngine {
     const idx = pointed ? Math.max(0, Math.min(n - 1, at)) : n - 1
     const main = this.legend === 'always' || pointed
     let y = main ? this.paintBarLegend(p, idx, pointed) : 0
+    this.legendRows = []
     for (const pane of this.panes) {
       if (pane.main && !main) continue
       if (!pane.main) y = pane.top + LEGEND_TOP + 6
@@ -1810,6 +1813,8 @@ export class ChartEngine {
         let lx = 8
         p.setFont(t.fontSize, 500)
         lx = this.legendSeg(p, lx, y, ind.label, ind.hidden ? t.textFaint : t.text) + 8
+        const row = { id: ind.id, x1: lx, y }
+        if (pane.main) this.legendRows.push(row)
         if (ind.hidden) continue
         for (let o = 0; o < ind.outputs.length; o++) {
           const spec = ind.outputs[o]!
@@ -1820,7 +1825,7 @@ export class ChartEngine {
           const color = spec.style === 'histogram' ? (v >= 0 ? t.up : t.down) : spec.color
           const text = this.formatIndicator(ind, v)
           if (lx + p.measureText(text) > this.plotWidth - 4) break
-          lx = this.legendSeg(p, lx, y, text, color) + 8
+          row.x1 = lx = this.legendSeg(p, lx, y, text, color) + 8
         }
         if (!pane.main) y += LEGEND_ROW
       }
@@ -1870,6 +1875,50 @@ export class ChartEngine {
       }
     }
     return { kind: 'pane', pane }
+  }
+
+  /**
+   * Every order whose line, label or × is at (x, y), topmost first and each once, also those that can't be moved or
+   * cancelled: what a menu opened there is about. `hitTest` names only what a press there would take.
+   */
+  ordersAt(x: number, y: number): string[] {
+    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
+    const { top, bottom } = this.mainPane
+    if (x >= this.plotWidth || y < top || y > bottom) return []
+    let ids = this.orderBoxAt(x, y, true) ?? this.orderBoxAt(x, y, false)
+    if (!ids) {
+      const lines = this.orders.map((o) => ({ id: o.id, y: this.lineY(o) })).filter((l) => l.y >= top && l.y <= bottom)
+      const near = lines.reduce((best, l) => (Math.abs(l.y - y) < Math.abs(best - y) ? l.y : best), Infinity)
+      if (Math.abs(near - y) > MOUSE_REACH) return []
+      ids = lines.filter((l) => Math.abs(l.y - near) <= SAME_SPOT).map((l) => l.id).reverse()
+    }
+    return [...new Set(ids.flatMap((id) => this.orders.find((o) => o.id === id) ?? []).map((o) => o.order ?? o.id))]
+  }
+
+  /** The indicator at (x, y): its row in the legend, its line over the bars, or the pane it has to itself. */
+  indicatorAt(x: number, y: number): string | undefined {
+    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
+    if (x >= this.plotWidth || y >= this.height - TIME_AXIS_H) return undefined
+    const pane = this.panes[this.paneAt(y)]
+    if (!pane) return undefined
+    if (!pane.main) return pane.indicators[0]?.id
+    const row = this.legendRows.find((r) => x >= 4 && x <= r.x1 && Math.abs(y - r.y) <= LEGEND_ROW / 2)
+    if (row) return row.id
+    const at = this.timeScale.indexAt(x)
+    const i = Math.floor(at)
+    // the last one painted is on top
+    for (const ind of [...pane.indicators].reverse()) {
+      if (ind.hidden) continue
+      for (let o = 0; o < ind.outputs.length; o++) {
+        const vals = ind.out[o]
+        const j = i - (ind.outputs[o]!.offset ?? 0)
+        if (!vals || j < 0 || j >= this.series.length) continue
+        const a = this.mainScale.toY(vals[j]!)
+        const b = j + 1 < this.series.length ? this.mainScale.toY(vals[j + 1]!) : a
+        if (Math.abs(a + (b - a) * (at - i) - y) <= MOUSE_REACH) return ind.id
+      }
+    }
+    return undefined
   }
 
   private lineY(l: OrderLine | AlertLine): number {

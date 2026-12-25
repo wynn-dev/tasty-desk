@@ -710,6 +710,45 @@ describe('interaction', () => {
   })
 })
 
+describe('what a menu opened on the chart is about', () => {
+  it('names an order by its line or label, also when it can be neither moved nor cancelled, and a stop-limit once', () => {
+    const { chart, p } = makeChart()
+    const last = chart.series.close[499]!
+    chart.setOrders([
+      { id: 'fixed', price: last - 1, quantity: 2, side: 'buy', label: 'LMT', draggable: false, cancellable: false },
+      { id: 'sl', price: last + 1, quantity: 1, side: 'sell', label: 'STP LMT' },
+      { id: 'sl:stop', price: last + 1, quantity: 1, side: 'sell', label: 'STP', order: 'sl', cancellable: false }
+    ])
+    chart.render(p)
+    const y = chart.mainScale.toY(last - 1)
+    expect(chart.hitTest(300, y).kind).toBe('pane')
+    expect(chart.ordersAt(300, y)).toEqual(['fixed'])
+    expect(chart.ordersAt(chart.plotWidth - 20, y)).toEqual(['fixed'])
+    expect(chart.ordersAt(300, chart.mainScale.toY(last + 1))).toEqual(['sl'])
+    expect(chart.ordersAt(300, y + 14)).toEqual([])
+    expect(chart.ordersAt(chart.plotWidth + 5, y)).toEqual([])
+  })
+  it('finds an indicator by its row in the legend, its line, or its own pane', () => {
+    const { chart, p } = makeChart()
+    const ema = chart.addIndicator('ema', { length: 50 })
+    const rsi = chart.addIndicator('rsi')
+    chart.render(p)
+    const row = p.overlay.ops.flatMap((o) => (o.op === 'text' && o.text === 'EMA 50' ? [o] : []))[0]!
+    expect(chart.indicatorAt(row.x + 5, row.y)).toBe(ema)
+    const x = 500
+    const at = Math.round(chart.timeScale.indexAt(x))
+    const y = chart.mainScale.toY(chart.getIndicatorValues(ema)![0]![at]!)
+    expect(chart.indicatorAt(x, y)).toBe(ema)
+    expect(chart.indicatorAt(x, y + 40)).toBeUndefined()
+    expect(chart.indicatorAt(x, chart.panes[1]!.top + 20)).toBe(rsi)
+    chart.setIndicatorHidden(ema, true)
+    chart.render(p)
+    expect(chart.indicatorAt(x, y)).toBeUndefined()
+    // hidden, it can still be brought back from its row
+    expect(chart.indicatorAt(row.x + 5, row.y)).toBe(ema)
+  })
+})
+
 describe('state', () => {
   it('round-trips through JSON', () => {
     const { chart } = makeChart()

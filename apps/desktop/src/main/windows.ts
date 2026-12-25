@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
 import { EVT } from '@shared/ipc'
 import { LOOK_ARG, lookOf } from '@shared/looks'
-import type { PanelKind, PanelSeed, WindowInit } from '@shared/types'
+import type { LinkColor, PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
 import { store, type Closed, type LayoutProfile, type WindowRecord } from './settings'
 
@@ -416,6 +416,20 @@ export class WindowManager {
       break
     }
     store.setClosed(closed)
+  }
+
+  /** Brings a panel of this kind and link group to the front in the first other window that has one. */
+  showPanel(from: number, kind: PanelKind, link: LinkColor): boolean {
+    for (const [id, m] of this.byWebContents) {
+      if (id === from || m.win.isDestroyed()) continue
+      const panels = Object.values((m.record.layout as { panels?: Record<string, { params?: Record<string, unknown> }> } | undefined)?.panels ?? {})
+      if (!panels.some((p) => p.params?.kind === kind && (p.params.link ?? 'red') === link)) continue
+      if (m.win.isMinimized()) m.win.restore()
+      m.win.moveTop()
+      m.win.webContents.send(EVT.showPanel, { kind, link })
+      return true
+    }
+    return false
   }
 
   private schedulePersist() {

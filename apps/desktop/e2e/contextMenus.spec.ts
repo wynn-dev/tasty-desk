@@ -352,6 +352,27 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   await expect(said(page)).toHaveCount(0)
 })
 
+test('what a tab menu moves out goes back from its menu there, and what it closes can be reopened', async () => {
+  const page = await open()
+  const tabs = () => page.locator('.dv-tab').allInnerTexts()
+  await expect(page.locator('.dv-tab', { hasText: 'Orders' })).toBeVisible()
+  const before = await tabs()
+  const orders = page.locator('.dv-tab', { hasText: 'Orders' })
+  await orders.click({ button: 'right' })
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), item(page, 'Move to a new window').click()])
+  await expect(orders).toHaveCount(0)
+  await expect(pop.getByRole('button', { name: 'Move back' })).toBeVisible()
+  await pop.locator('.dv-tab').click({ button: 'right' })
+  await Promise.all([pop.waitForEvent('close'), item(pop, 'Move back').click()])
+  await expect.poll(tabs).toEqual(before)
+
+  await orders.click({ button: 'right' })
+  await item(page, 'Close').click()
+  await expect(orders).toHaveCount(0)
+  await a.app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('reopen')!.click())
+  await expect.poll(tabs).toEqual(before)
+})
+
 /** A panel from the menu of the chain's or chart's tab, in the same group. */
 async function add(page: Page, tab: string, name: string) {
   await page.locator('.dv-tab', { hasText: tab }).first().click({ button: 'right' })

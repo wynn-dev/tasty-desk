@@ -46,6 +46,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       ['↩', 'Take the highlighted symbol'],
       ['esc', 'Put the old symbol back'],
       ['⌥↩', 'Fill the window, or put all back'],
+      ['⇧F10', 'Open the right-click menu'],
       [keyText(MENU_KEYS.closeTab), 'Close the tab'],
       [keyText(MENU_KEYS.reopen), 'Reopen what was closed last'],
       ...PANEL_KEYS.map(([, name], i): [string, string] => [`⌘${i + 1}`, name])
@@ -64,9 +65,14 @@ export const SHORTCUTS: ShortcutGroup[] = [
   {
     title: 'Orders',
     rows: [
+      ['↑ ↓', 'Mark a row, for its menu'],
       ['↩', 'Review a changed price'],
       ['esc', 'Leave the price as it was']
     ]
+  },
+  {
+    title: 'Option Chain',
+    rows: [['← → ↑ ↓', 'Mark a price, for its menu']]
   },
   {
     title: 'Chart',
@@ -94,6 +100,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
       ['home', 'At the money'],
       ['0', 'Reset the view']
     ]
+  },
+  {
+    title: 'Time & Sales',
+    rows: [['↑ ↓', 'Mark a print, for its menu']]
   },
   {
     title: 'Watchlist',

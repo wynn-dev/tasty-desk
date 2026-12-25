@@ -65,7 +65,8 @@ import {
   type LayerId,
   type MagnetMode,
   type OrderLine,
-  type PositionLine
+  type PositionLine,
+  type SharedCrosshair
 } from './types.ts'
 
 const TIME_AXIS_H = 24
@@ -121,6 +122,20 @@ interface Creating {
   next: number
 }
 
+/** One drawing in one edit: as it was, as it became, and its place in the list. Missing: it was not there. */
+interface DrawingChange {
+  id: string
+  at: number
+  before?: Drawing
+  after?: Drawing
+}
+const UNDO_STEPS = 100
+const sameDrawing = (a: Drawing | undefined, b: Drawing | undefined) => JSON.stringify(a) === JSON.stringify(b)
+
+/** An arrow key moves the chart by this part of its width, and zooms by this much. */
+const KEY_SCROLL = 0.05
+const KEY_ZOOM = 1.2
+
 /** How far from an order or alert line a finger still takes hold of it: a 44 pt target. */
 const TOUCH_REACH = 22
 /** The same for a mouse. */
@@ -174,6 +189,9 @@ export class ChartEngine {
   // content
   private indicators: IndicatorInstance[] = []
   private drawings: Drawing[] = []
+  /** Edits of the drawings made here that undo() takes back, and those it took back. Each is one gesture or call. */
+  private done: DrawingChange[][] = []
+  private undone: DrawingChange[][] = []
   private positions: PositionLine[] = []
   private orders: OrderLine[] = []
   private alerts: AlertLine[] = []
@@ -181,6 +199,10 @@ export class ChartEngine {
 
   // interaction
   private crosshair = { visible: false, x: 0, y: 0, pane: 0 }
+  /** what onCrosshairMove last got: data moving under a still pointer tells it again */
+  private told = { time: NaN, price: NaN }
+  private shared: SharedCrosshair | null = null
+  private latestInView = true
   private drag: DragState | null = null
   private creating: Creating | null = null
   private tool: DrawingType | null = null
@@ -373,6 +395,8 @@ export class ChartEngine {
   }
 
   setSymbol(symbol: string): void {
+    // drawings belong to a symbol, and so does taking them back
+    if (symbol !== this.symbol) this.done = this.undone = []
     this.symbol = symbol
     this.invalidate(LAYER_OVERLAY)
   }
@@ -394,6 +418,11 @@ export class ChartEngine {
     if (t === 'heikin-ashi') heikinAshi(this.series, this.ha, 0)
     this.invalidate(LAYER_ALL)
     this.emitState()
+  }
+
+  /** The mode that was chosen; a comparison shows in percent meanwhile. */
+  get priceMode(): PriceScaleMode {
+    return this.compare ? this.userMode : this.mainScale.mode
   }
 
   setPriceScaleMode(mode: PriceScaleMode): void {
@@ -452,7 +481,29 @@ export class ChartEngine {
   }
 
   scrollToLatest(): void {
+    this.kinetic.reset()
     this.timeScale.scrollToLatest()
+    this.invalidate(LAYER_ALL)
+  }
+
+  /** Scroll by one key press: whole bars, to the left (-1) or right (1). To the right it ends where the latest bar has its usual margin. */
+  private keyScroll(dir: number): void {
+    const ts = this.timeScale
+    this.kinetic.reset()
+    const latest = this.series.length - 1 + ts.rightMargin
+    let bars = dir * Math.max(1, Math.round(ts.visibleBars * KEY_SCROLL))
+    if (dir > 0) bars = Math.min(bars, latest - ts.rightIndex)
+    if (dir > 0 && bars <= 0) return
+    ts.scrollBy(-bars * ts.barSpacing)
+    this.invalidate(LAYER_ALL)
+  }
+
+  /** Zoom by one key press: about the latest bar while it is in view, else about the middle. */
+  private keyZoom(factor: number): void {
+    const ts = this.timeScale
+    this.kinetic.reset()
+    const last = ts.x(this.series.length - 1)
+    ts.zoomAt(last >= 0 && last <= this.plotWidth ? last : this.plotWidth / 2, factor)
     this.invalidate(LAYER_ALL)
   }
 
@@ -541,26 +592,92 @@ export class ChartEngine {
   addDrawing(d: Drawing): void {
     if (!isDrawing(d)) throw new Error('Invalid drawing')
     this.drawings.push(structuredClone(d))
+    this.record([{ id: d.id, at: this.drawings.length - 1, after: structuredClone(d) }])
     this.invalidate(LAYER_MAIN)
     this.emitDrawings()
   }
 
-  updateDrawing(id: string, patch: Partial<Omit<Drawing, 'id'>>): void {
-    const d = this.drawings.find((x) => x.id === id)
+  /** `sameStep`: finishes what the last edit began (the words of a new note), and undo takes both back at once. */
+  updateDrawing(id: string, patch: Partial<Omit<Drawing, 'id'>>, opts: { sameStep?: boolean } = {}): void {
+    const at = this.drawings.findIndex((x) => x.id === id)
+    const d = this.drawings[at]
     if (!d) return
+    const before = structuredClone(d)
     Object.assign(d, structuredClone(patch))
+    const after = structuredClone(d)
+    const last = opts.sameStep ? this.done.at(-1)?.find((c) => c.id === id && sameDrawing(c.after, before)) : undefined
+    if (last) last.after = after
+    else this.record([{ id, at, before, after }])
     this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
     this.emitDrawings()
   }
 
   removeDrawing(id: string): void {
-    const n = this.drawings.length
-    this.drawings = this.drawings.filter((d) => d.id !== id)
-    if (this.selectedId === id) this.select(null)
-    if (this.drawings.length !== n) {
+    this.remove((d) => d.id === id)
+  }
+
+  /** Remove every drawing, as one edit. */
+  clearDrawings(): void {
+    this.remove(() => true)
+  }
+
+  private remove(which: (d: Drawing) => boolean): void {
+    const gone = this.drawings.flatMap((d, at) => (which(d) ? [{ id: d.id, at, before: d }] : []))
+    if (!gone.length) return
+    this.drawings = this.drawings.filter((d) => !which(d))
+    this.record(gone)
+    if (gone.some((c) => c.id === this.selectedId)) this.select(null)
+    this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
+    this.emitDrawings()
+  }
+
+  private record(step: DrawingChange[]): void {
+    if (step.every((c) => sameDrawing(c.before, c.after))) return
+    this.done.push(step)
+    if (this.done.length > UNDO_STEPS) this.done.shift()
+    this.undone = []
+  }
+
+  /**
+   * Take back the last edit of the drawings made on this chart: one added, moved, changed or removed, or all
+   * removed at once. A drawing that another chart or device changed since stays as it is. Returns false with
+   * nothing to take back. Orders and their lines are never part of it.
+   */
+  undo(): boolean {
+    // half placed: the points so far go, the tool stays
+    if (this.creating) {
+      this.creating = null
+      this.invalidate(LAYER_OVERLAY)
+      return true
+    }
+    return this.retrace(this.done, this.undone, 'after', 'before')
+  }
+
+  redo(): boolean {
+    return !this.creating && this.retrace(this.undone, this.done, 'before', 'after')
+  }
+
+  private retrace(from: DrawingChange[][], to: DrawingChange[][], was: 'before' | 'after', now: 'before' | 'after'): boolean {
+    if (this.drag) return false // let go first
+    for (let step = from.pop(); step; step = from.pop()) {
+      let changed = false
+      for (const c of step) {
+        const k = this.drawings.findIndex((d) => d.id === c.id)
+        if (!sameDrawing(this.drawings[k], c[was])) continue
+        const next = structuredClone(c[now])
+        if (k < 0) this.drawings.splice(c.at, 0, next!)
+        else if (next) this.drawings[k] = next
+        else this.drawings.splice(k, 1)
+        changed = true
+      }
+      if (!changed) continue
+      to.push(step)
+      if (this.selectedId && !this.drawings.some((d) => d.id === this.selectedId)) this.select(null)
       this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
       this.emitDrawings()
+      return true
     }
+    return false
   }
 
   get selectedDrawing(): string | null {
@@ -621,7 +738,7 @@ export class ChartEngine {
       sessionShading: this.sessionShading,
       magnet: this.magnet,
       priceScale: {
-        mode: this.compare ? this.userMode : ms.mode,
+        mode: this.priceMode,
         autoScale: ms.autoScale,
         ...(ms.autoScale ? {} : { min: ms.untransform(ms.min), max: ms.untransform(ms.max) })
       },
@@ -708,8 +825,21 @@ export class ChartEngine {
         this.dirty |= LAYER_OVERLAY
       }
     }
-    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
+    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) {
+      this.sync()
+      this.tellCrosshair()
+      this.tellLatest()
+    }
     return this.dirty
+  }
+
+  private tellLatest(): void {
+    const last = this.series.length - 1
+    const x = this.timeScale.x(last)
+    const inView = last < 0 || (x >= 0 && x <= this.plotWidth)
+    if (inView === this.latestInView) return
+    this.latestInView = inView
+    this.opts.onLatestInView?.(inView)
   }
 
   /** Layout, data and scales up to date (frame() does this; input may arrive before a frame). */
@@ -1511,12 +1641,10 @@ export class ChartEngine {
     this.paintPriceTags(p)
 
     // crosshair
-    if (this.crosshair.visible && this.i1 >= -1) {
-      const ts = this.timeScale
-      const idx = Math.round(ts.indexAt(this.crosshair.x))
-      const cx = crispLine(ts.x(idx), 1, pr)
-      const pane = this.panes[this.crosshair.pane] ?? mp
-      const cy = this.crosshairY()
+    const at = this.pointed()
+    if (at) {
+      const { idx, cy, pane } = at
+      const cx = crispLine(this.timeScale.x(idx), 1, pr)
       p.setStrokeColor(t.crosshair)
       p.setLineWidth(1)
       p.setLineDash(DASHED)
@@ -1525,14 +1653,15 @@ export class ChartEngine {
         p.moveTo(cx, 0)
         p.lineTo(cx, this.height - TIME_AXIS_H)
       }
-      const ccy = crispLine(cy, 1, pr)
-      p.moveTo(0, ccy)
-      p.lineTo(plotW, ccy)
+      if (cy === cy) {
+        const ccy = crispLine(cy, 1, pr)
+        p.moveTo(0, ccy)
+        p.lineTo(plotW, ccy)
+      }
       p.stroke()
       p.setLineDash(SOLID)
       // price label
-      const v = pane.scale.valueAt(cy)
-      this.axisTag(p, cy, this.formatAxis(pane, v), t.labelBackground, t.labelText)
+      if (cy === cy) this.axisTag(p, cy, this.formatAxis(pane, pane.scale.valueAt(cy)), t.labelBackground, t.labelText)
       // time label
       if (cx >= 0 && cx <= plotW && this.series.length > 0) {
         const time = this.timeAt(idx)
@@ -1547,7 +1676,50 @@ export class ChartEngine {
       }
     }
 
-    this.paintLegends(p)
+    this.paintLegends(p, at?.idx)
+  }
+
+  /** The bar and height the crosshair is at: the pointer's own, else the one shared by another chart while its bar is in view (cy: NaN when its price is not). */
+  private pointed(): { idx: number; cy: number; pane: Pane } | null {
+    const ch = this.crosshair
+    if (ch.visible) return { idx: Math.round(this.timeScale.indexAt(ch.x)), cy: this.crosshairY(), pane: this.panes[ch.pane] ?? this.mainPane }
+    if (!this.shared) return null
+    const idx = this.sharedIndex(this.shared)
+    const x = this.timeScale.x(idx)
+    if (!(x >= 0 && x <= this.plotWidth)) return null
+    const pane = this.mainPane
+    const y = this.shared.price === undefined ? NaN : pane.scale.toY(this.shared.price)
+    return { idx, cy: y >= pane.top && y <= pane.bottom ? y : NaN, pane }
+  }
+
+  /**
+   * The bar here that holds another chart's: a minute is in its hour, and an hour in its day; a day, week or
+   * month starts at its first bar. NaN before the first bar.
+   */
+  private sharedIndex({ time, daily }: SharedCrosshair): number {
+    const s = this.series
+    if (!s.length) return NaN
+    const dayStart = this.session?.dayStart ?? 0
+    const early = dayStart > 0 ? 86400 - dayStart * 60 : 0 // an evening that belongs to the next date
+    const dateOf = (t: number) => Math.floor((this.tz.local(t) + early) / 86400) * 86400
+    const here = !isIntraday(this.interval)
+    if (daily && !here) {
+      const local = time - early
+      const start = local - this.tz.offset(local - this.tz.offset(local))
+      const i = s.lowerBound(start)
+      if (i === 0 && dateOf(s.time[0]!) > time) return NaN
+      return i < s.length ? i : Math.floor(this.indexOf(start) + 1e-6)
+    }
+    const i = Math.floor(this.indexOf(here && !daily ? dateOf(time) : time) + 1e-6)
+    return i < 0 ? NaN : i
+  }
+
+  /** Show the crosshair of another chart of this symbol, at its bar and price, while the pointer is not on this one. */
+  setSharedCrosshair(at: SharedCrosshair | null): void {
+    const was = this.shared
+    if (was?.time === at?.time && was?.price === at?.price && was?.daily === at?.daily) return
+    this.shared = at
+    if (!this.crosshair.visible) this.invalidate(LAYER_OVERLAY)
   }
 
   private crosshairY(): number {
@@ -1577,7 +1749,7 @@ export class ChartEngine {
   }
 
   /** The bar's prices (and the compared symbol's change) over the main pane; returns the last row's y. */
-  private paintBarLegend(p: Painter, idx: number): number {
+  private paintBarLegend(p: Painter, idx: number, pointed: boolean): number {
     const t = this.theme
     const n = this.series.length
     let y = this.mainPane.top + LEGEND_TOP + 6
@@ -1603,7 +1775,7 @@ export class ChartEngine {
       const prev = idx > 0 ? this.series.close[idx - 1]! : this.series.open[idx]!
       const col = c >= o ? t.up : t.down
       // The narrowest ones keep the bars in view: the whole bar only under the crosshair.
-      const all = this.plotWidth >= NARROW_PLOT || this.crosshair.visible
+      const all = this.plotWidth >= NARROW_PLOT || pointed
       for (let k = all ? 0 : 3; k < 4; k++) part(OHLC_KEYS[k]!, this.formatPrice(k === 0 ? o : k === 1 ? h : k === 2 ? l : c), col, 8)
       const rc = this.series.close[idx]!
       const ch = rc - prev
@@ -1622,12 +1794,14 @@ export class ChartEngine {
     return y
   }
 
-  private paintLegends(p: Painter): void {
+  /** `at`: the bar the crosshair is at. */
+  private paintLegends(p: Painter, at: number | undefined): void {
     const t = this.theme
     const n = this.series.length
-    const idx = this.crosshair.visible ? Math.max(0, Math.min(n - 1, Math.round(this.timeScale.indexAt(this.crosshair.x)))) : n - 1
-    const main = this.legend === 'always' || this.crosshair.visible
-    let y = main ? this.paintBarLegend(p, idx) : 0
+    const pointed = at !== undefined
+    const idx = pointed ? Math.max(0, Math.min(n - 1, at)) : n - 1
+    const main = this.legend === 'always' || pointed
+    let y = main ? this.paintBarLegend(p, idx, pointed) : 0
     for (const pane of this.panes) {
       if (pane.main && !main) continue
       if (!pane.main) y = pane.top + LEGEND_TOP + 6
@@ -1798,24 +1972,44 @@ export class ChartEngine {
     const pane = this.paneAt(y)
     ch.pane = pane < 0 ? 0 : pane
     this.invalidate(LAYER_OVERLAY)
-    if (this.opts.onCrosshairMove) {
-      if (!visible) this.opts.onCrosshairMove(null)
-      else {
-        const idx = Math.round(this.timeScale.indexAt(x))
-        this.opts.onCrosshairMove({
-          x,
-          y,
-          index: idx,
-          time: this.timeAt(idx),
-          price: (this.panes[ch.pane] ?? this.mainPane).scale.fromY(y),
-          pane: ch.pane
-        } satisfies CrosshairInfo)
-      }
-    }
+    this.told.time = NaN
+    if (!visible) this.opts.onCrosshairMove?.(null)
+    // a stale view (just scrolled) is told by the next frame, where bars and prices are in place again
+    else if (!(this.dirty & (LAYER_BACKGROUND | LAYER_MAIN))) this.tellCrosshair()
   }
 
-  /** Delete/Backspace removes the selected drawing; Escape cancels the tool. Returns true if handled. */
+  /** Tell the host what the crosshair is at, if that changed: the pointer moved, or the chart under it did. */
+  private tellCrosshair(): void {
+    const { visible, x, y, pane } = this.crosshair
+    if (!visible || !this.opts.onCrosshairMove) return
+    const index = Math.round(this.timeScale.indexAt(x))
+    const time = this.timeAt(index)
+    const scale = (this.panes[pane] ?? this.mainPane).scale
+    const price = scale.fromY(y)
+    if (time === this.told.time && price === this.told.price) return
+    this.told.time = time
+    this.told.price = price
+    this.opts.onCrosshairMove({ x, y, index, time, price, line: scale.fromY(this.crosshairY()), pane, daily: !isIntraday(this.interval) } satisfies CrosshairInfo)
+  }
+
+  /**
+   * Keys of a selected chart: arrows scroll and zoom, End goes to the latest bar, Delete/Backspace removes the
+   * selected drawing, Escape cancels the tool. Returns true if handled.
+   */
   handleKey(key: string): boolean {
+    switch (key) {
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        this.keyScroll(key === 'ArrowLeft' ? -1 : 1)
+        return true
+      case 'ArrowUp':
+      case 'ArrowDown':
+        this.keyZoom(key === 'ArrowUp' ? KEY_ZOOM : 1 / KEY_ZOOM)
+        return true
+      case 'End':
+        this.scrollToLatest()
+        return true
+    }
     if ((key === 'Delete' || key === 'Backspace') && this.selectedId) {
       const d = this.drawings.find((x) => x.id === this.selectedId)
       if (d && !d.locked) {
@@ -1849,6 +2043,7 @@ export class ChartEngine {
       case 'pointer-up':
         return this.onUp(e.x, e.y, e.pointer, e.time)
       case 'pointer-leave':
+        this.endDrawingDrag()
         this.drag = null
         if (!this.touchCrosshair) this.setCrosshair(0, 0, false)
         if (this.hoverId) {
@@ -2090,10 +2285,7 @@ export class ChartEngine {
       }
       case 'drawing':
         this.cursor = 'crosshair'
-        if (d.moved) {
-          this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
-          this.emitDrawings()
-        }
+        this.endDrawingDrag(d)
         return
       case 'create':
         this.createUp(x, y, d.moved)
@@ -2104,6 +2296,16 @@ export class ChartEngine {
         this.emitState()
         return
     }
+  }
+
+  /** A drawing stays where it was dragged. */
+  private endDrawingDrag(d = this.drag): void {
+    if (d?.kind !== 'drawing' || !d.moved) return
+    const at = this.drawings.findIndex((x) => x.id === d.id)
+    const now = this.drawings[at]
+    if (now) this.record([{ id: d.id, at, before: { ...structuredClone(now), points: d.orig }, after: structuredClone(now) }])
+    this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
+    this.emitDrawings()
   }
 
   private hover(x: number, y: number): void {
@@ -2254,6 +2456,7 @@ export class ChartEngine {
   private finish(d: Drawing): void {
     this.creating = null
     this.drawings.push(d)
+    this.record([{ id: d.id, at: this.drawings.length - 1, after: structuredClone(d) }])
     const tool = d.type
     if (!this.toolSticky) this.tool = null
     this.selectedId = d.id

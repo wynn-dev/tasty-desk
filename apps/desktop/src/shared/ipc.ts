@@ -109,6 +109,7 @@ export const EVT = {
   settings: 'settings:update',
   look: 'look:update',
   addPanel: 'win:addPanel',
+  undo: 'win:undo',
   dockLayout: 'win:dockLayout',
   windowVisible: 'win:visible',
   fullScreen: 'win:fullScreen',
@@ -259,6 +260,8 @@ export interface TastyApi {
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
   /** the dock layout saved for the screens that are back */
   on(evt: 'dockLayout', cb: (layout: unknown) => void): () => void
+  /** Edit > Undo or Redo, for what is not text */
+  on(evt: 'undo', cb: (what: 'undo' | 'redo') => void): () => void
   on(evt: 'windowVisible', cb: (visible: boolean) => void): () => void
   on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void
   on(evt: 'agentApproval', cb: (p: AgentApproval) => void): () => void

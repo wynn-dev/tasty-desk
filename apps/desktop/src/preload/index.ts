@@ -43,6 +43,7 @@ const events: Record<string, string> = {
   settings: EVT.settings,
   look: EVT.look,
   addPanel: EVT.addPanel,
+  undo: EVT.undo,
   dockLayout: EVT.dockLayout,
   windowVisible: EVT.windowVisible,
   agentStatus: EVT.agentStatus,

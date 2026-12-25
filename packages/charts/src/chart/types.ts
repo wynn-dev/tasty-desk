@@ -55,8 +55,20 @@ export interface CrosshairInfo {
   /** Logical bar index under the cursor (may be outside the data). */
   index: number
   time: number
+  /** The pointer's own price. */
   price: number
+  /** The price the line is drawn at, which the magnet can hold at a bar's. */
+  line: number
   pane: number
+  /** `time` is a date (00:00 UTC): bars of a day or longer. */
+  daily: boolean
+}
+
+/** The bar and price another chart's crosshair is at. `daily`: `time` is a date, as in CrosshairInfo. */
+export interface SharedCrosshair {
+  time: number
+  daily: boolean
+  price?: number
 }
 
 export interface ChartCallbacks {
@@ -78,7 +90,10 @@ export interface ChartCallbacks {
   onSelectionChange?(drawingId: string | null): void
   /** A one-shot drawing tool finished (reset the toolbar). */
   onToolDone?(type: DrawingType): void
+  /** The pointer moved, or the bars moved under it. */
   onCrosshairMove?(info: CrosshairInfo | null): void
+  /** The latest bar went out of view, or came back. */
+  onLatestInView?(inView: boolean): void
   /** Indicators, scales, series type, drawings changed: persist getState(). */
   onStateChange?(): void
 }

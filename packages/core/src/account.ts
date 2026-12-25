@@ -221,7 +221,8 @@ function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, cancelSaid: _c, ..
 }
 
 /**
- * An order in the list that the apps and the agents get. One that has not ended
+ * An order in the list that the apps and the agents get. One that has ended can
+ * never be cancelled, whatever the report says. One that has not
  * keeps its Cancel unless tastytrade said that it can't be cancelled: leaving
  * that out is no such report, and a no to one status (`Cancel Requested`) is none
  * to the next. What is decided before a send goes by the report itself.
@@ -229,7 +230,7 @@ function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, cancelSaid: _c, ..
 function inList(o: Order): Order {
   const s = shown(o)
   const no = o.cancelSaid?.can === false && o.cancelSaid.status === o.status
-  return isDone(s) ? s : { ...s, cancellable: !no }
+  return { ...s, cancellable: !isDone(s) && !no }
 }
 
 /** Do two versions of an order show the same status and the same fills? */

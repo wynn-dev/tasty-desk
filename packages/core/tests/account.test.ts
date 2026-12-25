@@ -127,6 +127,18 @@ describe('AccountStore resync (finding #8)', () => {
     }
   })
 
+  it('a first report that leaves out whether the order can be cancelled gives it a Cancel, also when the older answer to the send comes later', () => {
+    const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], () => {})
+    const listed = () => store.snapshot().orders.map((o) => [o.status, o.cancellable])
+    store.apply({ type: 'Order', data: rawOrder(7, 'Live', 500) })
+    expect(listed()).toEqual([['Live', true]])
+    store.upsertOrder(mapOrder({ ...rawOrder(7, 'Received', 400), cancellable: true }))
+    expect(listed()).toEqual([['Live', true]])
+    store.apply({ type: 'Order', data: { ...rawOrder(7, 'Live', 600), cancellable: false } })
+    expect(listed()).toEqual([['Live', false]])
+    store.dispose()
+  })
+
   it('uses only reported sizes or exact futures terms across position updates and reads', async () => {
     const call = { ...rawPos('A1', 'SPY   270115C00670000', 2), 'instrument-type': 'Equity Option', multiplier: undefined }
     const next = { ...call, symbol: 'SPY   270115C00675000' }

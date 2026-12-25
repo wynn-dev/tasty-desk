@@ -152,6 +152,7 @@ export function mapOrder(order: any): Order {
     underlying: words('underlying-symbol') ?? (text(legs[0]?.symbol) ? legs[0].symbol : ''),
     legs: legs.map((l) => mapLeg(l, type === 'Notional Market', cannot)),
     cancellable: d.cancellable === true,
+    ...(typeof d.cancellable === 'boolean' && { cancelSaid: d.cancellable }),
     editable: d.editable === true,
     complexOrderId: id('complex-order-id'),
     complexOrderTag: words('complex-order-tag'),

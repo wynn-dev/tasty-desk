@@ -179,7 +179,7 @@ const showsAll = (a: Order, b: Order) => {
 }
 
 /** What an order is, and a report may leave out. That means not said, never gone. */
-const FACTS = ['complexOrderId', 'complexOrderTag', 'replacesOrderId', 'externalIdentifier', 'gtcDate', 'beforeUpgrade'] as const
+const FACTS = ['complexOrderId', 'complexOrderTag', 'replacesOrderId', 'externalIdentifier', 'gtcDate', 'beforeUpgrade', 'cancelSaid'] as const
 
 /** A report of an order with the `FACTS` that are known otherwise and it leaves out. */
 function withFacts(o: Order, by: Order | undefined): Order {
@@ -213,11 +213,21 @@ class OrderMemory implements OrderBook {
 export const doubtOf = (o: Order): string | undefined => o.uncertain || (!o.legs.length ? 'legs unknown' : o.legs.some((l) => !l.action || !l.symbol) ? "a leg's action or symbol is not known" : undefined)
 
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
-function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, ...o }: Order): Order {
+function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, cancelSaid: _c, ...o }: Order): Order {
   const uncertain = doubtOf(o)
   if (uncertain) o.uncertain = uncertain
   const status = orderStatus(o) as Order['status']
   return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }
+}
+
+/**
+ * An order in the list that the apps and the agents get. One that has not ended
+ * keeps its Cancel unless tastytrade said that it can't be cancelled: leaving
+ * that out is no such report. What is decided before a send goes by the report itself.
+ */
+function inList(o: Order): Order {
+  const s = shown(o)
+  return isDone(s) ? s : { ...s, cancellable: o.cancelSaid ?? true }
 }
 
 /** Do two versions of an order show the same status and the same fills? */
@@ -1054,7 +1064,7 @@ export class AccountStore {
     this.onOrder?.(merged, source)
     if (omitted && clears) this.onList?.(this.known(merged))
     // Heard again and the same: nobody is sent that a second time.
-    return list && (grew || !listed || JSON.stringify(shown(merged)) !== JSON.stringify(shown(listed)))
+    return list && (grew || !listed || JSON.stringify(inList(merged)) !== JSON.stringify(inList(listed)))
   }
 
   /** An order returned by an HTTP call (submit/replace/cancel ack). Never overrides newer stream state. */
@@ -1157,7 +1167,7 @@ export class AccountStore {
       // One never read yet has nothing to show.
       positions: [...this.positions.values()].filter((p) => p.quantity !== 0).map((p) => (doubts.has(p.symbol) ? { ...p, stale: true } : p)),
       closedToday: this.closedToday(),
-      orders: orders.map((o) => shown(this.known(o))),
+      orders: orders.map((o) => inList(this.known(o))),
       epoch: this.epoch || undefined,
       seq: this.seq,
       generation: this.generation,

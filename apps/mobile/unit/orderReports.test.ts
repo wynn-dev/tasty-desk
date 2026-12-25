@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest'
 import type { Order, Position } from '@tasty-desk/core/types'
 import { fitColumns } from '../lib/chain'
 import { ordersForChart } from '../lib/orderRows'
-import { noLegReports, legReports, option, neighbor, partialVertical, reports } from '../../../packages/core/tests/orderReports'
+import { noLegReports, legReports, option, neighbor, partialVertical, reports, thenLive } from '../../../packages/core/tests/orderReports'
 import { ChangePrice } from '../app/ChangePrice'
 import { ChainGrid, useChainMarks } from '../app/chain/Grid'
 import { Orders } from '../app/Account'
@@ -58,6 +58,11 @@ it.each(reports)('$status order with $field $how leaves both rows intact', ({ wo
     if (['order-type', 'time-in-force', 'status'].includes(field)) expect(row).toMatch(/disabled=""[^>]*data-testid="price-81"/)
     expect(row).toContain(field === 'price' ? '95.00/limit unknown' : field === 'stop-trigger' ? 'stop unknown/94.50' : '95.00/94.50')
   }
+})
+
+it('a working order keeps its Cancel when its last report leaves out whether it can be cancelled', () => {
+  expect(screen(thenLive({ cancellable: false }))).not.toContain('>Cancel<')
+  expect(screen(thenLive({ cancellable: undefined }))).toContain('>Cancel<')
 })
 
 it.each(legReports)('first report with $field $how leaves the other row and chart line alone', ({ field, order, other }) => {

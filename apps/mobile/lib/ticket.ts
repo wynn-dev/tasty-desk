@@ -28,6 +28,26 @@ export interface TicketDraft {
   priceEffect?: PriceEffect
   gtdDate?: string
   bracket?: { takeProfit?: number; stopLoss?: number }
+  /** what was typed for each price that is NaN, because it was refused */
+  refused?: Partial<Record<PriceField, string>>
+}
+
+export type PriceField = 'limit' | 'stop' | 'takeProfit' | 'stopLoss'
+
+/** A price of the draft, and what its box says: a refused one the text that was typed for it. */
+export function priceIn(d: TicketDraft, field: PriceField): { value?: number; text: string } {
+  const value = field === 'limit' || field === 'stop' ? d[field] : d.bracket?.[field]
+  return { value, text: value === undefined ? '' : Number.isNaN(value) ? (d.refused?.[field] ?? '') : String(value) }
+}
+
+/** `text` typed as this price, and what it was read as. */
+export function typePrice(d: TicketDraft, field: PriceField, text: string, value: number | undefined): TicketDraft {
+  const refused = { ...d.refused, [field]: Number.isNaN(value) ? text : undefined }
+  return {
+    ...d,
+    ...(field === 'limit' || field === 'stop' ? { [field]: value } : { bracket: { ...d.bracket, [field]: value } }),
+    refused: Object.values(refused).some((t) => t !== undefined) ? refused : undefined
+  }
 }
 
 export const TIFS: { id: TimeInForce; label: string }[] = [
@@ -139,7 +159,7 @@ function lowest(d: TicketDraft): TicketDraft {
 }
 
 /** Prices and exits belong to exactly these legs: other legs start without any, as a plain limit order. */
-const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, stop: undefined, priceEffect: undefined, bracket: undefined })
+const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, stop: undefined, priceEffect: undefined, bracket: undefined, refused: undefined })
 
 /** The ticket of an order that was sent, with the terms that order has since a change of it. */
 export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Changed): TicketDraft {

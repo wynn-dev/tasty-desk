@@ -92,7 +92,19 @@ export interface OrderCallOptions {
    * first attempt is the caller's own decision.
    */
   beforeRetry?: () => void
+  /**
+   * Called with a way to give up once an attempt surely came back unsent, and
+   * with nothing when that ends: an attempt was lost and may have been acted
+   * on, or the call is over. It stays while further attempts are under way.
+   * Once given up nothing is tried again: the attempt under way is the last,
+   * and if that one is lost the outcome is unknown (`connection_lost`).
+   */
+  onHeld?: (stop?: () => void) => void
 }
+
+/** Why a send the user gave up while it was held ended. */
+export const STOPPED = 'Stopped. Nothing was sent.'
+const STOPPED_LATE = 'Stopped, but the last try may have gone out before that: its answer was lost. It is never sent again. What became of it is being checked.'
 
 type Events = EventMap & {
   state: { state: ClientState; error?: string; closeCode?: number }
@@ -606,6 +618,8 @@ export class TastyDeskClient {
   /** Resolve when the client is ready again, or reject after `ms`. */
   private whenReady(ms: number): Promise<void> {
     if (this._state === 'ready') return Promise.resolve()
+    // closed since the last attempt: no state is still to come
+    if (this.stopped) return Promise.reject(new RpcError(ERR.connectionLost, 'The connection to the server is gone'))
     return new Promise((resolve, reject) => {
       const off = this.on('state', ({ state }) => {
         if (state === 'ready') {
@@ -639,22 +653,42 @@ export class TastyDeskClient {
   private async submitCall(params: SubmitParams, opts: OrderCallOptions = {}): Promise<OrderIntent> {
     const deadline = Date.now() + (this.opts.orderRetryMs ?? 60_000)
     let maybeSent = false
+    let held = false
+    let gaveUp = false
+    let stop = () => {}
+    const stopping = new Promise<void>((resolve) => {
+      stop = () => {
+        gaveUp = true
+        resolve()
+      }
+    })
+    const hold = (now: boolean) => {
+      if (now === held) return
+      held = now
+      opts.onHeld?.(now ? stop : undefined)
+    }
     for (let attempt = 0; ; attempt++) {
       let calling = false
       try {
         if (attempt > 0) {
-          await this.whenReady(Math.max(0, deadline - Date.now()))
+          await Promise.race([this.whenReady(Math.max(0, deadline - Date.now())), stopping])
+          if (gaveUp) throw new RpcError(ERR.notConnected, STOPPED)
           // Still allowed to act (e.g. the app was not locked meanwhile)? Throws to stop.
           opts.beforeRetry?.()
         }
         calling = true
-        return await this.call('orders.submit', params)
+        const answer = await this.call('orders.submit', params)
+        hold(false)
+        return answer
       } catch (e) {
         const code = e instanceof RpcError ? e.code : ''
         const lost = code === ERR.connectionLost || code === ERR.timeout
         if (lost && calling) maybeSent = true
         const retryable = lost || code === ERR.notConnected
-        if (!retryable || Date.now() >= deadline || this.stopped) {
+        const givenUp = gaveUp && retryable
+        if (givenUp || !retryable || Date.now() >= deadline || this.stopped) {
+          hold(false)
+          if (givenUp) throw maybeSent ? new RpcError(ERR.connectionLost, STOPPED_LATE) : new RpcError(ERR.notConnected, STOPPED)
           if (maybeSent)
             throw new RpcError(
               ERR.connectionLost,
@@ -664,6 +698,7 @@ export class TastyDeskClient {
           if (lost || (retryable && this.state !== 'ready')) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
           throw e
         }
+        hold(!maybeSent)
         this.opts.log?.(`orders.submit: ${code}; retrying with the same id`)
         if (code === ERR.notConnected) await new Promise((r) => setTimeout(r, 250))
       }

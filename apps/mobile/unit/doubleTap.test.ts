@@ -301,3 +301,16 @@ it('VoiceOver presses without a finger: a second after it came up, Send takes it
   await act(async () => under('ticket-send').props.onClick?.({}))
   expect(did.sent).toEqual(['order'])
 })
+
+it('while an order is being sent, nothing says that it was not', async () => {
+  await show(createElement(Ticket, {}))
+  await tap('ticket-review')
+  const heading = () => String(screen!.root.findAll((x) => x.type === 'span' && /^lbl (up|accent)$/.test(x.props.className))[0].props.children)
+  expect(heading()).toBe('Review passed · not sent yet')
+  await wait(1000)
+  await tap('ticket-send')
+  expect(did.sent).toEqual(['order'])
+  expect(heading()).toBe('Review passed · being sent')
+  await wait(3000)
+  expect(heading()).toBe('Being sent · outcome not known yet')
+})

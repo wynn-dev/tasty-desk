@@ -1,7 +1,7 @@
 // Prices for the staged order from live quotes: net bid/mid/ask of the legs.
 import type { PriceEffect } from '@tasty-desk/core/types'
 import { getQuote, isFresh } from './quotes'
-import { naturalEffect, type TicketDraft } from './ticket'
+import { naturalEffect, typePrice, type TicketDraft } from './ticket'
 import { stepPrice } from './ticks'
 
 /** A net price per unit: how much, and whether it is paid or received. */
@@ -54,7 +54,7 @@ export function pinEffect(d: TicketDraft): TicketDraft {
 }
 
 /** Take a net price as the limit: its amount, and for a spread whether it is paid or received. */
-export const atPrice = (d: TicketDraft, n: NetPrice): TicketDraft => ({ ...d, limit: n.price, priceEffect: d.legs.length > 1 ? n.effect : undefined })
+export const atPrice = (d: TicketDraft, n: NetPrice): TicketDraft => ({ ...typePrice(d, 'limit', '', n.price), priceEffect: d.legs.length > 1 ? n.effect : undefined })
 
 /** Fill in a limit price at mid when the ticket has none. */
 export function withMid(d: TicketDraft): TicketDraft {

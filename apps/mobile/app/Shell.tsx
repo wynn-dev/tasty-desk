@@ -161,7 +161,7 @@ function Banners({ left = 0, right = 0, foot = 0, height = 0, most }: { left?: n
   return (
     <div className="col" style={{ flex: 'none', boxSizing: 'border-box', minHeight: height, paddingLeft: left, paddingRight: right, paddingBottom: foot, backgroundColor: 'var(--panel-2)' }} data-testid="notices">
       {/* so that nobody takes the ones in view for all there are */}
-      {count > 2 ? (
+      {count > 1 ? (
         <span className="lbl" style={{ flex: 'none', padding: '6px 12px' }} data-testid="notices-count">
           {count} NOTICES
         </span>

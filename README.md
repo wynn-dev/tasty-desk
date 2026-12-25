@@ -187,7 +187,7 @@ On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair�
 
 ```bash
 tdsrv devices list
-tdsrv devices grant dev_8f3a… trade modify     # add permissions (applies to live connections at once)
+tdsrv devices grant dev_8f3a… trade            # add permissions (applies to live connections at once); trade brings modify
 tdsrv devices deny dev_8f3a… trade
 tdsrv devices revoke dev_8f3a…                  # its connections drop within half a second
 tdsrv devices trade-key-reset dev_8f3a…         # forget an iPhone's Face ID / Touch ID trade key; it cannot trade until it sets up a new one
@@ -205,7 +205,7 @@ Permissions:
 | `modify` | change and cancel orders, approve agent changes and cancels |
 | `admin` | manage devices, agent (MCP) settings and token, turn read-only off |
 
-New devices get `read` and `preview`. `admin` does not imply `trade`.
+New devices get `read` and `preview`. `admin` does not imply `trade`. Giving a device `trade` with `tdsrv pair` or `tdsrv devices grant` also gives it `modify`, so it can cancel what it sends. A device that was given `trade` alone before keeps exactly that until you grant it `modify`; the iPhone app says so in Orders and Settings, with the command.
 
 ## Install the desktop app
 

@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { clickOption, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, showTab, type Launched } from './app'
+import { clickOption, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, showTab, type Launched, type LaunchOptions } from './app'
+import { dropProxy } from './dropProxy'
+import { startSimServer } from '../scripts/sim-server.mjs'
 
 // The ticket never keeps a price, size or side from something else
 // (order-safety round 3, findings 9, 10 and 16), against a simulator server.
@@ -10,8 +12,8 @@ test.afterEach(async () => {
 })
 
 /** Launch, connect, and close the Server dialog if it opened before the pairing link was used (slow machines). */
-async function open(): Promise<Page> {
-  a = await launch()
+async function open(opts?: LaunchOptions): Promise<Page> {
+  a = await launch(opts)
   const { page } = a
   await expectConnected(page)
   const dialog = page.locator('.modal.server-dialog')
@@ -57,7 +59,9 @@ const stageCalls = (page: Page, legs: { strike: number; side: 'buy' | 'sell' }[]
   )
 
 test('9: a chain click on a quote from a lost connection stages no price', async () => {
-  const page = await open()
+  const server = await startSimServer()
+  const proxy = await dropProxy(server)
+  const page = await open({ server, permissions: false, env: proxy.env() })
   await page.locator('.dv-actions button[title="Add panel"]').first().click()
   await page.locator('.add-menu').getByText('Option Chain').click()
   const chain = panel(page, 'chain')
@@ -67,18 +71,47 @@ test('9: a chain click on a quote from a lost connection stages no price', async
   const first = await clickOption(page, chain, 'cAsk')
   await expect(t.ticket.locator('.legs')).toContainText(new RegExp(`SPY .* ${first.strike}C`))
   await expect(t.price).toHaveValue(/\d/)
-  await a.server.stop()
+  proxy.cut()
   await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/, { timeout: 30_000 })
   const other = await clickOption(page, chain, 'cAsk', { rows: 1, unquoted: true })
   await expect(t.ticket.locator('.legs')).toContainText(new RegExp(`SPY .* ${other.strike}C`))
   await expect(t.price).toHaveValue('')
   await expect(t.price).toHaveAttribute('placeholder', '0.00')
   await expect(t.review).toBeDisabled()
-  await expect(t.review).toContainText(/Waiting/)
+  await expect(t.review).toContainText('Offline: not connected to the server')
   // a limit the user types stays
   await t.price.fill('1.25')
   await page.waitForTimeout(500)
   await expect(t.price).toHaveValue('1.25')
+  await t.price.fill('')
+  // back online there is still no price, until the first new quote (held here)
+  await a.app.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0].webContents
+    const send = wc.send.bind(wc)
+    const held: unknown[] = []
+    wc.send = (channel, ...args) => (channel === 'md:quotes' ? void held.push(args[0]) : send(channel, ...args))
+    ;(globalThis as any).__quotes = {
+      held,
+      release() {
+        wc.send = send
+        for (const q of held) send('md:quotes', q)
+      }
+    }
+  })
+  proxy.restore()
+  await page.evaluate(() => void (window as any).tasty.reconnectServer())
+  await expectConnected(page)
+  await expect.poll(() => a.app.evaluate(() => (globalThis as any).__quotes.held.length)).toBeGreaterThan(0)
+  await expect(t.review).toContainText('Waiting for a live bid and ask')
+  await expect(t.review).toBeDisabled()
+  await expect(t.price).toHaveValue('')
+  await expect(t.price).toHaveAttribute('placeholder', '0.00')
+  await a.app.evaluate(() => (globalThis as any).__quotes.release())
+  await expect(t.price).not.toHaveAttribute('placeholder', '0.00')
+  await expect(t.review).toBeEnabled()
+  await a.close()
+  await proxy.stop()
+  await server.stop()
 })
 
 test('9: the Bid and Ask buttons put in the quoted price, without floating-point noise', async () => {

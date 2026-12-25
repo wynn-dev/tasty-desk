@@ -49,6 +49,7 @@ export const IPC = {
   selectAccount: 'acct:select',
   preview: 'order:preview',
   submitIntent: 'order:submitIntent',
+  stopSends: 'order:stopSends',
   planCancels: 'order:planCancels',
   cancelOrders: 'order:cancelMany',
   reviewCancelAgain: 'order:reviewCancelAgain',
@@ -117,6 +118,7 @@ export const EVT = {
   unsaved: 'state:unsaved',
   intent: 'intent:update',
   results: 'intent:results',
+  waiting: 'intent:waiting',
   alarm: 'server:alarm',
   metrics: 'an:metrics',
   surface: 'an:surface'
@@ -179,6 +181,8 @@ export interface TastyApi {
    * (shared/terms.ts): if main reads anything else now, nothing is sent.
    */
   submitIntent(p: SubmitParams, said: string): Promise<OrderIntent>
+  /** Give up these sends (intent ids), as far as nothing went out: they are never tried again, and an attempt under way is the last. */
+  stopSends(ids: string[]): Promise<void>
   /** Every cancel, step 1: the server reviews each target and lists the orders it ends. Sends nothing. */
   planCancels(targets: CancelTarget[]): Promise<CancelPlan>
   /** Step 2: one authorization prompt with those lists, then each review is sent (at most 4 at a time); the server refuses one whose orders changed. A plan works once. */
@@ -257,6 +261,8 @@ export interface TastyApi {
   on(evt: 'unsaved', cb: (unsaved: boolean) => void): () => void
   on(evt: 'intent', cb: (p: OrderIntent) => void): () => void
   on(evt: 'results', cb: (p: OrderResult[]) => void): () => void
+  /** the sends that stopSends can still give up */
+  on(evt: 'waiting', cb: (ids: string[]) => void): () => void
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void
   on(evt: 'metrics', cb: (p: MarketMetrics) => void): () => void
   on(evt: 'surface', cb: (p: VolSurface) => void): () => void

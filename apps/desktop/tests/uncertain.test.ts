@@ -21,14 +21,14 @@ describe('an order action whose answer was lost (finding 13)', () => {
     expect(afterLostAnswer(intent({ outcome: 'accepted' }), 'lost').outcome).toBe('accepted')
   })
 
-  it('stays unknown while the server still shows the review, until that can no longer be sent', () => {
+  it('stays unknown while the server still shows the review, whatever this computer thinks the time is, until the server says it expired', () => {
     const unknown = afterLostAnswer(intent(), 'lost')
-    expect(withLostAnswer(unknown, intent(), 900).outcome).toBe('unknown')
-    expect(withLostAnswer(unknown, intent(), 1001)).toMatchObject({ outcome: 'expired', error: 'The server never sent it.' })
+    for (const expiresAt of [0, Date.now() - 1, Date.now() + 60_000]) expect(withLostAnswer(unknown, intent({ expiresAt }))).toMatchObject({ outcome: 'unknown', error: 'lost' })
+    expect(withLostAnswer(unknown, intent({ outcome: 'expired', expiresAt: Date.now() + 60_000 })).outcome).toBe('expired')
   })
 
-  it('never goes back to a review once it was unknown, also after it was shown as expired', () => {
-    expect(withLostAnswer(intent({ outcome: 'expired', wasUnknown: true }), intent(), 1001).outcome).toBe('expired')
+  it('never goes back to a review once it was unknown', () => {
+    expect(withLostAnswer(intent({ outcome: 'expired', wasUnknown: true }), intent()).outcome).toBe('unknown')
   })
 
   it('is kept for the next launch until its result is known, and a failure of what is followed also seen', () => {
@@ -50,37 +50,30 @@ describe('an order action whose answer was lost (finding 13)', () => {
 
   it('is replaced by what the server says later', () => {
     const unknown = afterLostAnswer(intent(), 'lost')
-    for (const outcome of ['accepted', 'rejected', 'pending', 'refused']) expect(withLostAnswer(unknown, intent({ outcome }), 900).outcome).toBe(outcome)
+    for (const outcome of ['accepted', 'rejected', 'pending', 'refused']) expect(withLostAnswer(unknown, intent({ outcome })).outcome).toBe(outcome)
   })
 
   describe('hiding the unknown outcome hides that, and not what it turns out to be', () => {
     const ack = (outcome: string) => ({ acknowledgements: [{ by: 'me', at: 7, seen: 0, outcome }] })
     const hide = () => {
-      const lost = shownIntent(afterLostAnswer(intent(), 'lost'), intent(), 'me', undefined, 900)
+      const lost = shownIntent(afterLostAnswer(intent(), 'lost'), intent(), 'me', undefined)
       expect(lost).toMatchObject({ outcome: 'unknown', wasUnknown: true, acknowledgedAt: undefined })
       // the server still has only the review
-      const hidden = shownIntent(lost, intent({ updatedAt: 7, ...ack('unknown') }), 'me', undefined, 900)
+      const hidden = shownIntent(lost, intent({ updatedAt: 7, ...ack('unknown') }), 'me', undefined)
       expect(hidden).toMatchObject({ outcome: 'unknown', acknowledgedAt: 7 })
       return hidden
     }
 
     it.each(['refused', 'rejected', 'expired', 'denied'])('%s: shown, until that is hidden too', (outcome) => {
-      const failed = shownIntent(hide(), intent({ outcome, updatedAt: 8, ...ack('unknown') }), 'me', undefined, 900)
+      const failed = shownIntent(hide(), intent({ outcome, updatedAt: 8, ...ack('unknown') }), 'me', undefined)
       expect(failed.acknowledgedAt).toBeUndefined()
       expect(unseenFailure(failed)).toBe(true)
       expect(resultSeen(failed)).toBe(false)
-      expect(unseenFailure(shownIntent(failed, intent({ outcome, updatedAt: 9, ...ack(outcome) }), 'me', undefined, 900))).toBe(false)
-    })
-
-    it('a review that can no longer be sent, which only this app calls expired so far', () => {
-      const failed = shownIntent(hide(), intent({ updatedAt: 8, ...ack('unknown') }), 'me', undefined, 1001)
-      expect(failed.outcome).toBe('expired')
-      expect(unseenFailure(failed)).toBe(true)
-      expect(unseenFailure(shownIntent(failed, intent({ updatedAt: 9, ...ack('expired') }), 'me', undefined, 1002))).toBe(false)
+      expect(unseenFailure(shownIntent(failed, intent({ outcome, updatedAt: 9, ...ack(outcome) }), 'me', undefined))).toBe(false)
     })
 
     it('still unknown: hidden', () => {
-      expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', undefined, 900).acknowledgedAt).toBe(7)
+      expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', undefined).acknowledgedAt).toBe(7)
     })
   })
 
@@ -232,7 +225,7 @@ describe('an order action whose answer was lost (finding 13)', () => {
       let stored: ReturnType<typeof keptSend> = sent
       let shown: any
       const note = (i: any) => {
-        shown = shownIntent(shown, i, 'me', stored, 900)
+        shown = shownIntent(shown, i, 'me', stored)
         stored = keptSend(stored, shown, 's1', 50)
       }
       return {

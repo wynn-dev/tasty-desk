@@ -373,9 +373,10 @@ test('take profit and stop loss are not offered on an order that closes, and nev
   const heights = async () => {
     const at: number[] = []
     for (let width = 200; width <= 320; width += 4) {
-      await t.ticket.evaluate((el, w) => ((el as HTMLElement).style.width = w + 'px'), width)
+      await t.ticket.locator('.ticket').evaluate((el, w) => ((el as HTMLElement).style.width = w + 'px'), width)
       at.push((await t.review.boundingBox())!.y)
     }
+    expect(new Set(at).size).toBeGreaterThan(1)
     return at
   }
   const closing = await heights()
@@ -383,7 +384,7 @@ test('take profit and stop loss are not offered on an order that closes, and nev
   await expect(t.bracket).toBeEnabled()
   await expect(t.bracket).toHaveAccessibleName('Attach take-profit / stop-loss (OTOCO)')
   expect(await heights()).toEqual(closing)
-  await t.ticket.evaluate((el) => ((el as HTMLElement).style.width = ''))
+  await t.ticket.locator('.ticket').evaluate((el) => ((el as HTMLElement).style.width = ''))
   // set for a buy, then turned into a close: gone from the order
   await t.bracket.check()
   await t.price.fill('200')
@@ -416,7 +417,7 @@ test('each exit keeps its line and its box, with a worth or without, narrow and 
       return { names: [tp![0]!.x, sl![0]!.x], boxes: [tp![1]!.x, sl![1]!.x], widths: [tp![1]!.width, sl![1]!.width], nameWidth: tp![0]!.width, below: sl![1]!.top >= tp![1]!.bottom, sameLine: [tp!, sl!].every(([name, box]) => name!.top < box!.bottom && name!.bottom > box!.top && name!.right <= box!.left) }
     })
   for (const width of ['', '230px']) {
-    await t.ticket.evaluate((el, w) => ((el as HTMLElement).style.width = w), width)
+    await t.ticket.locator('.ticket').evaluate((el, w) => ((el as HTMLElement).style.width = w), width)
     await t.tp.fill('')
     await t.sl.fill('')
     const empty = await boxes()
@@ -427,7 +428,9 @@ test('each exit keeps its line and its box, with a worth or without, narrow and 
       await box.fill(count === 1 ? '271' : '300')
       await expect(t.worth).toHaveCount(count)
       const now = await boxes()
-      expect(now).toMatchObject({ below: true, sameLine: true, names: empty.names, boxes: empty.boxes, widths: empty.widths })
+      expect(now).toMatchObject({ below: true, sameLine: true, names: empty.names, boxes: empty.boxes })
+      // a ticket that has to scroll from here on gives both the same less
+      expect(now.widths[0]).toBeCloseTo(now.widths[1]!, 0)
     }
   }
 })

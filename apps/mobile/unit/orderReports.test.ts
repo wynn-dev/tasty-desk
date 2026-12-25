@@ -12,6 +12,8 @@ import { account } from '../lib/data'
 
 const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-dom/server')
 
+const permissions = vi.hoisted(() => ({ now: ['modify'] }))
+
 // Render the screen with a paired device, synchronous snapshots and plain swipe controls.
 vi.mock('one', () => ({ One: {} }))
 vi.mock('one/ui', () => ({
@@ -20,7 +22,7 @@ vi.mock('one/ui', () => ({
   Swipeable: { Root: 'section', Actions: 'aside', Action: ({ children }: { children: string }) => createElement('button', {}, children) }
 }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, stored: (key: string) => key }))
-vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { permissions: ['modify'] }, tradeKey: 'ready' }) } }))
+vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { id: 'dev_1', permissions: permissions.now }, tradeKey: 'ready' }) } }))
 vi.mock('../lib/store', async (real) => ({ ...await real(), useStore: (store: { get(): unknown }, select = (x: unknown) => x) => select(store.get()) }))
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet: () => {} }))
 vi.mock('../lib/orders', () => ({ bracketMates: () => [], changePhase: { get: () => ({ kind: 'editing' }) } }))
@@ -87,6 +89,19 @@ it('a chart line restored from an earlier report stays read-only', () => {
   for (const legs of [[], [{ ...known, action: undefined }]]) {
     const order = { ...neighbor, legs, missingLegs: [known] }
     expect(ordersForChart([order], 'INTC')).toMatchObject([{ editable: false, legs: [known] }])
+  }
+})
+
+it('with orders open, a phone that can send but not cancel says why its buttons are off', () => {
+  const why = 'tdsrv devices grant dev_1 modify'
+  expect(screen(neighbor)).not.toContain(why)
+  permissions.now = ['read', 'preview', 'trade']
+  try {
+    expect(screen(neighbor)).toContain(why)
+    expect(renderToStaticMarkup(createElement(ChangePrice, { order: neighbor }))).toContain(why)
+    expect(screen()).not.toContain(why)
+  } finally {
+    permissions.now = ['modify']
   }
 })
 

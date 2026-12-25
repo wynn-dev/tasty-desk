@@ -68,7 +68,7 @@ export function CancelReview({ target }: { target: CancelTarget }) {
             {unknown.map((i) => (
               <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} />
             ))}
-            {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
+            {gate.modifyReason ? <span className="bannerWarn">{gate.modifyReason}</span> : null}
             {canSend(phase) || sending ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendCancel()} testID="cancel-send" sheets={1} text={cancelHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="cancel-close">

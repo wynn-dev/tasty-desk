@@ -449,6 +449,32 @@ describe('M5: longer candle history reaches every layer; partial snapshots are m
     return { hub: h as MarketDataHub, adds, got, sink, bar, saved, raw: h }
   }
 
+  it.each([
+    ['1m', 'm'], ['1h', 'h'], ['1d', 'd'], ['1w', 'w'], ['1mo', 'mo'],
+    ['5m', '5m'], ['15m', '15m'], ['4h', '4h']
+  ])('routes dxFeed %s bars under the requested chart and cache keys', (period, returned) => {
+    const { hub, got, sink, bar, saved } = setup()
+    onTestFinished(() => hub.stop())
+    const now = Date.now()
+    for (const rth of [false, true]) hub.subscribeCandles(sink, 'QQQ', period, now, rth)
+    for (const rth of [false, true]) {
+      const suffix = rth ? ',tho=true' : ''
+      const key = `QQQ{=${period}${suffix}}`
+      const event = `QQQ{=${returned}${suffix}}`
+      bar(event, now, 0x08)
+      expect(got.pop()).toMatchObject({ key, snapshot: true, candles: [{ time: Math.floor(now / 1000) }] })
+      expect(saved.pop()).toBe(key)
+
+      hub.unsubscribeCandles(sink, 'QQQ', period, rth)
+      bar(event, now, 0x08)
+      expect(got).toHaveLength(0)
+      hub.subscribeCandles(sink, 'QQQ', period, now, rth)
+      bar(key, now, 0x08)
+      expect(got.pop()).toMatchObject({ key, snapshot: true })
+      expect(saved.pop()).toBe(key)
+    }
+  })
+
   it('the same sink asking for an earlier start backfills instead of returning early', () => {
     const { hub, adds, sink } = setup()
     const now = Date.now()

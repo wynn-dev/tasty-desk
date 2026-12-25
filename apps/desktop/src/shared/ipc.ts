@@ -11,6 +11,7 @@ import type {
   MarketMetrics,
   OptionChain,
   OrderIntent,
+  PanelKind,
   PanelSeed,
   PerfStats,
   PriceAlert,
@@ -26,6 +27,7 @@ import type {
 import type { AlertsView } from './alerts'
 import type { WatchlistEdit, WatchlistsView } from './watchlists'
 import type { CancelItem, CancelTarget } from './cancels'
+import type { DeskCommand, PanelPlace, PlacedPanel } from './desk'
 import type { Look } from './looks'
 import type { OrderResult } from './results'
 import type { DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
@@ -37,6 +39,8 @@ export const IPC = {
   saveLayout: 'win:saveLayout',
   popout: 'win:popout',
   newWindow: 'win:new',
+  moveBack: 'win:moveBack',
+  askOtherWindow: 'win:askOther',
   status: 'status:get',
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
@@ -94,6 +98,7 @@ export const SEND = {
   stageTaken: 'link:stageTaken',
   rendererPerf: 'perf:renderer',
   mark: 'perf:mark',
+  panelClosed: 'win:panelClosed',
   lockNow: 'lock:now',
   userStateSet: 'ustate:set',
   metricsSub: 'an:metricsSub',
@@ -115,8 +120,9 @@ export const EVT = {
   stageTaken: 'link:stagedTaken',
   settings: 'settings:update',
   look: 'look:update',
-  addPanel: 'win:addPanel',
   undo: 'win:undo',
+  desk: 'win:desk',
+  canMoveBack: 'win:canMoveBack',
   dockLayout: 'win:dockLayout',
   windowVisible: 'win:visible',
   fullScreen: 'win:fullScreen',
@@ -154,8 +160,15 @@ export interface TastyApi {
   /** Layout plus everything the first frame needs (one round trip). */
   init(): Promise<DesktopInit>
   saveLayout(layout: unknown): void
-  popout(seed: PanelSeed, screenX: number, screenY: number): Promise<void>
+  /** `place`: where it was, for Move back */
+  popout(seed: PanelSeed, screenX: number, screenY: number, place?: PanelPlace): Promise<void>
   newWindow(): Promise<void>
+  /** Puts a panel of a popped-out window back where it came from; `alone` closes the emptied window. False when no other window is left. */
+  moveBack(seed: PanelSeed, alone: boolean): Promise<boolean>
+  /** Hands a command to another window that has the panel, and brings that to the front. False when none has it. */
+  askOtherWindow(kind: PanelKind, command: DeskCommand): Promise<boolean>
+  /** A tab was closed here: kept for Reopen. `last`: the window closes with it. */
+  panelClosed(panel: PlacedPanel, last: boolean): void
 
   status(): Promise<ConnectionStatus>
   settings(): Promise<Settings>
@@ -278,7 +291,9 @@ export interface TastyApi {
   on(evt: 'stageTaken', cb: (id: string) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'look', cb: (look: Look) => void): () => void
-  on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
+  on(evt: 'desk', cb: (command: DeskCommand) => void): () => void
+  /** this window was popped out of one, and there is one to go back to */
+  on(evt: 'canMoveBack', cb: (can: boolean) => void): () => void
   /** the dock layout saved for the screens that are back */
   on(evt: 'dockLayout', cb: (layout: unknown) => void): () => void
   /** Edit > Undo or Redo, for what is not text */

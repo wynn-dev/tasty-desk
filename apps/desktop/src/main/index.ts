@@ -8,6 +8,8 @@ import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFail
 import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
 import { asLook, lookOf } from '@shared/looks'
 import { ofFirst, type NewsItem } from '@shared/orderNews'
+import { MENU_KEYS, PANEL_KEYS } from '@shared/shortcuts'
+import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
 import type {
   AccountSnapshot,
   AgentApproval,
@@ -851,9 +853,10 @@ function registerIpc() {
     const panels = (layout as { panels?: Record<string, unknown> } | null)?.panels
     if (panels && Object.keys(panels).length === 0) windows.closeIfEmpty(e.sender.id)
   })
-  handle(IPC.popout, (_e, seed: PanelSeed, x: number, y: number) => {
-    windows.create(undefined, [seed], { x, y })
-  })
+  handle(IPC.popout, (e, seed: PanelSeed, x: number, y: number, place?: PanelPlace) => windows.popout(e.sender.id, seed, x, y, place))
+  handle(IPC.moveBack, (e, seed: PanelSeed, alone: boolean) => windows.moveBack(e.sender.id, seed, alone))
+  handle(IPC.askOtherWindow, (e, kind: PanelKind, command: DeskCommand) => windows.askOther(e.sender.id, kind, command))
+  ipcMain.on(SEND.panelClosed, (e, panel: PlacedPanel, last: boolean) => windows.panelClosed(e.sender.id, panel, last))
   handle(IPC.newWindow, () => {
     windows.create(undefined, [{ component: 'watchlist' }])
   })
@@ -1133,7 +1136,8 @@ function registerIpc() {
   handle(IPC.lockUpdate, (_e, patch: Partial<LockSettings>) => lock.update(patch ?? {}))
   ipcMain.on(SEND.lockNow, () => lock.lockNow('manual'))
 
-  ipcMain.on(SEND.mark, (_e, name: StartupMark, at: number) => {
+  ipcMain.on(SEND.mark, (e, name: StartupMark, at: number) => {
+    if (name === 'first-content') windows.ready(e.sender.id)
     if (startup.marks[name] || typeof at !== 'number') return
     startup.marks[name] = at
     console.log(`[startup] ${name} ${Math.round(at - startup.launchedAt)} ms after launch`)
@@ -1210,18 +1214,6 @@ function installTestHooks() {
   ;(globalThis as Record<string, unknown>).__tastyTest = t
 }
 
-const PANEL_MENU: [PanelKind, string, string][] = [
-  ['watchlist', 'Watchlist', 'CmdOrCtrl+1'],
-  ['chart', 'Chart', 'CmdOrCtrl+2'],
-  ['chain', 'Option Chain', 'CmdOrCtrl+3'],
-  ['ticket', 'Order Ticket', 'CmdOrCtrl+4'],
-  ['positions', 'Positions', 'CmdOrCtrl+5'],
-  ['orders', 'Orders', 'CmdOrCtrl+6'],
-  ['account', 'Account', 'CmdOrCtrl+7'],
-  ['timesales', 'Time && Sales', 'CmdOrCtrl+8'],
-  ['surface', 'Vol Surface', 'CmdOrCtrl+9']
-]
-
 // The menu is shared by every window, just like the app lock.
 let deskCommands: Electron.MenuItem[] = []
 
@@ -1245,18 +1237,20 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
-        { id: 'newWindow', label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => !lock.isLocked && windows.create(undefined, [{ component: 'watchlist' }]) },
+        { id: 'newWindow', label: 'New Window', accelerator: MENU_KEYS.newWindow, click: () => !lock.isLocked && windows.create(undefined, [{ component: 'watchlist' }]) },
+        { id: 'reopen', label: 'Reopen Last Closed', accelerator: MENU_KEYS.reopen, click: () => !lock.isLocked && windows.reopen() },
         { type: 'separator' },
-        { id: 'lock', label: 'Lock Tasty Desk', accelerator: 'CmdOrCtrl+Shift+L', click: () => !lock.isLocked && lock.lockNow('manual') },
+        { id: 'lock', label: 'Lock Tasty Desk', accelerator: MENU_KEYS.lock, click: () => !lock.isLocked && lock.lockNow('manual') },
         { type: 'separator' },
-        { role: 'close' }
+        { id: 'closeTab', label: 'Close Tab', accelerator: MENU_KEYS.closeTab, click: (_item, window) => !lock.isLocked && windows.closeTab(window) },
+        { role: 'close', label: 'Close Window', accelerator: MENU_KEYS.closeWindow }
       ]
     },
     {
       label: 'Edit',
       submenu: [
-        undoItem('undo', 'Undo', 'CmdOrCtrl+Z'),
-        undoItem('redo', 'Redo', 'Shift+CmdOrCtrl+Z'),
+        undoItem('undo', 'Undo', MENU_KEYS.undo),
+        undoItem('redo', 'Redo', MENU_KEYS.redo),
         { type: 'separator' },
         { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }
       ]
@@ -1264,23 +1258,34 @@ function buildMenu() {
     {
       id: 'panels',
       label: 'Panels',
-      submenu: PANEL_MENU.map(([component, label, accelerator]) => ({
-        label,
-        accelerator,
-        click: () => !lock.isLocked && windows.addPanelToFocused({ component })
-      }))
+      submenu: [
+        ...PANEL_KEYS.map(([kind, label], i): MenuItemConstructorOptions => ({
+          label: label.replace('&', '&&'),
+          accelerator: `CmdOrCtrl+${i + 1}`,
+          click: () => !lock.isLocked && windows.command({ do: 'go', kind })
+        })),
+        { type: 'separator' },
+        { label: 'Order Quantity', accelerator: MENU_KEYS.quantity, click: () => !lock.isLocked && windows.command({ do: 'quantity' }) }
+      ]
     },
     {
       id: 'view',
       label: 'View',
       submenu: [...dev, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }]
     },
-    { role: 'windowMenu' }
+    { role: 'windowMenu' },
+    {
+      role: 'help',
+      submenu: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: MENU_KEYS.shortcuts, click: () => !lock.isLocked && windows.command({ do: 'shortcuts' }) }]
+    }
   ]
   const menu = Menu.buildFromTemplate(template)
   deskCommands = [
     menu.getMenuItemById('newWindow')!,
+    menu.getMenuItemById('reopen')!,
     menu.getMenuItemById('lock')!,
+    menu.getMenuItemById('closeTab')!,
+    menu.getMenuItemById('shortcuts')!,
     ...menu.getMenuItemById('panels')!.submenu!.items,
     ...menu.getMenuItemById('view')!.submenu!.items.slice(0, dev.length)
   ]

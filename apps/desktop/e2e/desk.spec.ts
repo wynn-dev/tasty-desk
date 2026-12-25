@@ -48,6 +48,24 @@ const settled = async (page: Page) => {
   return last
 }
 
+// A press where the page says the window is dragged never reaches the page on
+// the Mac. The numbers a narrow title bar wraps out of sight lie over the tabs.
+test('only the title bar drags the window, also when it is too narrow for every number', async () => {
+  a = await launch({ server: await simServer() })
+  await expectConnected(a.page)
+  await resize(720, 480)
+  await expect(a.page.locator('.titlebar .kv').first()).toBeVisible()
+  const seen = await a.page.evaluate(() => {
+    const drags = (el: Element, pseudo?: string) => getComputedStyle(el, pseudo).getPropertyValue('-webkit-app-region') === 'drag'
+    const lowest = (els: Element[]) => Math.max(0, ...els.map((el) => el.getBoundingClientRect().bottom))
+    const bar = document.querySelector('.titlebar')!
+    return { drag: lowest([...document.querySelectorAll('*')].filter((el) => drags(el))), numbers: lowest([...bar.querySelectorAll('.kv')]), bar: lowest([bar]), barDrags: drags(bar, '::after') }
+  })
+  expect(seen.numbers, 'some numbers are wrapped below the bar').toBeGreaterThan(seen.bar)
+  expect(seen.drag, 'nothing below the bar drags').toBeLessThanOrEqual(seen.bar)
+  expect(seen.barDrags).toBe(true)
+})
+
 for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
   test(`no result and no lost connection moves the desk by a pixel, in a window of ${width} by ${height}`, async () => {
     const server = await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'reject-later' })
@@ -771,7 +789,7 @@ test('a saved desk comes back exactly as it was, and no symbol is picked for it'
   await expect(panel(page, 'chart').locator('.symbol-input input')).toHaveValue('')
 })
 
-test('only the last panel of a window has no button that would leave it empty', async () => {
+test('a popped-out panel has a button back to its desk, and the last one there none that would leave it empty', async () => {
   a = await launch()
   const { page } = a
   await expectConnected(page)
@@ -780,13 +798,11 @@ test('only the last panel of a window has no button that would leave it empty', 
   await expect(pop.locator('.dv-groupview')).toHaveCount(1)
   await expect(pop.getByRole('button', { name: 'Add panel' })).toBeVisible()
   await expect(pop.getByRole('button', { name: 'Move to a new window' })).toHaveCount(0)
-  // with a second tab one of them can go, and the other stays
-  await pop.getByRole('button', { name: 'Add panel' }).click()
-  await pop.locator('.add-menu').getByText('Watchlist').click()
-  await expect(pop.locator('.dv-tab')).toHaveCount(2)
-  await Promise.all([a.app.waitForEvent('window'), pop.getByRole('button', { name: 'Move to a new window' }).click()])
-  await expect(pop.locator('.dv-tab')).toHaveCount(1)
-  await expect(pop.getByRole('button', { name: 'Move to a new window' })).toHaveCount(0)
+  await expect(pop.getByRole('button', { name: 'Move back' })).toBeVisible()
+  const [own] = await Promise.all([a.app.waitForEvent('window'), pop.evaluate(() => (window as any).tasty.newWindow())])
+  await expect(own.locator('.dv-tab')).toHaveCount(1)
+  await expect(own.getByRole('button', { name: 'Add panel' })).toBeVisible()
+  await expect(own.getByRole('button', { name: /^Move/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Move to a new window' }).first()).toBeVisible()
 })
 

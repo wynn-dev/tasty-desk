@@ -184,7 +184,7 @@ textarea {
 .titlebar {
   height: var(--titlebar-h);
   flex: none;
-  -webkit-app-region: drag;
+  position: relative;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -194,6 +194,17 @@ textarea {
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
+}
+/*
+ * What drags the window. Set on the bar itself, the numbers that wrap out of
+ * sight have it too: they lie over the tabs, where no click got through.
+ */
+.titlebar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-app-region: drag;
 }
 .titlebar .brand {
   font-weight: 600;
@@ -353,7 +364,11 @@ textarea {
   padding: 5px 12px;
   cursor: pointer;
 }
-.add-menu div:hover {
+.add-menu,
+.add-menu div {
+  outline: none;
+}
+.add-menu div:is(:hover, :focus) {
   background: var(--panel-3);
   box-shadow: inset 2px 0 0 var(--accent);
 }

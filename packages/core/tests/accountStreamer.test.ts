@@ -301,11 +301,87 @@ describe('AccountStreamer says why it is not connected', () => {
     t.s.stop()
   })
 
-  it('a connection that drops right after each confirmation does not fill the log', async () => {
+  it('a connection that drops right after each confirmation keeps backing off and does not fill the log', async () => {
     const t = open([(ws, m) => (ok(ws, m), ws.end(1011))])
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(t.sockets()).toBeGreaterThan(10)
+    // After 0.5, 1, 2, 4, 8, 16 seconds; the next after 30.
+    expect(t.sockets()).toBe(7)
     expect(t.logged).toHaveLength(3)
+    t.s.stop()
+  })
+
+  const hidden = `No ${ACCOUNTS[0]} for Bearer ${TOKEN}`
+  for (const [name, id, message, said] of [
+    ['without a request id', () => undefined, undefined, 'no reason given'],
+    ['with the id of the confirmed request', (m: any) => String(m['request-id']), hidden, 'No [hidden] for Bearer [hidden]']
+  ] as const)
+    it(`a refusal after the confirmation, ${name}, counts as lost`, async () => {
+      const refuses: Reply = (ws, m) => (ok(ws, m), ws.say({ action: 'connect', status: 'error', message, 'request-id': id(m) }))
+      const t = open([refuses, refuses, ok])
+      await vi.advanceTimersByTimeAsync(100)
+      const why = `tastytrade refused the account stream after confirming it (${said})`
+      expect(t.states.at(-1)).toEqual(['connecting', why])
+      expect(t.s.subscribed).toEqual([])
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(t.states.at(-1)).toEqual(['connected', undefined])
+      expect(t.sockets()).toBe(3)
+      expect(t.synced).toEqual([ACCOUNTS, ACCOUNTS, ACCOUNTS])
+      expect(t.logged).toHaveLength(3)
+      expect(t.logged[1]).toContain(`Account stream: ${why}. Fields received: action: string, status: string`)
+      for (const secret of [...ACCOUNTS, TOKEN]) expect(JSON.stringify([t.logged, t.states])).not.toContain(secret)
+      t.s.stop()
+    })
+
+  it('a late refusal of an earlier request on the same socket is ignored', async () => {
+    let live: Wire | undefined
+    const ids: number[] = []
+    const t = open([(ws, m) => ((live = ws), m.action === 'connect' && ids.push(m['request-id']), ok(ws, m))])
+    await vi.advanceTimersByTimeAsync(10)
+    t.s.start([ACCOUNTS[0]])
+    await vi.advanceTimersByTimeAsync(10)
+    expect(ids).toHaveLength(2)
+    live!.say({ action: 'connect', status: 'error', 'request-id': ids[0] })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.states.at(-1)).toEqual(['connected', undefined])
+    expect(t.s.subscribed).toEqual([ACCOUNTS[0]])
+    expect(t.sockets()).toBe(1)
+    t.s.stop()
+  })
+
+  it('heartbeats answered with an error count as lost, back off and do not fill the log', async () => {
+    let broken = true
+    const t = open([(ws, m) => (m.action === 'heartbeat' && broken ? ws.say({ action: 'heartbeat', status: 'error', message: hidden, 'request-id': m['request-id'] }) : ok(ws, m))], { heartbeatMs: 2000, heartbeatAckMs: 1000 })
+    const why = 'tastytrade reported an error on the account stream (No [hidden] for Bearer [hidden])'
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(t.states.at(-1)).toEqual(['connecting', why])
+    await vi.advanceTimersByTimeAsync(300_000)
+    // Each connection lives 2 seconds; the waits grow to 30.
+    expect(t.sockets()).toBeGreaterThan(10)
+    expect(t.sockets()).toBeLessThan(17)
+    expect(t.synced).toHaveLength(t.sockets())
+    expect(t.logged).toHaveLength(3)
+    expect(t.logged[1]).toContain(`Account stream: ${why}. Answer to a heartbeat. Fields received: action: string, status: string`)
+    for (const secret of [...ACCOUNTS, TOKEN]) expect(JSON.stringify([t.logged, t.states])).not.toContain(secret)
+    // A good answer ends the outage: the next loss is retried after half a second again.
+    broken = false
+    await vi.advanceTimersByTimeAsync(40_000)
+    const before = t.sockets()
+    expect(t.states.at(-1)).toEqual(['connected', undefined])
+    broken = true
+    for (let i = 0; i < 50 && t.states.at(-1)![0] === 'connected'; i++) await vi.advanceTimersByTimeAsync(100)
+    expect(t.states.at(-1)).toEqual(['connecting', why])
+    broken = false
+    await vi.advanceTimersByTimeAsync(600)
+    expect(t.sockets()).toBe(before + 1)
+    expect(t.states.at(-1)).toEqual(['connected', undefined])
+    t.s.stop()
+  })
+
+  it('a heartbeat answered without a status is an answer', async () => {
+    const t = open([(ws, m) => (m.action === 'heartbeat' ? ws.say({ action: 'heartbeat' }) : ok(ws, m))], { heartbeatMs: 2000, heartbeatAckMs: 1000 })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(t.states.at(-1)).toEqual(['connected', undefined])
+    expect(t.sockets()).toBe(1)
     t.s.stop()
   })
 

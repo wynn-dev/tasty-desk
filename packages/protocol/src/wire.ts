@@ -17,6 +17,8 @@ import type {
   OrderIntent,
   OrderRequest,
   OrderType,
+  PriceAlert,
+  PriceAlerts,
   PriceEffect,
   ServerAlarm,
   TimeInForce,
@@ -48,8 +50,9 @@ export const MIN_PROTOCOL_VERSION = 2
  * - `watchlists`: synced lists
  * - `analytics.surface`: `analytics.surface.subscribe` / `.unsubscribe`, `surface` events
  * - `state.parts`: `state.get {after}` answers in parts
+ * - `alerts`: price alerts, watched by the server (`alerts.*`, `alerts` events)
  */
-export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface', 'state.parts'] as const
+export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface', 'state.parts', 'alerts'] as const
 export type ProtocolFeature = (typeof PROTOCOL_FEATURES)[number]
 
 /** WebSocket path on the server. */
@@ -197,6 +200,8 @@ export interface EventMap {
   userState: UserStateEntry
   /** server-side watchlists changed (any device) */
   watchlists: SyncedWatchlists
+  /** price alerts changed: set, moved, removed or reached */
+  alerts: PriceAlerts
   /** market metrics of one symbol this connection subscribed changed (about once a minute) */
   metrics: MarketMetrics
   /** a volatility surface this connection subscribed was recomputed (every few seconds while it changes) */
@@ -372,6 +377,12 @@ export interface Methods {
   'watchlists.get': { params: void; result: SyncedWatchlists }
   /** replace every list; fails with `conflict` unless `baseRev` is the current rev */
   'watchlists.set': { params: { lists: Watchlist[]; baseRev: number }; result: SyncedWatchlists }
+  'alerts.list': { params: void; result: PriceAlerts }
+  /** the server works out above or below from the last trade; refused without a live one. One already waiting at that price is returned as it is. */
+  'alerts.add': { params: Pick<PriceAlert, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'price'>; result: PriceAlert }
+  /** another price for one that still waits; above or below is worked out again */
+  'alerts.move': { params: { id: string; price: number }; result: PriceAlert }
+  'alerts.remove': { params: { ids: string[] }; result: null }
   /** tastytrade market metrics (IV index/rank/percentile, HV, per-expiration IV, earnings, dividends); cached ~60 s */
   'market.metrics': { params: { symbols: string[] }; result: MarketMetrics[] }
   /** like `market.metrics`, and push `metrics` events when they change */
@@ -444,6 +455,11 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'devices.clearTradeKey': 'admin',
   'watchlists.get': 'read',
   'watchlists.set': 'read',
+  // an alert is not an order: it only says something
+  'alerts.list': 'read',
+  'alerts.add': 'read',
+  'alerts.move': 'read',
+  'alerts.remove': 'read',
   'market.metrics': 'read',
   'market.metrics.sub': 'read',
   'market.metrics.unsub': 'read',
@@ -467,6 +483,9 @@ export const CONFIRMED_ACTIONS: readonly MethodName[] = ['orders.submit', 'appro
 
 /** Size limits for synced data. */
 export const SYNC_LIMITS = { lists: 50, itemsPerList: 500 } as const
+
+/** Price alerts a server keeps: waiting, and already reached (the oldest go first). */
+export const ALERT_LIMITS = { waiting: 100, reached: 50 } as const
 
 /** RPC error codes. */
 export const ERR = {

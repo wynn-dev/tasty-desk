@@ -5,7 +5,7 @@ export type FieldMap = Record<string, string[]>
 
 export const EVENT_FIELDS: FieldMap = {
   Quote: ['eventType', 'eventSymbol', 'bidPrice', 'askPrice', 'bidSize', 'askSize', 'bidTime', 'askTime'],
-  Trade: ['eventType', 'eventSymbol', 'price', 'change', 'size', 'dayVolume'],
+  Trade: ['eventType', 'eventSymbol', 'price', 'change', 'size', 'dayVolume', 'time'],
   TradeETH: ['eventType', 'eventSymbol', 'price', 'change', 'size', 'dayVolume'],
   Summary: ['eventType', 'eventSymbol', 'dayOpenPrice', 'dayHighPrice', 'dayLowPrice', 'prevDayClosePrice', 'dayClosePrice', 'openInterest'],
   Greeks: ['eventType', 'eventSymbol', 'volatility', 'delta', 'gamma', 'theta', 'rho', 'vega', 'price'],

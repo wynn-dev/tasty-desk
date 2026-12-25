@@ -388,36 +388,40 @@ test('a fifth leg is refused with the reason, and the order in the ticket stays 
   // the grid stands still and has its quotes
   await clickOption(page, chain, 'cAsk')
   await page.waitForTimeout(400)
-  // both sides of the rows that are on the screen: CI's window has few
-  const seen = await chain.locator('canvas.grid-canvas').evaluate((el: any) => {
-    const g = el.__grid
-    const b = el.getBoundingClientRect()
-    return Array.from({ length: g.rowCount() as number }, (_, r) =>
-      ['cAsk', 'pAsk'].map((column) => {
-        const p = g.cellPoint(r, column)
-        return { x: b.x + p.x, y: b.y + p.y, name: `${g.getRow(r).strike}${column === 'cAsk' ? 'C' : 'P'}` }
-      })
-    ).flat().filter((p) => p.y > b.y + 45 && document.elementFromPoint(p.x, p.y) === el) // below its two heading lines
-  })
-  expect(seen.length).toBeGreaterThanOrEqual(5)
-  const pick = async (n: number, name: string) => {
-    const at = seen[n]!
+  // A contract that is on the screen at that moment, as CI's window has few rows and they move with the price: one not used yet, or one that is a leg.
+  const legs: string[] = []
+  const pick = async (name: string, used = false) => {
+    const at = await chain.locator('canvas.grid-canvas').evaluate(
+      (el: any, { legs, used }) => {
+        const g = el.__grid
+        const b = el.getBoundingClientRect()
+        return Array.from({ length: g.rowCount() as number }, (_, r) =>
+          ['cAsk', 'pAsk'].map((column) => {
+            const p = g.cellPoint(r, column)
+            return { x: b.x + p.x, y: b.y + p.y, name: `${g.getRow(r).strike}${column === 'cAsk' ? 'C' : 'P'}` }
+          })
+        ).flat().find((p) => legs.some((l) => l.endsWith(` ${p.name}`)) === used && p.y > b.y + 45 && document.elementFromPoint(p.x, p.y) === el)! // below its two heading lines
+      },
+      { legs, used }
+    )
     await page.mouse.click(at.x, at.y, { button: 'right' })
+    // the menu says which one it is
+    const title = (await menu(page).locator('.ctx-title b').textContent())!
+    expect(legs.includes(title)).toBe(used)
     await item(page, name).click()
     await page.waitForTimeout(400)
-    return at.name
+    return title
   }
-  await pick(0, 'Buy in ticket')
-  for (const n of [1, 2, 3]) await pick(n, 'Add a bought leg')
+  for (const name of ['Buy in ticket', 'Add a bought leg', 'Add a bought leg', 'Add a bought leg']) legs.push(await pick(name))
   const ticket = panel(page, 'ticket')
   await expect(ticket.locator('table tbody tr')).toHaveCount(4)
   await ticket.getByLabel('Limit price').fill('9.87')
-  const fifth = await pick(4, 'Add a bought leg')
-  await expect(ticket.locator('.ticket-notice')).toContainText(`at most four legs: SPY`)
-  await expect(ticket.locator('.ticket-notice')).toContainText(`${fifth} was not added`)
+  const fifth = await pick('Add a bought leg')
+  await expect(ticket.locator('.ticket-notice')).toContainText('at most four legs: SPY')
+  await expect(ticket.locator('.ticket-notice')).toContainText(`${fifth.split(' ').at(-1)} was not added`)
   await expect(ticket.getByLabel('Limit price')).toHaveValue('9.87')
   // one that is there already only changes its side
-  await pick(3, 'Add a sold leg')
+  await pick('Add a sold leg', true)
   await expect(ticket.locator('.ticket-notice')).toHaveCount(0)
 })
 

@@ -105,6 +105,12 @@ export interface ExecutableQuote {
   arrived?: { price: number; ageMs: number }
 }
 
+/** A trade as the live stream said it. `at`: its exchange time (ms), or when it arrived if the feed gave none. */
+export interface LiveTrade {
+  price: number
+  at: number
+}
+
 /** A quote-token entitlement level that is real-time (anything not marked delayed; unknown is not). */
 export const isRealtimeLevel = (level: string | undefined) => !!level && !/delay/i.test(level)
 
@@ -132,6 +138,9 @@ export class MarketDataHub {
   private candles = new Map<string, CandleSeries>()
   private tsBuf = new Map<string, TimeSale[]>()
   private sides = new Map<string, SideState>()
+  /** the last trade of each symbol whose trades stream, as this connection said it */
+  private trades = new Map<string, LiveTrade>()
+  private tradeWatchers = new Map<string, Set<(t: LiveTrade) => void>>()
   /** last Greeks event per option symbol */
   private greeksAt = new Map<string, number>()
   /** bumps on every DXLink disconnect; quotes from older generations are not executable */
@@ -175,6 +184,7 @@ export class MarketDataHub {
     if (was && !this.connected) {
       this.gen++
       this.sides.clear()
+      this.trades.clear()
       for (const sym of this.fan.quotes.keys()) this.fan.clearSides(sym)
       this.scheduleFlush()
     }
@@ -286,7 +296,10 @@ export class MarketDataHub {
       add.push(s)
       // Nothing streamed it until now: what is left of it is old, whoever asks first (a client, a surface, a snapshot).
       if (s.type === 'Quote') this.fan.clearSides(s.symbol)
-      else if (s.type === 'Trade') this.fan.ageLast(s.symbol)
+      else if (s.type === 'Trade') {
+        this.fan.ageLast(s.symbol)
+        this.trades.delete(s.symbol)
+      }
     }
     if (add.length) this.dx.add(add)
   }
@@ -298,6 +311,7 @@ export class MarketDataHub {
       const c = this.refs.get(k) ?? 0
       if (c <= 1) {
         this.refs.delete(k)
+        if (s.type === 'Trade') this.trades.delete(s.symbol)
         if (c === 1) remove.push(s)
       } else this.refs.set(k, c - 1)
     }
@@ -355,6 +369,37 @@ export class MarketDataHub {
 
   private headlessSubs(symbol: string): DxSub[] {
     return isOptionStreamer(symbol) ? [{ type: 'Quote', symbol }, { type: 'Greeks', symbol }] : [{ type: 'Quote', symbol }, { type: 'Trade', symbol }]
+  }
+
+  /**
+   * Hear every trade of `symbol`, not the merged quote: a price that was there
+   * and gone between two flushes counts. Only live, real-time ones; a first
+   * one comes with each connection (the last trade there was). Returns the way
+   * to stop. The quote streams with it, as everywhere: a client that asks for
+   * the symbol later then finds a snapshot of which every part is current.
+   */
+  watchTrades(symbol: string, on: (t: LiveTrade) => void): () => void {
+    let set = this.tradeWatchers.get(symbol)
+    if (!set) this.tradeWatchers.set(symbol, (set = new Set()))
+    set.add(on)
+    const subs: DxSub[] = [{ type: 'Quote', symbol }, { type: 'Trade', symbol }]
+    this.retain(subs)
+    return () => {
+      if (!set.delete(on)) return
+      if (!set.size && this.tradeWatchers.get(symbol) === set) this.tradeWatchers.delete(symbol)
+      this.release(subs)
+      this.gcQuotes()
+    }
+  }
+
+  /** The last trade of a symbol whose trades stream, if this connection said one and is real-time. */
+  liveTrade(symbol: string): Readonly<LiveTrade> | undefined {
+    return this.isRealtime ? this.trades.get(symbol) : undefined
+  }
+
+  /** DXLink is connected right now, and its prices are not delayed. */
+  get isRealtime() {
+    return this.connected && isRealtimeLevel(this.level)
   }
 
   /** ms epoch of the last Greeks event for an option (IV freshness). */
@@ -492,6 +537,17 @@ export class MarketDataHub {
     this.scheduleFlush()
   }
 
+  private onTrade(sym: string, price: number, time: number) {
+    if (!Number.isFinite(price)) return void this.trades.delete(sym)
+    const at = Number.isFinite(time) && time > 0 ? time : Date.now()
+    let t = this.trades.get(sym)
+    if (!t) this.trades.set(sym, (t = { price, at }))
+    t.price = price
+    t.at = at
+    if (!this.tradeWatchers.size || !this.isRealtime) return
+    for (const on of [...(this.tradeWatchers.get(sym) ?? [])]) on(t)
+  }
+
   // ------------------------------------------------------------ headless snapshots
 
   private waiters = new Map<string, Set<(sym: string) => void>>()
@@ -627,6 +683,7 @@ export class MarketDataHub {
           q.ts = Date.now()
           this.markDirty(sym, m | QF_TS)
         }
+        if (type === 'Trade') this.onTrade(sym, num(row[o + col.price]), col.time !== undefined ? num(row[o + col.time]) : NaN)
         return
       }
       case 'Summary': {

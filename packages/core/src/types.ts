@@ -580,6 +580,33 @@ export interface SyncedWatchlists {
   rev: number
 }
 
+// ---------------------------------------------------------------- price alerts
+
+/**
+ * "Say so when this trades at `price`." Watched by the server, against the last
+ * trade only: a bid or an ask never reaches it. Said once.
+ */
+export interface PriceAlert {
+  id: string
+  /** as people write it: MSFT, /ESH7, an option's OCC symbol */
+  symbol: string
+  instrumentType: InstrumentType
+  streamerSymbol: string
+  price: number
+  /** where the price has to go, worked out from the last trade when it was set */
+  side: 'above' | 'below'
+  /** the last trade when it was set (or last moved), and when that was (ms) */
+  from: { price: number; at: number }
+  createdAt: number
+  /** the first trade at the price or beyond it, and when it was; then the alert is over */
+  reached?: { price: number; at: number }
+}
+
+/** Every alert the server keeps: those that wait, and the last that were reached. */
+export interface PriceAlerts {
+  alerts: PriceAlert[]
+}
+
 // ---------------------------------------------------------------- linking
 
 export type LinkColor = 'none' | 'red' | 'green' | 'blue' | 'yellow' | 'purple'

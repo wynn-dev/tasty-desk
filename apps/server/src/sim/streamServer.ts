@@ -114,6 +114,15 @@ export class MockStreamServer {
     }
   }
 
+  /** Send one Trade event to every client subscribed to it (tests). */
+  pushTrade(trade: { eventSymbol: string; price: number | 'NaN'; time?: number }) {
+    for (const c of this.clients) {
+      if (!c.types.get('Trade')?.has(trade.eventSymbol)) continue
+      const row = c.fields.Trade.map((name) => (name === 'eventType' ? 'Trade' : (trade as Record<string, unknown>)[name] ?? 'NaN'))
+      this.send(c, { type: 'FEED_DATA', channel: 1, data: ['Trade', row] })
+    }
+  }
+
   pushAccount(msg: unknown) {
     const s = JSON.stringify(msg)
     for (const ws of this.accountSockets) if (ws.readyState === OPEN) ws.send(s)
@@ -232,7 +241,7 @@ export class MockStreamServer {
       const activity = this.market.optionActivity(opt)
       return {
         quote: { eventSymbol: sym, bidTime: this.quoteTime(), askTime: this.quoteTime(), bidPrice: q.bid, askPrice: q.ask, bidSize: 10 + Math.floor(Math.random() * 90), askSize: 10 + Math.floor(Math.random() * 90) },
-        trade: { eventSymbol: sym, price: q.theo, change: 0, size: 1, dayVolume: activity.volume },
+        trade: { eventSymbol: sym, price: q.theo, change: 0, size: 1, dayVolume: activity.volume, time: Date.now() },
         summary: { eventSymbol: sym, dayOpenPrice: q.theo, dayHighPrice: q.theo * 1.05, dayLowPrice: q.theo * 0.95, prevDayClosePrice: q.theo, dayClosePrice: 'NaN', openInterest: activity.openInterest },
         greeks: { eventSymbol: sym, volatility: q.iv, delta: q.delta, gamma: q.gamma, theta: q.theta, rho: q.rho, vega: q.vega, price: q.theo },
         u: q.u
@@ -243,7 +252,7 @@ export class MockStreamServer {
     const { bid, ask } = this.market.equityQuote(u)
     return {
       quote: { eventSymbol: sym, bidTime: this.quoteTime(), askTime: this.quoteTime(), bidPrice: bid, askPrice: ask, bidSize: 1 + Math.floor(Math.random() * 20), askSize: 1 + Math.floor(Math.random() * 20) },
-      trade: { eventSymbol: sym, price: u.price, change: u.price - u.prevClose, size: 1 + Math.floor(Math.random() * 300), dayVolume: u.volume },
+      trade: { eventSymbol: sym, price: u.price, change: u.price - u.prevClose, size: 1 + Math.floor(Math.random() * 300), dayVolume: u.volume, time: Date.now() },
       summary: { eventSymbol: sym, dayOpenPrice: u.open, dayHighPrice: u.high, dayLowPrice: u.low, prevDayClosePrice: u.prevClose, dayClosePrice: 'NaN', openInterest: 'NaN' },
       greeks: undefined,
       u

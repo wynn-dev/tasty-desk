@@ -13,6 +13,7 @@ import type {
   MarketMetrics,
   OrderIntent,
   OrderRequest,
+  PriceAlerts,
   Quote,
   QuoteBatch,
   ServerAlarm,
@@ -59,6 +60,7 @@ import {
 } from '@tasty-desk/protocol'
 import { METRICS_SYMBOL_RE, MetricsService, type MetricsSubscriber } from './analytics/metrics'
 import { SurfaceService, type SurfaceOptions, type SurfaceSubscriber } from './analytics/surface'
+import { AlertService } from './alerts'
 import { ApprovalBroker, type ApprovalTarget } from './approvals'
 import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, mayTrade, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
 import { ENV_LABEL, writeSecretFile, type ServerConfig } from './config'
@@ -108,7 +110,7 @@ const LEGACY_ORDER_METHODS = new Set(['orders.dryRun', 'orders.dryRunBracket', '
  * backpressure, keyed by what they describe (one slot per account, per
  * intent), never by event name alone.
  */
-const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device', 'intent', 'metrics', 'surface'])
+const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device', 'intent', 'metrics', 'surface', 'alerts'])
 
 function holdKey(name: EventName, data: unknown): string {
   const d = data as { accountNumber?: string; id?: string; symbol?: string }
@@ -380,6 +382,7 @@ export class DeskServer {
   readonly engine: OrderEngine
   readonly metrics: MetricsService
   readonly surfaces: SurfaceService
+  readonly alerts: AlertService
   tls: TlsInfo | null = null
   listen!: ListenDecision
   url = ''
@@ -458,6 +461,14 @@ export class DeskServer {
       metrics: (s) => this.metrics.getOne(s),
       log: (l) => this.log(l)
     }, opts.surface)
+    const alertsKey = `alerts:${this.session.env}`
+    this.alerts = new AlertService({
+      feed: this.session.hub,
+      load: () => opts.store.getKv<PriceAlerts>(alertsKey),
+      save: (l) => opts.store.setKv(alertsKey, l),
+      changed: (l) => this.broadcast('alerts', l),
+      log: (l) => this.log(l)
+    })
     this.session.on({
       status: (s) => {
         this.broadcast('status', s)
@@ -703,6 +714,7 @@ export class DeskServer {
         }
       }, 3600_000)
     )
+    this.alerts.start()
     void this.session.start().catch(() => {})
   }
 
@@ -733,6 +745,7 @@ export class DeskServer {
     this.engine.stop()
     this.metrics.stop()
     this.surfaces.stop()
+    this.alerts.stop()
     for (const c of this.conns.values()) c.kick(CLOSE.shutdown, 'Server shutting down')
     this.conns.clear()
     this.session.stop()
@@ -1461,6 +1474,16 @@ export class DeskServer {
       this.opts.store.setKv('watchlists', next)
       this.broadcast('watchlists', next, c)
       return next
+    },
+    'alerts.list': () => this.alerts.list(),
+    'alerts.add': (_c, p) => {
+      if (!INSTRUMENT_TYPES.includes(p.instrumentType as InstrumentType)) throw new RpcError(ERR.badRequest, 'instrumentType is not one we know')
+      return this.alerts.add({ symbol: str(p.symbol, 'symbol', 64), streamerSymbol: str(p.streamerSymbol, 'streamerSymbol', 128), instrumentType: p.instrumentType as InstrumentType, price: p.price as number })
+    },
+    'alerts.move': (_c, p) => this.alerts.move(str(p.id, 'id', 64), p.price as number),
+    'alerts.remove': (_c, p) => {
+      this.alerts.remove(strList(p.ids, 'ids', 1000))
+      return null
     },
     'jobs.kinds': () => this.jobs.kinds(),
     'jobs.start': (c, p) => {

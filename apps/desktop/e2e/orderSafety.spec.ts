@@ -308,7 +308,7 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   await expect(rows.nth(2)).toContainText(`GTD 03/15/${year % 100}`)
   // Set here: the app opens no wider than its screen, and fonts differ in width.
   const win = await a.app.browserWindow(page)
-  const date = rows.nth(1).locator('td:nth-child(5) .whole')
+  const date = rows.nth(1).locator('td:nth-child(6) .whole')
   // in a narrow window nothing cuts or covers the date
   await win.evaluate((w) => w.setSize(800, 920))
   await expect.poll(() => rows.nth(1).evaluate((el) => getComputedStyle(el).display)).toBe('flex')
@@ -366,6 +366,8 @@ test('H4: Cancel All asks once, listing every order, and each cancel runs under 
   expect(prompt).toMatch(/^cancel 3 orders on 5WT00001/)
   for (const id of ids) expect(prompt).toContain(`#${id}`)
   await hooks(a, (t) => t.settle!(true))
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr')).toHaveCount(0)
   expect(await hooks(a, (t) => t.prompts.length)).toBe(n0 + 1)
 })
@@ -382,6 +384,8 @@ test('M1: a double click on Cancel sends one cancel', async () => {
   const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
   await row.getByRole('button', { name: 'Cancel', exact: true }).dblclick()
   await (await confirmCancel(page)).dblclick()
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr', { hasText: 'AAPL' })).toHaveCount(0)
   await page.waitForTimeout(500)
   expect(await cancelsOf(page, id)).toBe(1)
@@ -600,6 +604,8 @@ test('after a lost cancel, a recheck offers another one; it is reviewed, confirm
   await expect.poll(() => hooks(a, (t) => t.prompts.length)).toBe(n0 + 2)
   await hooks(a, (t) => t.settle!(true))
   await expect(dialog).toHaveCount(0)
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr')).toHaveCount(0)
   await expect(unknown).toHaveCount(0)
   await page.waitForTimeout(500)
@@ -746,6 +752,8 @@ test('the review of another cancel: a key acts only on the focused button, and E
   await send.focus()
   await page.keyboard.press('Enter')
   await expect(dialog).toHaveCount(0)
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr')).toHaveCount(0)
   expect(await sentCancels(page, id)).toEqual({ sent: 2, again: 1 })
   await a.close()
@@ -757,6 +765,8 @@ test('shares that fill before the other cancel takes effect are reported once, w
   await unknown.getByRole('button', { name: 'Recheck' }).click()
   await again.click()
   await dialog.getByRole('button', { name: 'Send another cancel' }).click()
+  // the pointer rests over the list, which keeps the filled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders).toContainText('No working orders')
   const result = results(page)
   await expect(result).toHaveCount(1)
@@ -830,6 +840,8 @@ test('another cancel rejected because the order just filled shows the fill, and 
   const warned = (await mine())[0]
   await again.click()
   await dialog.getByRole('button', { name: 'Send another cancel' }).click()
+  // the pointer rests over the list, which keeps the filled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders).toContainText('No working orders')
   const result = results(page)
   await expect(result).toHaveCount(1)
@@ -910,6 +922,8 @@ test('an order that partly fills while it is cancelled is reported, with the num
   const result = results(page)
   await expect(result).toContainText('partly filled, rest cancelled')
   await expect(result).toContainText('filled 5 of 10')
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr')).toHaveCount(0)
   // it is not a failure, nor still waiting
   await expect(orders.locator('.error-box')).toHaveCount(0)
@@ -1592,6 +1606,8 @@ for (const what of ['order', 'price change', 'cancel'] as const) {
       expect((await dispatched(page, 'MSFT')).sent).toBe(sent && what === 'order' ? 1 : 0)
       await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(sent && what === 'order' ? 1 : 0)
       expect(await cancelsOf(page, id)).toBe(sent && what === 'cancel' ? 1 : 0)
+      // the pointer rests over the list, which keeps the cancelled row until it leaves
+      await page.mouse.move(0, 0)
       await expect(row).toHaveCount(sent && what === 'cancel' ? 0 : 1)
       if (what === 'price change') await expect(row).toContainText(sent ? '2.00 db' : '1.00 db')
       expect(await hooks(a, (t) => (t as any).out)).toBe(1)
@@ -1619,6 +1635,8 @@ for (const what of ['order', 'price change', 'cancel'] as const) {
       )
       .toBe(0)
     expect(wrong).toEqual([])
+    // the pointer rests over the list, which keeps the cancelled row until it leaves
+    await page.mouse.move(0, 0)
     if (what === 'order') await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(1)
     else if (what === 'price change') await expect(orders.locator('tbody tr', { hasText: 'AAPL' })).toContainText('2.00 db')
     else await expect(orders.locator('tbody tr', { hasText: 'AAPL' })).toHaveCount(0)
@@ -1758,6 +1776,8 @@ test('a cancel whose answer is lost is unknown, and the server record replaces i
   await page.evaluate(() => void (window as any).tasty.reconnectServer())
   await expectConnected(page)
   await expect(orders.locator('.inflight-row')).toHaveCount(0)
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr')).toHaveCount(0)
   expect(await cancelsOf(page, id)).toBe(1)
   await a.close()
@@ -1889,6 +1909,8 @@ for (const [action, prepare] of Object.entries(actions))
       if (action !== 'send' && answer !== 'answered') await expect(page.getByRole('alertdialog')).toContainText('Waiting…')
       expect(await notice.evaluate((n) => n.contains(document.elementFromPoint(innerWidth / 2, n.getBoundingClientRect().height / 2)))).toBe(true)
       if (answer === 'answered') {
+        // the pointer rests over the list, which keeps the cancelled row until it leaves
+        await page.mouse.move(0, 0)
         // it went out all the same; its result is known, and the notice stays
         if (action === 'send') await expect(panel(page, 'ticket').locator('.ok-box')).toBeVisible()
         else await expect(orders.locator('tbody tr')).toHaveCount(0)

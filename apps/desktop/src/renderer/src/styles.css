@@ -779,6 +779,36 @@ table.grid {
   border-bottom: 1px solid var(--line-strong);
   z-index: 1;
 }
+/* a header that sorts looks like any other until the pointer or the keyboard is on it */
+.grid th button.sort {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: top;
+  gap: 2px;
+  cursor: pointer;
+}
+.grid th button.sort:hover,
+.grid th[aria-sort] button.sort {
+  color: var(--text-strong);
+}
+.grid th button.sort:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+/* over the edge of its column: the arrow makes none wider, so that no other header moves under the next click */
+.grid th[aria-sort] {
+  z-index: 2;
+}
+.grid th .sort-arrow {
+  flex: none;
+  margin-right: -8px;
+}
+.grid th.num .sort-arrow {
+  order: -1;
+  margin: 0 0 0 -8px;
+}
 .grid td {
   padding: 0 6px;
   height: var(--row-h);
@@ -819,6 +849,27 @@ table.grid {
 .grid tr.dim {
   opacity: var(--dim);
 }
+/* an order of the symbol the linked panels show; the line between two panels covers the first pixel */
+.grid:not(.stacked) tr.linked > td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+/* the room of its scrollbar is there from the start: one that came with a new order would push the buttons aside */
+.orders-list {
+  scrollbar-gutter: stable;
+}
+/* the row the arrow keys are on: its cells draw the frame, as the buttons lie over the row's own */
+.orders-list:focus {
+  outline: none;
+}
+.orders-list:focus-visible .grid:not(.stacked) tr.current > td {
+  box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
+}
+.orders-list:focus-visible .grid:not(.stacked) tr.current > td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
+}
+.orders-list:focus-visible .grid:not(.stacked) tr.current > td:last-child {
+  box-shadow: inset -1px 0 0 var(--accent), inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
+}
 .grid .num {
   text-align: right;
 }
@@ -858,6 +909,18 @@ table.grid {
 }
 .grid.orders td.actions button + button {
   margin-left: 4px;
+}
+/* The list is in use: its columns stay as wide as they were, and a status that got longer goes over an empty Fill, or is cut until it is left. */
+.grid.orders.held {
+  table-layout: fixed;
+}
+.grid.orders.held td.status:not(:has(+ td:empty)) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* An order that can no longer be cancelled: the room of its button stays. */
+.grid.orders td.actions button.was {
+  visibility: hidden;
 }
 .grid.positions {
   --close-w: 62px;
@@ -978,8 +1041,51 @@ table.grid {
 .grid.orders.stacked tbody {
   display: block;
 }
+/* the names to sort by stay above the blocks, in one line */
 .grid.orders.stacked thead {
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--head-bg, var(--panel));
+  border-bottom: 1px solid var(--line-strong);
+}
+.grid.orders.stacked thead tr {
+  padding: 0 6px;
+  gap: 0 14px;
+  border: none;
+}
+.grid.orders.stacked th {
+  position: static;
+  padding-inline: 0;
+  border: none;
+  box-shadow: none;
+}
+.grid.orders.stacked th:last-child {
   display: none;
+}
+/* without room for that, only the one it is sorted by: to see that it is, and to change it */
+@container (max-width: 380px) or (max-height: 190px) {
+  .grid.orders.stacked thead:not(:has([aria-sort])),
+  .grid.orders.stacked th:not([aria-sort]) {
+    display: none;
+  }
+}
+.grid.orders.no-mid .mid {
+  display: none;
+}
+/* the lowest groups have room for one order, and nothing more */
+@container (max-height: 190px) {
+  .grid.orders.stacked .mid {
+    display: none;
+  }
+}
+/* the price and the market, told apart where no heading names them */
+.grid.orders.stacked td.mid::before {
+  content: 'mid ';
+}
+.grid.orders td.mid {
+  color: var(--muted);
 }
 .grid.orders.stacked tr {
   position: relative;
@@ -1005,6 +1111,14 @@ table.grid {
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* a block has its marks around all of it */
+.grid.orders.stacked tr.linked {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.orders-list:focus-visible .grid.orders.stacked tr.current {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 /* together where they fit, over two lines where they do not: never under the buttons */
 .grid.orders.stacked .whole {
@@ -3040,6 +3154,14 @@ body:has(.app.locked) .modal-backdrop {
   scrollbar-color: var(--line-strong) transparent;
   font-size: 12px;
 }
+/* below the list, where one that comes or goes moves no row */
+.notices.foot {
+  order: 1;
+  min-height: min(var(--held, 0px), calc((100cqh - var(--toolbar-h)) * 0.45));
+}
+.notices.foot ~ .averages {
+  order: 1;
+}
 .outcome-unknown button,
 .inflight .error-box button {
   margin-left: 6px;
@@ -3556,6 +3678,53 @@ body:has(.app.locked) .modal-backdrop {
   align-items: center;
   gap: 4px 10px;
   padding: 2px 0;
+}
+.market-prices {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.market-prices button {
+  color: var(--muted);
+}
+.market-prices b {
+  font-weight: 500;
+  color: var(--text-strong);
+}
+.market-prices button:disabled b {
+  color: inherit;
+}
+/* under the filled orders of one symbol */
+.averages {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  padding: 4px 8px;
+  border-top: 1px solid var(--line-strong);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.averages b {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+/* what is typed, and how many it finds beside it */
+.find {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.find input {
+  width: 96px;
+  min-width: 40px;
+  flex: 0 1 auto;
+}
+.find .found {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .link-symbol {
   display: inline-block; /* a name on several lines is one target, also beside its short lines */

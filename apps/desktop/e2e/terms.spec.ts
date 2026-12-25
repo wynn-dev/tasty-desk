@@ -176,7 +176,7 @@ test('when what they stood for changed during the press, Cancel all and Cancel b
     const p = await pairPhone(a.server, 'all')
     await phoneCancels(p, exit.id)
     p.close()
-    await expect(rows.filter({ hasText: 'MSFT' })).toHaveCount(2)
+    await expect(rows.filter({ hasText: 'MSFT' }).and(orders.locator('tr:not(.dim)'))).toHaveCount(2)
   })
   await expect(dialog.locator('.cancel-list')).toContainText('1 MSFT')
   await expect(dialog.locator('.cancel-list')).not.toContainText(`#${exit.id}`)
@@ -290,6 +290,8 @@ for (const unknown of [1, 3])
     const orders = panel(page, 'orders')
     const notices = orders.locator('.inflight-row')
     await expect(notices).toHaveCount(unknown)
+    // with the keyboard in the list it keeps the room of its notices, but no more than notices may take
+    await orders.locator('.orders-list').focus()
     await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(720, 480))
     await page.waitForFunction(() => window.innerWidth === 720)
     const group = page.locator('.dv-groupview', { has: page.locator('[data-panel="orders"]') })
@@ -440,6 +442,8 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
   // and it cancels from there
   await orders.locator('tbody tr', { hasText: 'SPY' }).getByRole('button', { name: 'Cancel', exact: true }).click()
   await (await confirmCancel(page)).click()
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr', { hasText: 'SPY' })).toHaveCount(0)
 })
 

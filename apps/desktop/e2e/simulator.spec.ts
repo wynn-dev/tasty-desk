@@ -68,6 +68,8 @@ test('buys, fills, rests and cancels an order', async () => {
   await expect(row).toContainText('Live')
   await row.getByRole('button', { name: 'Cancel' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel order' }).click()
+  // the pointer rests over the list, which keeps the cancelled row until it leaves
+  await page.mouse.move(0, 0)
   await expect(orders.locator('tbody tr', { hasText: 'AAPL' })).toHaveCount(0)
 })
 

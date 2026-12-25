@@ -714,7 +714,7 @@ test('a new desk opens with the first watchlist symbol, room for it, and a brack
         const r = text.getBoundingClientRect()
         return r.width === 0 || r.right > innerWidth || buttons.some((b) => b.left < r.right - 1 && b.right > r.left + 1)
       }
-      return { rows: rows.length, hidden: [...el.querySelectorAll('thead th:is(:nth-child(6), .fill), tbody td:nth-child(6)')].filter(hidden).map((c) => c.textContent) }
+      return { rows: rows.length, hidden: [...el.querySelectorAll('thead th:is(:nth-child(7), .fill), tbody td:nth-child(7)')].filter(hidden).map((c) => c.textContent) }
     })
   // The middle as wide as on a new desk of 1500, also where the screen let the window open no wider than itself.
   await resize(inner < 1500 ? 1760 : 1500, 940)

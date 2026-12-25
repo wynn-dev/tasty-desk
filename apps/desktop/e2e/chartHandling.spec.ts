@@ -236,6 +236,27 @@ test('a desk from before keeps what each chart shows; then indicators stay with 
   ])
 })
 
+test('a plain chart stays plain on a symbol that has indicators, and when an iPhone saves some', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  phone = await pairPhone(a.server)
+  const more = { seriesType: 'heikin-ashi', priceMode: 'log', indicators: [{ id: 'i1', type: 'ema' }] }
+  await phone.call('state.set', { key: 'chart/SPY', value: doc({ ...more, drawings: [line('s1', 500)] }) })
+  const inst = (symbol: string) => ({ link: 'none', symbol, streamer: symbol, tick: 0.01 })
+  const page = await reopen({ one: inst('AAPL'), two: inst('QQQ') })
+  const [one, two] = [charts(page).nth(0), charts(page).nth(1)]
+  await ready(one, 'AAPL')
+  await ready(two, 'QQQ')
+
+  await pickSymbol(one, 'SPY')
+  await expect.poll(() => drawings(one)).toBe('hline')
+  expect(await setup(one)).toBe('candles,normal')
+
+  await phone.call('state.set', { key: 'chart/QQQ', value: doc({ ...more, drawings: [line('q1', 400)] }) })
+  await expect.poll(() => drawings(two)).toBe('hline')
+  expect(await setup(two)).toBe('candles,normal')
+})
+
 test('an added chart starts with the indicators last used', async () => {
   a = await launch()
   const { page } = a

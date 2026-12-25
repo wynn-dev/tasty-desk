@@ -214,11 +214,14 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     [update]
   )
 
-  /** A chart from before panels had a setup keeps what it shows: the one saved with its symbol. */
+  /**
+   * A chart from before panels had a setup keeps what it shows: the one saved with its symbol, else its own as
+   * it is. Settled with the first symbol it opens on, so that no later symbol or device changes it.
+   */
   const adoptSetup = useCallback(
     (e: ChartEngine, saved: unknown) => {
-      if (setup.current.own || !isSymbolState(saved)) return
-      quietly(() => applySetup(e, pickSetup(saved)))
+      if (setup.current.own) return
+      if (isSymbolState(saved)) quietly(() => applySetup(e, pickSetup(saved)))
       const s = setupOf(e)
       setup.current = { text: JSON.stringify(s), own: true }
       update({ setup: s })
@@ -375,7 +378,6 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     show(isSymbolState(v) ? v : DEFAULT_SYMBOL_STATE)
     const onSaved = (next: unknown) => {
       if (next !== undefined && !isSymbolState(next)) return
-      adoptSetup(engine, next)
       const remote = next ?? DEFAULT_SYMBOL_STATE
       // An update can arrive during the 250 ms before our edit is saved.
       const mine = { ...lastSaved.current, drawings: engine.getDrawings() }

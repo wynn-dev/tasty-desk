@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
-import { isBuy, needsWhole, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
+import { isBuy, needsWhole, resolveAction, roundToTick, stepPrice, tickFor, tooSmall } from '@shared/orders'
 import { nameOf, nameOfSymbol } from '@shared/symbols'
+import { exitResult, type ExitResult } from '@tasty-desk/core/brackets'
 import { changedExits, changedLine } from '@tasty-desk/core/changed'
 import { isDone, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
-import { describeRequest, plainWords, priceText } from '@tasty-desk/core/orderWords'
+import { describeRequest, orderPrice, partsOf, plainWords, priceText } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
+import { startSize, type UsualSizes } from '@tasty-desk/core/usualSize'
 import { commaRefused, parsePrice, parseWhole, plainNumber, plainText, USE_POINT } from '@tasty-desk/core/typed'
 import { resultVerdict } from '@shared/results'
 import { intentTerms } from '@shared/terms'
@@ -24,10 +26,11 @@ import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { NumberField } from '../components/NumberField'
-import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals } from '../format'
-import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, intentsBox, resultsBox } from '../store/app'
+import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals, signClass } from '../format'
+import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, intentsBox, resultsBox, statusBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
+import { rememberSize, usualSizes } from '../store/usualSize'
 import { BROKER_NAME } from '../orders'
 import type { PanelProps } from './types'
 
@@ -114,6 +117,20 @@ function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; 
         )}
       </td>
     </tr>
+  )
+}
+
+const NBSP = '\u00a0'
+/** What an exit makes or loses if it fills at its price: "+$2,000 · 7.1%". A stop, once triggered, fills at the market: "about". */
+function ExitWorth({ id, worth, about }: { id?: string; worth?: ExitResult; about: boolean }) {
+  if (!worth) return null
+  const { dollars, part } = worth
+  const pct = Math.abs(part) * 100
+  return (
+    <span id={id} className={`exit-worth ${signClass(dollars)}`} title={`Against the entry price, before fees${about ? '. A stop fills at the market once triggered: it can be a worse price' : ''}`}>
+      {`${about ? 'about ' : ''}${dollars > 0 ? '+' : ''}${fmtMoney(dollars).replace(/\.00$/, '')}`.replaceAll(' ', NBSP)} ·{NBSP}
+      {pct.toFixed(pct < 1 ? 2 : 1)}%
+    </span>
   )
 }
 
@@ -226,6 +243,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const intents = useIntents()
   const [legs, setLegs] = useState<TicketLeg[]>([])
   const [qtyText, setQtyText] = useState('1')
+  /**
+   * The usual sizes as this draft began, while the quantity is still the
+   * ticket's suggestion: null for good once it was typed, stepped, staged with
+   * the order, or reviewed. A size remembered later is for later drafts.
+   */
+  const [usual, setUsual] = useState<UsualSizes | null>(null)
+  const [sizeFrom, setSizeFrom] = useState<'last' | 'held' | undefined>()
   const [orderType, setOrderType] = useState<OrderType>('Limit')
   const [tif, setTif] = useState<TimeInForce>('Day')
   const [gtcDate, setGtcDate] = useState('')
@@ -260,12 +284,18 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     setTp('')
     setSl('')
   }
-  /** A new order: nothing of the previous one (size, side, prices, time in force) carries over. */
-  const startDraft = (next: TicketLeg[], quantity = 1) => {
+  /** The quantity is what the trader made it. */
+  const ownQty = (text: string) => {
+    setUsual(null)
+    setQtyText(text)
+  }
+  /** A new order: nothing of the previous one (side, prices, time in force) carries over. Without a `quantity` it starts at the usual size. */
+  const startDraft = (next: TicketLeg[], quantity?: number) => {
     clearPrices()
     setTif('Day')
     setGtcDate('')
-    setQtyText(plainText(quantity))
+    ownQty(plainText(quantity ?? 1))
+    if (quantity === undefined) setUsual(usualSizes(statusBox.get()?.env))
     setLegs(next)
     setCloseSrc(null)
     setDrafts((n) => n + 1)
@@ -288,6 +318,22 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const standIn = useRef<Instrument | null>(null)
   /** set while the draft has no instrument yet (or the lookup failed): no quote, no review */
   const lookup = asked && legs[0]?.instrument === asked.standIn ? asked : undefined
+  // Follows the draft's own legs and sides, never the account or another ticket's order.
+  useLayoutEffect(() => {
+    if (!usual || !legs.length) return
+    // What the symbol is, and so its size, is not known before the answer.
+    if (lookup && Object.keys(usual).length) return (setQtyText(''), setSizeFrom(undefined))
+    const { size, from } = startSize(
+      legs.map((l) => {
+        const [action, held] = [legAction(l, legs.length === 1), positionQty(l.instrument.symbol)]
+        return { symbol: l.instrument.symbol, instrumentType: l.instrument.instrumentType, ratio: l.ratio, held: action.endsWith('to Open') ? 0 : Math.max(0, isBuy(action) ? -held : held) }
+      }),
+      usual
+    )
+    setQtyText(plainText(size))
+    setSizeFrom(from)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [legs, usual])
   const staged = legs[0]?.instrument
   // Panels like Positions/Watchlist stage bare instruments; fetch the full one
   // (tick table, multiplier) so prices snap to valid increments.
@@ -316,7 +362,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(() => {
     if (!linked || legs.length > 1) return
     if (!lookup && legs[0]?.instrument.symbol === linked.symbol) return
-    if (closeSrc && !goingOut && !(phase.kind === 'outcome' && phase.sent)) setNotice(`The linked symbol changed to ${nameOfSymbol(linked.symbol)}: the closing order for ${nameOfSymbol(legs[0]?.instrument.symbol ?? '')} was cleared.`)
+    const cleared = closeSrc && !goingOut && !(phase.kind === 'outcome' && phase.sent)
+    setNotice(cleared ? `The linked symbol changed to ${nameOfSymbol(linked.symbol)}: the closing order for ${nameOfSymbol(legs[0]?.instrument.symbol ?? '')} was cleared.` : null)
     startDraft([{ instrument: linked, side: 'buy', ratio: 1 }])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked?.symbol, !!lookup?.newerPick])
@@ -329,9 +376,9 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         if (o.color === 'none' && !document.hasFocus()) return false
         setNotice(null)
         // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
-        if (o.replace || closeSrc || lookup) {
+        if (o.replace || closeSrc || lookup || !legs.length) {
           const t = ticketLegs(o.legs)
-          startDraft(t.legs, t.qty)
+          startDraft(t.legs, o.usualSize ? undefined : t.qty)
           if (o.replace && o.price !== undefined) {
             setPrice(quoteText(o.price))
             setEffect(o.priceEffect)
@@ -351,7 +398,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         })
         return true
       }),
-    [params.link, closeSrc, lookup]
+    [params.link, closeSrc, lookup, !legs.length]
   )
 
   // A staged close is only good while its position is exactly what it was and live (H3).
@@ -383,19 +430,18 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const typedPrice = parsePrice(price)
   const limitPrice = typedPrice ?? autoPrice
   const tick = tickFor(first, limitPrice ?? mid ?? 0)
-  const tickDown = limitPrice !== undefined ? tickFor(first, Math.max(0, limitPrice - tick / 2) - 1e-9) : tick
+  const tickAt = (at: number) => tickFor(first, at)
 
-  /** The − and + buttons, and the arrow keys in the price box: one tick, never below zero. Text that is no price stays. */
-  const stepPrice = (dir: 1 | -1) => {
-    if (lookup || (limitPrice !== undefined && !Number.isFinite(limitPrice))) return
-    const by = dir > 0 ? tick : tickDown
-    setPrice(priceText(Math.max(0, roundToTick((limitPrice ?? 0) + dir * by, by))))
+  /** The − and + buttons, as the arrow keys in the price box: one tick, never below zero. Text that is no price stays. */
+  const nudge = (dir: 1 | -1) => {
+    if (limitPrice === undefined || Number.isFinite(limitPrice)) setPrice(priceText(stepPrice(limitPrice ?? 0, dir, tickAt)))
   }
 
   /** ↑ and ↓ in the quantity box. Text that is no number stays, as in the price box. */
-  const stepQty = (dir: 1 | -1) => {
-    const next = (typedQty ?? 0) + dir
-    if (next > 0) setQtyText(plainText(next))
+  const stepQty = (steps: number) => {
+    const next = (typedQty ?? 0) + steps
+    if (next > 0) ownQty(plainText(next))
+    else if (typedQty! > 1) ownQty('1')
   }
 
   /** Natural (cross the market) and far side, per spread unit, signed. */
@@ -433,13 +479,24 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       action: legAction(l, single)
     }))
   })
-  const useBracket = bracket && single && orderType !== 'Market'
   const bracketReq = (px = limitPrice): BracketRequest => ({ entry: request(px), takeProfit: tpPrice, stopLoss: slPrice, exitTif: 'GTC' })
   const acct = account.accountNumber ?? account.selected
   /** A staged Close is a close all the way out: the server sends it only while it closes. A future's "Sell" does not say so by itself. */
-  const closes = (!!closeSrc && single && !useBracket && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
+  const closesIf = (exits: boolean) => (!!closeSrc && single && !exits && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
   // Everything that defines the order, including the account it goes to.
-  const key = draftKey({ acct, closes, bracket: useBracket ? bracketReq() : null, order: useBracket ? null : request() })
+  const keyIf = (exits: boolean, px = limitPrice) => draftKey({ acct, closes: closesIf(exits), bracket: exits ? bracketReq(px) : null, order: exits ? null : request(px) })
+  /** The order on its way or sent. Its own fill changes the position, which must not add or drop its exits: that would be another order, free to send. */
+  const outKey = goingOut || (phase.kind === 'outcome' && phase.sent) ? phase.key : undefined
+  const outWithExits = bracket && !!outKey && outKey === keyIf(true)
+  /** An exit is for an order that opens; a future's Buy or Sell says so only from flat, as the server wants it. */
+  const opens = single && (outWithExits || (legs[0].instrument.instrumentType === 'Future' ? positionQty(legs[0].instrument.symbol) === 0 : apiLegs[0].action.endsWith('to Open')))
+  // A tick left from before, on an order that can't have exits, goes when that order does. One made after it was sent is an edit.
+  useEffect(() => {
+    if (outKey && !opens) setBracket(false)
+  }, [outKey, opens])
+  const useBracket = bracket && opens && orderType !== 'Market'
+  const closes = closesIf(useBracket)
+  const key = keyIf(useBracket)
 
   // ANY change to the draft invalidates a review in flight or on screen.
   const lastKey = useRef(key)
@@ -545,10 +602,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const send = said !== undefined
     if (!legs.length || !acct || notReady || latched || reviewLock.current || sendLock.current) return
     reviewLock.current = true
+    // From here on this is an order, not a suggestion, and what became of the one before it is no news.
+    setUsual(null)
+    setNotice(null)
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
     if (priced && typedPrice === undefined && px !== undefined) setPrice(priceText(px))
-    const frozenKey = draftKey({ acct, closes, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
+    const frozenKey = keyIf(useBracket, px)
     lastKey.current = frozenKey
     const token = ++reviewSeq.current
     setPhase({ kind: 'reviewing', token, key: frozenKey, send })
@@ -568,6 +628,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       // Answered: this operation is over. Only a send with no answer keeps its id, so trying again cannot send it twice.
       if (send) quickOp.current = null
       putIntent(intent)
+      if (send) rememberSize(intent)
       const differs = send && intent.outcome === 'reviewed' ? DIFFERS : undefined
       if (send && movedOn(frozenKey)) return
       // An answer to an out-of-date review is ignored (a quick send still latches).
@@ -602,6 +663,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       // Exactly the reviewed intent, on its own account. Never rebuilt here.
       const res = await tasty.submitIntent({ intentId: intent.id, accountNumber: intent.accountNumber }, said)
       putIntent(res)
+      rememberSize(res)
       if (!movedOn(sentKey)) setPhase({ kind: 'outcome', intentId: res.id, key: sentKey, sent: true })
     } catch (e) {
       // Main throws only when nothing was sent (permissions, lock, Touch ID);
@@ -652,7 +714,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const removeLeg = (i: number) => {
     const rest = legs.filter((_, j) => j !== i)
     clearPrices()
-    if (rest.length === 1) setQtyText(qty * rest[0].ratio ? plainText(qty * rest[0].ratio) : '')
+    if (rest.length === 1) ownQty(qty * rest[0].ratio ? plainText(qty * rest[0].ratio) : '')
     setLegs(rest.length === 1 ? [{ ...rest[0], ratio: 1, ratioText: undefined }] : rest)
   }
 
@@ -676,8 +738,27 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
   const posQty = first ? positionQty(first.symbol) : 0
   const units = spreadUnits(request().legs)
-  const mult = commonMultiplier(legs.map((l) => l.instrument.multiplier ?? (l.instrument.instrumentType === 'Equity Option' ? 100 : l.instrument.instrumentType === 'Equity' ? 1 : undefined)))
+  const multiplierOf = (i: Instrument) => i.multiplier ?? (i.instrumentType === 'Equity Option' ? 100 : i.instrumentType === 'Equity' ? 1 : undefined)
+  const mult = commonMultiplier(legs.map((l) => multiplierOf(l.instrument)))
   const est = !lookup && limitPrice !== undefined && !('error' in units) && !('error' in mult) ? limitPrice * units.units * mult.multiplier : undefined
+
+  /** What the exits are worth: of the draft, and of the reviewed order from exactly what the server will send. */
+  const perPoint = first && !lookup ? multiplierOf(first) : undefined
+  const draftEntry = request()
+  const entryPrice = orderPrice(draftEntry)
+  const exitFrom = isPrice(entryPrice) ? entryPrice : undefined
+  /** a stop's fill is not its price: an exit's, and also the entry's own */
+  const aboutEntry = orderType === 'Stop'
+  const frozenExits = (() => {
+    if (reviewed?.operation !== 'bracket') return []
+    const { order, exits = [] } = partsOf(reviewed)
+    return exits.flatMap((x) => {
+      const stop = x.orderType !== 'Limit'
+      const worth = exitResult(order, orderPrice(x), perPoint)
+      return worth ? [{ name: stop ? 'Stop loss' : 'Take profit', worth, about: stop || order.orderType === 'Stop' }] : []
+    })
+  })()
+  const exitId = useId()
 
   /** The draft in words. */
   const words = () => {
@@ -792,13 +873,16 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </label>
             )}
             <label>
-              <span>Quantity</span>
+              <span>
+                Quantity{usual && sizeFrom && <em className="faint"> {sizeFrom === 'held' ? 'all you hold' : 'as last sent'}</em>}
+              </span>
               <NumberField
+                aria-label="Quantity"
                 whole={wholeQty}
                 text={qtyText}
-                bad={!!badQty}
+                bad={!!badQty && !(lookup && usual)}
                 onKeyDown={onFieldKey}
-                onText={setQtyText}
+                onText={ownQty}
                 onStep={stepQty}
               />
             </label>
@@ -827,7 +911,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             {(orderType === 'Stop' || orderType === 'Stop Limit') && (
               <label>
                 <span>Stop trigger</span>
-                <NumberField text={stop} bad={badStop && stopPrice !== undefined} onKeyDown={onFieldKey} onText={setStop} placeholder="0.00" />
+                <NumberField text={stop} bad={badStop && stopPrice !== undefined} onKeyDown={onFieldKey} onText={setStop} tick={lookup ? undefined : tickAt} from={mid ?? quotes[0]?.last} placeholder="0.00" />
               </label>
             )}
             {!single && (
@@ -849,7 +933,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                   Limit price{!single && ' (net per spread unit)'} <em className="faint">tick {tick}</em>
                 </span>
                 <div className="price-row">
-                  <button className="step" title="Down one tick" aria-label="Down one tick" disabled={!!lookup} onClick={() => stepPrice(-1)}>
+                  <button className="step" title="Down one tick" aria-label="Down one tick" disabled={!!lookup} onClick={() => nudge(-1)}>
                     <Icon name="minus" />
                   </button>
                   <NumberField
@@ -859,9 +943,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                     placeholder={autoPrice !== undefined ? priceText(autoPrice) : '0.00'}
                     onKeyDown={onFieldKey}
                     onText={setPrice}
-                    onStep={stepPrice}
+                    tick={lookup ? undefined : tickAt}
+                    from={autoPrice ?? 0}
                   />
-                  <button className="step" title="Up one tick" aria-label="Up one tick" disabled={!!lookup} onClick={() => stepPrice(1)}>
+                  <button className="step" title="Up one tick" aria-label="Up one tick" disabled={!!lookup} onClick={() => nudge(1)}>
                     <Icon name="plus" />
                   </button>
                   <div className="seg chips">
@@ -885,20 +970,31 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           {single && orderType !== 'Market' && (
             <div className="bracket">
+              {/* The row keeps its place on a close: a fill elsewhere can turn one into the other, and must not move Send under the pointer. */}
               <label className="check">
-                <input type="checkbox" checked={bracket} onChange={(e) => setBracket(e.target.checked)} />
-                Attach take-profit / stop-loss (OTOCO)
+                <input type="checkbox" checked={useBracket} disabled={!opens} onChange={(e) => setBracket(e.target.checked)} />
+                {/* both in one place, the one that isn't meant unseen: neither may take a line more than the other */}
+                <span className="either">
+                  <span className={opens ? '' : 'unseen'}>Attach take-profit / stop-loss (OTOCO)</span>
+                  <span className={opens ? 'unseen' : ''}>Take-profit / stop-loss: {legs[0].instrument.instrumentType === 'Future' ? 'from flat' : 'opening'} only</span>
+                </span>
               </label>
-              {bracket && (
-                <div className="form-grid">
-                  <label>
-                    <span>Take profit</span>
-                    <NumberField text={tp} bad={badTp} onKeyDown={onFieldKey} onText={setTp} placeholder="limit" />
-                  </label>
-                  <label>
-                    <span>Stop loss</span>
-                    <NumberField text={sl} bad={badSl} onKeyDown={onFieldKey} onText={setSl} placeholder="stop" />
-                  </label>
+              {useBracket && (
+                <div className="form-grid exits">
+                  {(
+                    [
+                      ['Take profit', tp, setTp, badTp, tpPrice, 'limit', aboutEntry],
+                      ['Stop loss', sl, setSl, badSl, slPrice, 'stop', true]
+                    ] as const
+                  ).map(([name, text, setText, bad, at, hint, about]) => (
+                    <div key={name}>
+                      <label>
+                        <span>{name}</span>
+                        <NumberField text={text} bad={bad} aria-describedby={exitId + hint} onKeyDown={onFieldKey} onText={setText} tick={lookup ? undefined : tickAt} from={exitFrom} placeholder={hint} />
+                      </label>
+                      <ExitWorth id={exitId + hint} worth={exitResult(draftEntry, at, perPoint)} about={about} />
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -925,6 +1021,14 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 )}
               </>
             )}
+            {frozenExits.map((x) => (
+              <Fragment key={x.name}>
+                <dt>{x.name}</dt>
+                <dd>
+                  <ExitWorth worth={x.worth} about={x.about} />
+                </dd>
+              </Fragment>
+            ))}
           </dl>
 
           {reviewed && (

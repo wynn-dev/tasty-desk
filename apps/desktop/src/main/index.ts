@@ -3,10 +3,11 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
-import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
+import type { BootState, DesktopInit, Freshness, LockSettings, OrdersToShow, StartupMark, StartupTimes } from '@shared/desktop'
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
 import { asLook, lookOf } from '@shared/looks'
+import { ofFirst, type NewsItem } from '@shared/orderNews'
 import type {
   AccountSnapshot,
   AgentApproval,
@@ -25,7 +26,7 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
-import { resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
+import { orderResults, resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { unconfirmedText } from '@tasty-desk/core/orderStatus'
@@ -37,6 +38,7 @@ import { StartupCache } from './cache'
 import { cancelPrompt, cancelTargets, fourAtATime } from './cancels'
 import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant, type Press } from './lock'
 import { DesktopMarket } from './market'
+import { OrderNews } from './news'
 import { setServerReadOnly, updateAgentSettings, whileUnlocked } from './protection'
 import { debuggerRequested, startupPairingLink } from './release'
 import { ServerLink, type PairInput } from './serverLink'
@@ -135,6 +137,7 @@ function noteAccount(s: AccountSnapshot, live = true) {
   if (acct === selected) broadcast(EVT.account, s)
   if (live) {
     lookAtExits()
+    news.look()
     updateFreshness()
     cache.touch()
   }
@@ -175,6 +178,7 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   broadcast(EVT.intent, i)
   noteResult(prev, i)
   if (i.operation !== 'place') lookAtExits()
+  news.look()
   return i
 }
 
@@ -231,6 +235,47 @@ function lookAtExits() {
     }
     if (wait) lookAgain = setTimeout(lookAtExits, wait)
   })
+}
+
+const news = new OrderNews({
+  seen: () => (listed ? { accounts: [...accounts.values()].filter((s) => liveAccounts.has(s.accountNumber!)), intents: [...intents.values()] } : undefined),
+  reported: (n) =>
+    orderResults(resultsHere(), intents).some((r) => r.kind === 'bad' && r.accountNumber === n.accountNumber &&
+      r.ids.some((id) => intents.get(id)?.broker?.orders.some((o) => o.id === n.orderId))),
+  env: () => link.connectionStatus().env,
+  // A Mac that shows its lock screen keeps its front window. Just started and locked, someone is about to unlock it.
+  away: () => screenLocked || (lock.isLocked && lock.state().reason !== 'launch') || !BrowserWindow.getFocusedWindow(),
+  changed: (state) => broadcast(EVT.news, state),
+  sound: () => {
+    const all = windows.all().filter((w) => !w.isDestroyed() && !reloading.has(w.webContents))
+    ;(all.find((w) => w.isFocused()) ?? all[0])?.webContents.send(EVT.newsSound)
+  },
+  open: (items) => void openNews(items)
+})
+let screenLocked = false
+
+/** Shows one account's, that of the first; what another account has to say stays in the line. */
+function openNews(items: NewsItem[], from?: number) {
+  const shown = ofFirst(items)
+  news.dismiss(shown.map((n) => n.id))
+  return showOrders({ accountNumber: shown[0].accountNumber, orderIds: shown.map((n) => n.orderId) }, from)
+}
+
+/** asked for behind the lock: shown once it opens */
+let ordersToShow: OrdersToShow | undefined
+/** Bring a window with an Orders panel to the front, on these orders. `from`: the window that asks. */
+async function showOrders(to: OrdersToShow, from?: number) {
+  ordersToShow = lock.isLocked ? to : undefined
+  if (ordersToShow) void lock.unlock()
+  // An account that cannot be read now stays as it is: its orders are then not found, and Orders opens all the same.
+  else if (to.accountNumber !== selected) await selectAccount(to.accountNumber).catch(() => {})
+  const w = windows.withPanel('orders', from)
+  if (!w) return
+  if (w.isMinimized()) w.restore()
+  w.show()
+  w.focus()
+  if (process.platform === 'darwin') app.focus({ steal: true })
+  if (!lock.isLocked) w.webContents.send(EVT.showOrders, to)
 }
 
 /** The exits `i` lost, as shown everywhere. */
@@ -438,6 +483,10 @@ const lock = new AppLock(
     }
     for (const item of deskCommands) item.enabled = !s.locked
     broadcast(EVT.lock, s)
+    // after the windows know that they are open
+    if (s.locked) return
+    if (ordersToShow) void showOrders(ordersToShow)
+    else if (BrowserWindow.getFocusedWindow()) news.seen()
   }
 )
 
@@ -451,6 +500,7 @@ function resetDesk() {
   takenOn.clear()
   intents.clear()
   listed = false
+  news.reset()
   cancelPlans.clear()
   selected = undefined
   liveAccounts.clear()
@@ -669,6 +719,7 @@ function setupLink() {
         allRead = read.every(Boolean)
         showSavedResults()
         lookAtExits()
+        news.look()
       })
       // Sent to this server before the app was paired again, or paired with another one.
       for (const a of sentHere())
@@ -759,9 +810,19 @@ function bootState(): BootState {
     freshness,
     lock: lock.state(),
     results: resultsHere(),
+    news: news.state(),
     unsaved: store.unsaved,
     testHooks: testHooksEnabled()
   }
+}
+
+async function selectAccount(acct: string) {
+  // The server checks the account is on the login and remembers this device's choice.
+  await call('account.select', { accountNumber: acct })
+  selected = acct
+  if (!accounts.has(acct) || !liveAccounts.has(acct)) noteAccount(await call('account.snapshot', { accountNumber: acct }))
+  broadcast(EVT.account, shown())
+  updateFreshness()
 }
 
 function registerIpc() {
@@ -826,15 +887,7 @@ function registerIpc() {
   ipcMain.on(SEND.surfaceSub, (e, s: unknown) => !reloading.has(e.sender) && sym(s) && analytics.subscribeSurface(e.sender, sym(s)))
   ipcMain.on(SEND.surfaceUnsub, (e, s: unknown) => sym(s) && analytics.unsubscribeSurface(e.sender, sym(s)))
   handle(IPC.accountSnapshot, () => shown())
-  handle(IPC.selectAccount, async (_e, accountNumber: string) => {
-    const acct = String(accountNumber)
-    // The server checks the account is on the login and remembers this device's choice.
-    await call('account.select', { accountNumber: acct })
-    selected = acct
-    if (!accounts.has(acct) || !liveAccounts.has(acct)) noteAccount(await call('account.snapshot', { accountNumber: acct }))
-    broadcast(EVT.account, shown())
-    updateFreshness()
-  })
+  handle(IPC.selectAccount, (_e, accountNumber: string) => selectAccount(String(accountNumber)))
 
   // Orders (protocol v2): preview into a server-stored intent, then submit
   // that intent. Every call names its account; nothing is rebuilt here.
@@ -990,6 +1043,12 @@ function registerIpc() {
     const unlockedAt = Date.now()
     setResults(results.map((r) => (shown.includes(r) ? { ...r, unseen: undefined, unlockedAt } : r)))
   })
+  handle(IPC.openNews, async (e, ids: string[]) => {
+    const items = news.state().items.filter((n) => ids.includes(n.id))
+    if (!items.length || lock.isLocked) return
+    await openNews(items, e.sender.id)
+  })
+  ipcMain.on(SEND.newsMute, (_e, muted: boolean) => news.mute(muted === true))
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
   handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))
 
@@ -1108,7 +1167,8 @@ function installTestHooks() {
     client: () => link.client,
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
-    resume: () => powerMonitor.emit('resume')
+    resume: () => powerMonitor.emit('resume'),
+    news: { log: news.log, click: () => news.openMissed() }
   }
   const auth: Authenticator = (reason) => {
     t.prompts.push(reason)
@@ -1142,6 +1202,17 @@ const PANEL_MENU: [PanelKind, string, string][] = [
 // The menu is shared by every window, just like the app lock.
 let deskCommands: Electron.MenuItem[] = []
 
+/** In a text field this takes back typing, elsewhere what the selected panel takes back (the renderer's undo.ts). */
+const undoItem = (what: 'undo' | 'redo', label: string, accelerator: string): MenuItemConstructorOptions => ({
+  label,
+  accelerator,
+  click: (_item, win) => {
+    if (!(win instanceof BrowserWindow)) return
+    win.webContents[what]()
+    win.webContents.send(EVT.undo, what)
+  }
+})
+
 function buildMenu() {
   const dev: MenuItemConstructorOptions[] = app.isPackaged ? [] : [
     { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }
@@ -1158,7 +1229,15 @@ function buildMenu() {
         { role: 'close' }
       ]
     },
-    { role: 'editMenu' },
+    {
+      label: 'Edit',
+      submenu: [
+        undoItem('undo', 'Undo', 'CmdOrCtrl+Z'),
+        undoItem('redo', 'Redo', 'Shift+CmdOrCtrl+Z'),
+        { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }
+      ]
+    },
     {
       id: 'panels',
       label: 'Panels',
@@ -1217,6 +1296,10 @@ app.whenReady().then(async () => {
   windows.restore()
   await linkBoot
 
+  powerMonitor.on('lock-screen', () => (screenLocked = true))
+  powerMonitor.on('unlock-screen', () => (screenLocked = false))
+  // in front again: the status bar has all of it
+  app.on('browser-window-focus', () => !lock.isLocked && news.seen())
   powerMonitor.on('resume', () => {
     // Sockets are usually dead after sleep; reconnect promptly.
     resumeAt = Date.now()

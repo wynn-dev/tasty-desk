@@ -1,0 +1,256 @@
+import { describe, expect, it } from 'vitest'
+import type { Order, OrderIntent, OrderLeg } from '@shared/types'
+import { EXPLAIN_MS, fullText, inOrder, isLate, lookForNews, newBook, noticeOf, ofFirst, type NewsBook } from '@shared/orderNews'
+
+const ACCT = '5WT00001'
+const T0 = Date.parse('2026-12-28T15:00:00Z')
+
+const leg = (action: OrderLeg['action'], symbol: string, quantity: number, fills: [number, number][] = [], instrumentType: OrderLeg['instrumentType'] = 'Equity'): OrderLeg => ({
+  action, symbol, quantity, instrumentType, fills: fills.map(([q, price]) => ({ quantity: q, price, time: new Date(T0 + 1000).toISOString() })), remainingQuantity: quantity - fills.reduce((a, [q]) => a + q, 0)
+})
+const order = (id: string, patch: Partial<Order> = {}): Order => ({
+  id, accountNumber: ACCT, status: 'Live', orderType: 'Limit', price: 480, priceEffect: 'Debit', timeInForce: 'Day', underlying: 'MSFT', legs: [leg('Buy to Open', 'MSFT', 100)],
+  cancellable: true, editable: true, receivedAt: new Date(T0 - 60_000).toISOString(), updatedAt: T0 + 1000, ...patch
+})
+const intent = (patch: Partial<OrderIntent>) => ({ id: 'i', accountNumber: ACCT, outcome: 'accepted', principal: { kind: 'device', id: 'd' }, summary: ['x'], warnings: [], createdAt: T0, updatedAt: T0, expiresAt: T0, ...patch }) as OrderIntent
+
+const SPY = (type: string, strike: number) => `SPY   261219${type}00${strike}000`
+
+/** One desk: looks at the orders again and again, and says what it told. */
+function desk(book: NewsBook = newBook('s')) {
+  const held = new Map<string, number>()
+  let now = T0
+  const at = (orders: Order[], intents: OrderIntent[] = [], later = 10) => {
+    now += later
+    const n = lookForNews(book, { accounts: [{ accountNumber: ACCT, accounts: [], positions: [], orders }], intents }, held, now)
+    return { calls: n.calls.map(fullText), wait: n.wait, changed: n.changed }
+  }
+  return { book, at, line: () => inOrder(book.line).map(fullText) }
+}
+/** One that has seen `orders` working. */
+function following(orders: Order[]) {
+  const d = desk()
+  expect(d.at(orders).calls).toEqual([])
+  return d
+}
+
+const stop = (fills: [number, number][], patch: Partial<Order> = {}) => order('7', { orderType: 'Stop', price: undefined, priceEffect: undefined, stopTrigger: 492.5, legs: [leg('Sell to Close', 'MSFT', 100, fills)], ...patch })
+
+describe('order news', () => {
+  it('says nothing of what was there when the account is first seen, and each later fill once', () => {
+    const d = desk()
+    expect(d.at([order('1', { status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] }), stop([])])).toMatchObject({ calls: [], changed: true })
+    const filled = [stop([[100, 492.1]], { status: 'Filled' })]
+    expect(d.at(filled).calls).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+    expect(d.at(filled)).toEqual({ calls: [], wait: 0, changed: false })
+    // the same after a restart, from what was saved
+    const again = desk(JSON.parse(JSON.stringify(d.book)))
+    expect(again.at(filled)).toEqual({ calls: [], wait: 0, changed: false })
+    expect(again.line()).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+  })
+
+  it('tells of an order it never saw working, but not of one that ended before the account was followed', () => {
+    const d = following([])
+    const bought = (time: number) => order(String(time), { status: 'Filled', legs: [{ ...leg('Buy to Open', 'MSFT', 5), fills: [{ quantity: 5, price: 480, time: new Date(time).toISOString() }] }] })
+    expect(d.at([bought(T0 + 5000), bought(T0 - 5000)]).calls).toEqual(['Bought 5 MSFT at 480.00'])
+  })
+
+  it('calls for the first part and for the end; fills in between only bring the line up to date', () => {
+    const d = following([stop([])])
+    expect(d.at([stop([[10, 492]])]).calls).toEqual(['Sold 10 of 100 MSFT at 492.00 · stop'])
+    expect(d.at([stop([[10, 492], [30, 491]])]).calls).toEqual([])
+    expect(d.line()).toEqual(['Sold 40 of 100 MSFT at 491.25 avg · stop'])
+    d.book.line = []
+    // clicked away: the next part does not bring it back
+    expect(d.at([stop([[10, 492], [40, 491]])]).calls).toEqual([])
+    expect(d.line()).toEqual([])
+    expect(d.at([stop([[10, 492], [90, 491]], { status: 'Filled' })]).calls).toEqual(['Sold 100 MSFT at 491.10 avg · stop'])
+  })
+
+  it('says what became of the rest', () => {
+    const part = (status: Order['status'], patch: Partial<Order> = {}) => stop([[40, 492.1]], { status, ...patch })
+    const d = following([stop([])])
+    d.at([part('Live')])
+    // held back a moment, in case a change or a cancel of the owner explains it
+    expect(d.at([part('Cancelled')])).toMatchObject({ calls: [], wait: EXPLAIN_MS })
+    expect(d.at([part('Cancelled')], [], EXPLAIN_MS).calls).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest cancelled'])
+    expect(d.at([part('Cancelled')], [], EXPLAIN_MS).calls).toEqual([])
+    // cancelled by the owner: known to them, so only the open line says it
+    const own = following([stop([])])
+    own.at([part('Live')])
+    expect(own.at([part('Cancelled')], [intent({ operation: 'cancel', targetOrderId: '7' })]).calls).toEqual([])
+    expect(own.line()).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest cancelled'])
+    // a last fill reported after the end is news
+    expect(own.at([stop([[100, 492.1]], { status: 'Filled' })]).calls).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+  })
+
+  it('says a rejection with its reason, an expiry without a call, and no market price as a limit', () => {
+    const d = following([order('1'), order('2'), order('3')])
+    const now = d.at([order('1', { status: 'Rejected', rejectReason: 'Insufficient buying power' }), order('2', { status: 'Expired' }), order('3', { orderType: 'Market', price: undefined, priceEffect: undefined, status: 'Rejected' })])
+    expect(now.calls).toEqual(['Rejected: Buy 100 MSFT · limit 480.00 · Insufficient buying power', 'Rejected: Buy 100 MSFT · market'])
+    expect(d.line()[2]).toBe('Expired: Buy 100 MSFT · limit 480.00')
+  })
+
+  it("is silent about the owner's own cancel from any device, not about an agent's or someone else's", () => {
+    const gone = [order('1', { status: 'Cancelled' })]
+    for (const [i, told] of [
+      [intent({ operation: 'cancel', targetOrderId: '1' }), false],
+      [intent({ operation: 'cancel', targetOrderId: '1', principal: { kind: 'agent', id: 'a' } }), true],
+      [intent({ operation: 'cancel', targetOrderId: '1', outcome: 'refused' }), true],
+      [intent({ operation: 'cancel', targetOrderId: '2' }), true]
+    ] as const) {
+      const d = following([order('1')])
+      d.at(gone, [i])
+      expect(d.at(gone, [i], EXPLAIN_MS).calls).toEqual(told ? ['Cancelled: Buy 100 MSFT · limit 480.00'] : [])
+    }
+  })
+
+  it('is silent when an order was changed for another, unless that one was rejected', () => {
+    const gone = order('1', { status: 'Cancelled' })
+    const d = following([order('1')])
+    expect(d.at([gone]).wait).toBe(EXPLAIN_MS)
+    d.at([gone, order('2', { replacesOrderId: '1', price: 481 })])
+    expect(d.at([gone, order('2', { replacesOrderId: '1', price: 481 })], [], EXPLAIN_MS)).toMatchObject({ calls: [], wait: 0 })
+    const lost = following([order('1')])
+    const both = [gone, order('2', { replacesOrderId: '1', price: 481, status: 'Rejected' })]
+    lost.at(both)
+    lost.at(both, [], EXPLAIN_MS)
+    expect(lost.line()).toEqual(['Cancelled: Buy 100 MSFT · limit 480.00', 'Rejected: Buy 100 MSFT · limit 481.00'])
+  })
+
+  it('tells a bracket by what filled, not by the exits that ended with it', () => {
+    const part = (id: string, tag: string, patch: Partial<Order>) => order(id, { complexOrderId: '88', complexOrderTag: `OTOCO::${tag}`, ...patch })
+    const entry = (patch: Partial<Order> = {}) => part('1', 'trigger-order', patch)
+    const profit = (patch: Partial<Order> = {}) => part('2', '1', { price: 500, priceEffect: 'Credit', legs: [leg('Sell to Close', 'MSFT', 100)], ...patch })
+    const loss = (patch: Partial<Order> = {}) => part('3', '2', { orderType: 'Stop', stopTrigger: 470, price: undefined, legs: [leg('Sell to Close', 'MSFT', 100)], ...patch })
+    const bought = entry({ status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] })
+    const d = following([entry(), profit(), loss()])
+    expect(d.at([bought, profit(), loss()]).calls).toEqual(['Bought 100 MSFT at 480.00'])
+    const won = [bought, profit({ status: 'Filled', legs: [leg('Sell to Close', 'MSFT', 100, [[100, 500.25]])] }), loss({ status: 'Cancelled' })]
+    expect(d.at(won).calls).toEqual(['Sold 100 MSFT at 500.25 · take profit'])
+    expect(d.at(won, [], EXPLAIN_MS).calls).toEqual([])
+    // the entry never filled: one line, not three
+    const never = following([entry(), profit(), loss()])
+    const ended = [entry({ status: 'Expired' }), profit({ status: 'Cancelled' }), loss({ status: 'Cancelled' })]
+    never.at(ended)
+    never.at(ended, [], EXPLAIN_MS)
+    expect(never.line()).toEqual(['Expired: Buy 100 MSFT · limit 480.00'])
+    // an exit cancelled while the position is open is news: it is not protected any more
+    const bare = following([bought, profit(), loss()])
+    bare.at([bought, profit(), loss({ status: 'Cancelled' })])
+    expect(bare.at([bought, profit(), loss({ status: 'Cancelled' })], [], EXPLAIN_MS).calls).toEqual(['Cancelled: Sell 100 MSFT · stop 470.00'])
+  })
+
+  it('tells of an exit cancelled elsewhere whenever its bracket still needs it', () => {
+    const part = (id: string, tag: string | undefined, patch: Partial<Order>) => order(id, { complexOrderId: '88', complexOrderTag: tag, ...patch })
+    const bought = (tag?: string, patch: Partial<Order> = {}) => part('1', tag, { status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])], ...patch })
+    const profit = (fills: [number, number][] = [], patch: Partial<Order> = {}) => part('2', 'OTOCO::order', { price: 500, priceEffect: 'Credit', legs: [leg('Sell to Close', 'MSFT', 100, fills)], ...patch })
+    const loss = (patch: Partial<Order> = {}) => part('3', 'OTOCO::order', { orderType: 'Stop', stopTrigger: 470, price: undefined, legs: [leg('Sell to Close', 'MSFT', 100)], ...patch })
+    const after = (was: Order[], is: Order[]) => {
+      const d = following(was)
+      d.at(is)
+      d.at(is, [], EXPLAIN_MS)
+      return d.line()
+    }
+    const gone = 'Cancelled: Sell 100 MSFT · stop 470.00'
+    const off = { status: 'Cancelled' } as const
+    // the other exit filled in part: the rest has no stop any more
+    expect(after([bought('OTOCO::trigger-order'), profit(), loss()], [bought('OTOCO::trigger-order'), profit([[30, 500]]), loss(off)])).toEqual(expect.arrayContaining([gone, 'Sold 30 of 100 MSFT at 500.00 · take profit']))
+    // the entry's own fill explains nothing, whatever it is tagged, also when only its side tells
+    for (const tag of ['OTOCO::order', 'OTOCO', undefined]) expect(after([bought(tag), profit(), loss()], [bought(tag), profit(), loss(off)])).toEqual([gone])
+    const future = (o: Order, action: OrderLeg['action']) => ({ ...o, complexOrderTag: undefined, legs: o.legs.map((l) => ({ ...l, action })) })
+    expect(after([future(bought(), 'Buy'), future(loss(), 'Sell')], [future(bought(), 'Buy'), future(loss(off), 'Sell')])).toEqual([gone])
+    // nor does an entry that was changed for the one that filled
+    const changed = [part('1', 'OTOCO::trigger-order', off), bought('OTOCO::trigger-order', { id: '4', replacesOrderId: '1' }), profit()]
+    expect(after([...changed, loss()], [...changed, loss(off)])).toEqual([gone])
+    // of two that cancel each other without an entry, either's fill says it, whichever way they trade
+    const either = [order('5', { complexOrderId: '9', complexOrderTag: 'OCO::order' }), order('6', { complexOrderId: '9', complexOrderTag: 'OCO::order', legs: [leg('Sell to Open', 'MSFT', 100)] })]
+    expect(after(either, [{ ...either[0], status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] }, { ...either[1], ...off }])).toEqual(['Bought 100 MSFT at 480.00'])
+  })
+
+  it('opens the order the line names first, with the others of its account only', () => {
+    const other = '5WT00002'
+    const of = (accountNumber: string, id: string, patch: Partial<Order> = {}) => order(id, { accountNumber, ...patch })
+    const filled = { status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] } as const
+    const book = newBook('s')
+    const look = (mine: Order[], theirs: Order[], now: number) => lookForNews(book, { accounts: [[ACCT, mine] as const, [other, theirs] as const].map(([accountNumber, orders]) => ({ accountNumber, accounts: [], positions: [], orders })), intents: [] }, new Map(), now)
+    look([of(ACCT, '1'), of(ACCT, '3')], [of(other, '2')], T0)
+    look([of(ACCT, '1', { status: 'Rejected' }), of(ACCT, '3', { ...filled, legs: [...filled.legs] })], [of(other, '2', { ...filled, legs: [...filled.legs] })], T0 + 10)
+    expect(inOrder(book.line)[0].id).toBe(`${ACCT}:1`)
+    expect(ofFirst(book.line).map((n) => n.id)).toEqual([`${ACCT}:1`, `${ACCT}:3`])
+  })
+
+  it('names a spread with its net price, part of it too, and every leg of one without a name', () => {
+    const vertical = (n: number, status: Order['status'] = 'Live') => order('1', { underlying: 'SPY', price: 1.2, priceEffect: 'Credit', status, legs: [
+      leg('Sell to Open', SPY('P', 600), 2, n ? [[n, 3.3]] : [], 'Equity Option'), leg('Buy to Open', SPY('P', 590), 2, n ? [[n, 2.05]] : [], 'Equity Option')
+    ] })
+    const d = following([vertical(0)])
+    expect(d.at([vertical(1)]).calls).toEqual(['Sold 1 of 2 SPY 12/19/26 590/600P vertical at 1.25 CR'])
+    expect(d.at([vertical(2, 'Filled')]).calls).toEqual(['Sold 2 SPY 12/19/26 590/600P vertical at 1.25 CR'])
+    // legs that filled unevenly have no net price
+    const uneven = vertical(0)
+    uneven.legs[0] = leg('Sell to Open', SPY('P', 600), 2, [[1, 3.3]], 'Equity Option')
+    expect(following([vertical(0)]).at([uneven]).calls).toEqual(['Sold 1 of 2 SPY 12/19/26 600P / Bought 0 of 2 SPY 12/19/26 590P'])
+    const off = following([vertical(0)])
+    expect(off.at([vertical(0, 'Rejected')]).calls).toEqual(['Rejected: Sell 2 SPY 12/19/26 590/600P vertical · limit 1.20 CR'])
+  })
+
+  it('says a corrected price in the line only, and never takes a known one back', () => {
+    const at = (price?: number) => [stop([], { status: 'Filled', legs: [{ ...leg('Sell to Close', 'MSFT', 100), fills: price ? [{ quantity: 100, price }] : [{ quantity: 100 }] }] })]
+    const d = following([stop([])])
+    expect(d.at(at()).calls).toEqual(['Sold 100 MSFT · stop'])
+    expect(d.at(at(492.1)).calls).toEqual([])
+    expect(d.line()).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+    d.at(at())
+    expect(d.at(at(492.1)).changed).toBe(false)
+    d.book.line = []
+    expect(d.at(at(492.15)).calls).toEqual([])
+    expect(d.line()).toEqual(['Sold 100 MSFT at 492.15 · stop · price corrected, was 492.10'])
+  })
+
+  it('waits for tastytrade to agree with itself', () => {
+    const d = following([stop([])])
+    expect(d.at([stop([[100, 492.1]], { status: 'Filled', uncertain: 'quantity' })]).calls).toEqual([])
+    expect(d.at([stop([[100, 492.1]], { status: 'Filled' })]).calls).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+  })
+
+  it('tells what ended over a weekend from the action that sent it, without a price nobody knows', () => {
+    const sent = (status: string, filledQuantity: number) => intent({ operation: 'place', broker: { orderId: '7', orders: [{ id: '7', status, filledQuantity, quantity: 100, updatedAt: T0 + 5000 }] } })
+    const d = following([stop([])])
+    expect(d.at([], [sent('Live', 0)]).calls).toEqual([])
+    expect(d.at([], [sent('Filled', 100)]).calls).toEqual(['Sold 100 MSFT · stop'])
+    expect(d.at([], [sent('Filled', 100)])).toMatchObject({ calls: [], changed: false })
+    // sent elsewhere: nothing is known, so nothing is said
+    expect(following([stop([])]).at([]).calls).toEqual([])
+    // and it is forgotten after a week
+    d.at([], [], 8 * 86_400_000)
+    expect(d.book.orders).toEqual({})
+  })
+
+  it('takes an order number given out again for another order', () => {
+    const d = following([stop([[100, 492.1]], { status: 'Filled' })])
+    const again = (patch: Partial<Order> = {}) => stop([], { receivedAt: new Date(T0 + 3_600_000).toISOString(), ...patch })
+    d.at([again()])
+    expect(d.at([again({ status: 'Filled', legs: [leg('Sell to Close', 'MSFT', 100, [[100, 480]])] })]).calls).toEqual(['Sold 100 MSFT at 480.00 · stop'])
+  })
+
+  it('calls an order it cannot name by its number', () => {
+    const d = following([order('1'), order('2')])
+    expect(d.at([order('1', { status: 'Filled', legs: [{ ...leg('Buy to Open', 'MSFT', 1), action: undefined }] }), order('2', { status: 'Rejected', legs: [] })]).calls).toEqual(['Order #1 filled', 'Rejected: order #2'])
+  })
+
+  it('puts no account and no reason in a notification, and one title over several', () => {
+    const d = following(['1', '2', '3', '4', '5', '6'].map((id) => order(id)))
+    d.at([
+      order('1', { status: 'Rejected', rejectReason: `Account ${ACCT} is restricted` }),
+      ...['2', '3', '4', '5'].map((id) => order(id, { status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] })),
+      stop([[100, 492.1]], { status: 'Filled', id: '6' })
+    ])
+    const n = noticeOf(d.book.line)
+    expect(n).toEqual({ title: 'Rejected: Buy 100 MSFT · limit 480.00', body: 'Sold 100 MSFT at 492.10 · stop\nBought 100 MSFT at 480.00\nBought 100 MSFT at 480.00\nand 2 more' })
+    expect(JSON.stringify(n)).not.toContain(ACCT)
+    expect(noticeOf([d.book.line.find((x) => x.orderId === '6')!])).toEqual({ title: 'Sold 100 MSFT at 492.10', body: 'Stop' })
+    expect(isLate(d.book.line[0])).toBe(false)
+    expect(isLate({ ...d.book.line[0], told: T0 + 3_600_000 })).toBe(true)
+  })
+})

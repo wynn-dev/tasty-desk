@@ -14,15 +14,16 @@ import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
-import { Icon, PanelLink } from './components/common'
+import { Icon, PanelId, PanelLink } from './components/common'
 import { LockScreen } from './components/LockScreen'
 import { LookDialog } from './components/LookDialog'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
 import { returnTo } from './dockLayout'
-import { lockBox, setLinked, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
+import { lockBox, setLinked, showOrdersBox, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
+import { lastSetup } from './panels/chart/setup'
 import { OptionChain } from './panels/OptionChain'
 import { Orders } from './panels/Orders'
 import { OrderTicket } from './panels/OrderTicket'
@@ -101,9 +102,11 @@ function makeHost(kind: PanelKind): FunctionComponent<IDockviewPanelProps<BasePa
     return (
       <div data-panel={kind} style={{ display: 'contents' }}>
         <PanelBoundary>
-          <PanelLink.Provider value={params.link}>
-            <Inner params={params} update={update} setTitle={setTitle} />
-          </PanelLink.Provider>
+          <PanelId.Provider value={props.api.id}>
+            <PanelLink.Provider value={params.link}>
+              <Inner params={params} update={update} setTitle={setTitle} />
+            </PanelLink.Provider>
+          </PanelId.Provider>
         </PanelBoundary>
       </div>
     )
@@ -119,11 +122,13 @@ let panelSeq = 0
 const newPanelId = (kind: string) => `${kind}-${Date.now().toString(36)}-${(panelSeq++).toString(36)}`
 
 function addPanel(api: DockviewApi, seed: PanelSeed, position?: Parameters<DockviewApi['addPanel']>[0]['position']) {
+  // a panel from another window brings its params, `kind` with them; a new chart is set up as the last one was
+  const fresh = seed.component === 'chart' && !seed.params?.kind ? { setup: lastSetup.current } : undefined
   return api.addPanel({
     id: newPanelId(seed.component),
     component: seed.component,
     title: seed.title ?? PANELS[seed.component].title,
-    params: { link: 'red', ...seed.params, kind: seed.component },
+    params: { link: 'red', ...fresh, ...seed.params, kind: seed.component },
     position
   })
 }
@@ -332,6 +337,20 @@ export function App({ init }: { init: DesktopInit }) {
         const api = apiRef.current
         if (!api || lockBox.get()?.locked) return
         addPanel(api, seed, api.activeGroup ? { referenceGroup: api.activeGroup, direction: 'within' } : undefined)
+      }),
+    []
+  )
+
+  // Order news was clicked: the Orders panel in view, or else any, or else a new one shows its orders.
+  useEffect(
+    () =>
+      tasty.on('showOrders', (to) => {
+        const api = apiRef.current
+        if (!api || lockBox.get()?.locked) return
+        const all = api.panels.filter((p) => p.api.component === 'orders')
+        const panel = all.find((p) => p.api.isVisible) ?? all[0] ?? addPanel(api, { component: 'orders' }, api.activeGroup ? { referenceGroup: api.activeGroup, direction: 'within' } : undefined)
+        panel.api.setActive()
+        showOrdersBox.set({ ...to, panelId: panel.id })
       }),
     []
   )

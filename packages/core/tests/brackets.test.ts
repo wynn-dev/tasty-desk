@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { bracketExits, sameNotice, type BracketFacts } from '../src/brackets'
+import { bracketExits, exitResult, sameNotice, type BracketFacts } from '../src/brackets'
 import { isDone, namedLeg } from '../src/orderStatus'
 import { keepTakenOn } from '../src/replaced'
-import type { IntentBrokerOrder, Order, OrderIntent } from '../src/types'
+import type { IntentBrokerOrder, LegAction, Order, OrderIntent, OrderRequest } from '../src/types'
 
 // A bracket of 10 MSFT: entry 1, take profit 2, stop loss 3. What takes the place of one is numbered from 4.
 interface Is {
@@ -393,4 +393,40 @@ it('a bracket is over when none of its orders works, and all of them are known',
   expect(over(entry('Filled'), tp('Rejected'), sl('Rejected'))).toBe(true)
   // until its fill is reported after all
   expect(look([entry('Cancelled')])).toMatchObject({ over: true, filled: false })
+})
+
+describe('exitResult: what an exit makes against the entry price', () => {
+  const entry = (action: LegAction, quantity: number, price: number | undefined, extra: Partial<OrderRequest> = {}): OrderRequest => ({ orderType: 'Limit', timeInForce: 'Day', price, legs: [{ instrumentType: 'Equity', symbol: 'X', quantity, action }], ...extra })
+  const cases: [string, OrderRequest, number, number, number, number][] = [
+    ['stock long, target', entry('Buy to Open', 100, 280), 300, 1, 2000, 0.0714],
+    ['stock long, stop', entry('Buy to Open', 100, 280), 271, 1, -900, -0.0321],
+    ['stock short, target', entry('Sell to Open', 100, 280), 270, 1, 1000, 0.0357],
+    ['stock short, stop', entry('Sell to Open', 100, 280), 285, 1, -500, -0.0179],
+    ['part of a share', entry('Buy to Open', 0.5, 280), 300, 1, 10, 0.0714],
+    ['option long', entry('Buy to Open', 3, 1.2), 2.4, 100, 360, 1],
+    ['option sold', entry('Sell to Open', 2, 4.5), 9, 100, -900, -1],
+    ['/ES long', entry('Buy', 1, 6800), 6810.25, 50, 512.5, 0.0015],
+    ['/ES short', entry('Sell', 2, 6800), 6790, 50, 1000, 0.0015],
+    ['/ZB in 1/32', entry('Buy', 1, 118.5), 118.53125, 1000, 31.25, 0.0003],
+    ['option on /ES', entry('Buy to Open', 1, 20), 15, 50, -250, -0.25],
+    ['stop limit entry: from its limit', entry('Buy to Open', 10, 101, { orderType: 'Stop Limit', stopTrigger: 100 }), 111, 1, 100, 0.099],
+    ['stop entry: from its trigger', entry('Buy to Open', 10, undefined, { orderType: 'Stop', stopTrigger: 100 }), 110, 1, 100, 0.1]
+  ]
+  it.each(cases)('%s', (_n, order, exit, multiplier, dollars, part) => {
+    const r = exitResult(order, exit, multiplier)!
+    expect(r.dollars).toBe(dollars)
+    expect(r.part).toBeCloseTo(part, 4)
+  })
+
+  it('is nothing when any of it is not known', () => {
+    const order = entry('Buy to Open', 100, 280)
+    expect(exitResult(order, 300, undefined)).toBeUndefined()
+    expect(exitResult(order, undefined, 1)).toBeUndefined()
+    expect(exitResult(order, NaN, 1)).toBeUndefined()
+    expect(exitResult(entry('Buy to Open', 100, undefined), 300, 1)).toBeUndefined()
+    expect(exitResult(entry('Buy to Open', 0, 280), 300, 1)).toBeUndefined()
+    expect(exitResult({ ...order, orderType: 'Market' }, 300, 1)).toBeUndefined()
+    expect(exitResult({ ...order, orderType: 'Stop' }, 300, 1)).toBeUndefined()
+    expect(exitResult({ ...order, legs: [order.legs[0]!, order.legs[0]!] }, 300, 1)).toBeUndefined()
+  })
 })

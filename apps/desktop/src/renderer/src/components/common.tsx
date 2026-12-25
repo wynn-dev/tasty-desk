@@ -98,6 +98,8 @@ export const PriceCell = memo(function PriceCell({
 
 /** The link color of the panel a component is in. */
 export const PanelLink = createContext<LinkColor>('none')
+/** The id of the panel a component is in. */
+export const PanelId = createContext('')
 
 /** Group ids are stored in layouts; "blue" keeps its id but is drawn, and named, white. */
 const linkName = (c: LinkColor) => (c === 'blue' ? 'white' : c)
@@ -355,7 +357,10 @@ const ICONS: Record<string, string> = {
   check: 'M3.5 8.5l3 3 6-7',
   stop: 'M4 4h8v8H4z',
   lock: 'M4 7.5h8v6H4zM5.75 7.5V5.25a2.25 2.25 0 0 1 4.5 0V7.5',
+  sound: 'M2.5 6v4h2.5l3.5 3V3L5 6zM10.75 6.25a2.5 2.5 0 0 1 0 3.5M12.5 4.25a5.3 5.3 0 0 1 0 7.5',
+  soundoff: 'M2.5 6v4h2.5l3.5 3V3L5 6zM11 6.25l3.5 3.5M14.5 6.25L11 9.75',
   // chart tools
+  latest: 'M3.5 4l4 4-4 4M8.5 4l4 4-4 4',
   cursor: 'M4.5 2.5v10l2.6-2.4 1.8 4 1.5-.7-1.8-3.9h3.4z',
   trend: 'M4 12l8-8M2.5 11.5h2v2h-2zM11.5 2.5h2v2h-2z',
   ray: 'M4 12l9.5-9.5M2.5 11.5h2v2h-2z',

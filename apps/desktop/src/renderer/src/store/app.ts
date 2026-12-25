@@ -1,11 +1,12 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import { workingOrders } from '@tasty-desk/core/replaced'
-import type { Freshness, LockState } from '@shared/desktop'
+import type { Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { OrderResult } from '@shared/results'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
 import { showLook } from '../look'
+import { playNewsSound } from '../sound'
 import { Box } from './box'
 import { keepUnchanged } from './keep'
 import { resubscribeAll, seedQuotes } from './quotes'
@@ -25,6 +26,10 @@ export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
 export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
 /** what came of everything sent from this app (main keeps it) */
 export const resultsBox = new Box<OrderResult[]>([])
+/** fills, rejections and ends told and not clicked yet */
+export const newsBox = new Box<NewsState>({ items: [], muted: false })
+/** the orders one Orders panel of this window is to bring into view */
+export const showOrdersBox = new Box<(OrdersToShow & { panelId: string }) | null>(null)
 /** results a ticket or a cancel dialog is showing by itself, by id */
 const heldBox = new Box<readonly string[][]>([])
 /** sends that are being tried again and can still be given up, by intent id */
@@ -162,6 +167,8 @@ export async function initAppStores() {
   tasty.on('agentStatus', afterSnapshot(showAgent))
   tasty.on('intent', (i) => putIntent(i))
   tasty.on('results', afterSnapshot((r) => resultsBox.set(r)))
+  tasty.on('news', afterSnapshot((n) => newsBox.set(n)))
+  tasty.on('newsSound', playNewsSound)
   tasty.on('waiting', (ids) => waitingBox.set(ids))
   tasty.on('linkPick', countPick)
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
@@ -186,6 +193,7 @@ export async function initAppStores() {
   lockBox.set(boot.lock)
   freshnessBox.set(boot.freshness)
   resultsBox.set(boot.results)
+  newsBox.set(boot.news)
   unsavedBox.set(boot.unsaved)
   watchlistsBox.set(boot.watchlists)
   if (boot.agent) showAgent(boot.agent)
@@ -224,6 +232,7 @@ export function useWorkingOrders(): Order[] {
   }, [orders, intents])
 }
 export const useResults = () => resultsBox.use()
+export const useNews = () => newsBox.use()
 export const useHeld = () => heldBox.use()
 
 /** While mounted, the caller shows what came of these (intent ids, or ids asked with), so the app's results do not. */

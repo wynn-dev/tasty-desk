@@ -1,6 +1,6 @@
 // A simulator server for the desktop's orderResults.spec.ts, where nothing fills
 // by itself: a cancel fills five of its ten first, and each line on stdin is a
-// later report: `more` of one more fill of that order, `fill` or `reject` of the
+// later report: `more` of one more fill of that order, `part` of a third of the one that works, `fillAll` of all that do, `fill` or `reject` of the
 // one that still works (`reject Stop`: the one of that type), `short` a report of
 // it without its price, `elsewhere` that one (`elsewhere Stop`) or all orders
 // (`elsewhere all`) were cancelled on tastytrade's own site, `moveStop` or
@@ -40,6 +40,11 @@ try {
       console.log(JSON.stringify(command))
       continue
     }
+    if (command === 'fillAll') {
+      for (const o of sim.allOrders()) if (o.status === 'Live') sim.fillNow(o.id)
+      console.log(JSON.stringify(command))
+      continue
+    }
     if (command === 'moveStop' || command === 'moveEntry') {
       const [type, changes] = command === 'moveStop' ? ['Stop', { 'time-in-force': 'GTC', 'stop-trigger': '295' }] : ['Limit', { 'time-in-force': 'Day', price: '550', 'price-effect': 'Debit' }]
       const order = sim.allOrders().find((o) => o.status === 'Live' && o['order-type'] === type)!
@@ -76,7 +81,7 @@ try {
     else if (command === 'reject') {
       ;(order as any)['reject-reason'] = 'Exchange closed'
       ;(sim as any).setStatus(order, 'Rejected')
-    } else sim.fillNow(order.id, command === 'more' ? 0.2 : 1)
+    } else sim.fillNow(order.id, command === 'more' ? 0.2 : command === 'part' ? 0.3 : 1)
     console.log(JSON.stringify(command === 'more' ? order.legs[0]!['remaining-quantity'] : order.status))
   }
 } finally {

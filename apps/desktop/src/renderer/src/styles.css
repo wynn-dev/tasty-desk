@@ -1410,6 +1410,13 @@ td.clickable:hover {
   font-size: 11px;
   pointer-events: none; /* an order line under it can still be dragged */
 }
+/* in the corner under the price axis and beside the time axis, where the chart draws nothing */
+.to-latest {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+}
 .chart-text-edit {
   position: absolute;
   top: 40%;
@@ -1935,6 +1942,48 @@ select.sell,
   color: var(--text);
   gap: 6px;
 }
+.either {
+  display: grid;
+}
+.either > * {
+  grid-area: 1 / 1;
+}
+.either > .unseen {
+  visibility: hidden;
+}
+/* one exit a line: its name, its box, what it is worth */
+.form-grid.exits {
+  grid-template-columns: max-content minmax(64px, 96px) minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: center;
+}
+.exits > div,
+.form-grid.exits label {
+  display: contents;
+}
+/* each in its own column: an exit without a worth leaves its cell empty */
+.exits label > span {
+  grid-column: 1;
+}
+.exits label > input {
+  grid-column: 2;
+}
+.exits .exit-worth {
+  grid-column: 3;
+}
+.exit-worth {
+  font-variant-numeric: tabular-nums;
+}
+/* no room beside the box: under it */
+@container (max-width: 300px) {
+  .form-grid.exits {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+  .exits .exit-worth {
+    grid-column: 1 / -1;
+    text-align: right;
+  }
+}
 dl.facts {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -2165,7 +2214,7 @@ td.status-contingent {
 .statusbar > :is(.clock, .perf) {
   flex-shrink: 1e12;
 }
-.statusbar > .lock-btn {
+.statusbar > :is(.lock-btn, .sound-btn) {
   flex: none;
 }
 .statusbar > .note {
@@ -2569,8 +2618,11 @@ body:has(.app.locked) .modal-backdrop {
   padding: 0 4px;
   font-size: 10px;
 }
-.statusbar .lock-btn {
+.statusbar :is(.lock-btn, .sound-btn) {
   padding: 0 4px;
+}
+.statusbar .sound-btn {
+  margin-right: -5px; /* a pair with Lock */
 }
 
 /* a dot says "connected"; anything else keeps its name */
@@ -2588,6 +2640,18 @@ body:has(.app.locked) .modal-backdrop {
     display: none;
   }
 }
+/* beside a result it only says how many there are */
+@media (max-width: 1400px) {
+  .statusbar:has(.order-results.some) .order-news {
+    & .news-parts,
+    & .news-more {
+      display: none;
+    }
+    & .news-brief {
+      display: block;
+    }
+  }
+}
 /* and a dot that is fine is not missed */
 @media (max-width: 1000px) {
   .statusbar:has(.order-results.some) .conn-connected {
@@ -2601,6 +2665,23 @@ body:has(.app.locked) .modal-backdrop {
   }
   .statusbar:has(.order-results.some) {
     column-gap: 8px;
+  }
+}
+/* side, size and symbol of order news are read before a look is chosen; the account keeps its number */
+@media (max-width: 800px) {
+  .statusbar:has(.order-news button) {
+    & .look-btn {
+      display: none;
+    }
+    & > .acct-select {
+      max-width: 104px;
+    }
+  }
+}
+/* READ-ONLY beside a result keeps its room before the order sound's button does */
+@media (max-width: 1200px) {
+  .statusbar:has(.order-results.some):has(> .badge.warn) .sound-btn {
+    display: none;
   }
 }
 /* nothing is sent while OFFLINE, READ-ONLY or not */
@@ -2979,6 +3060,88 @@ body:has(.app.locked) .modal-backdrop {
   padding: 6px 10px;
   text-align: left;
   white-space: normal;
+}
+/*
+ * Order news, at the right end of what the bar has to say. After the clock it is
+ * the first to give way: its parts go whole, from the end, and its words last.
+ */
+.statusbar > .order-news {
+  flex: 0 1e10 auto;
+  display: flex;
+  min-width: 0;
+}
+.statusbar > .order-news:empty {
+  display: none;
+}
+.statusbar > .order-news:not(:empty) {
+  min-width: 52px;
+}
+.order-news button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 18px;
+  padding: 0 7px;
+  border: 0;
+  border-left: 3px solid var(--mark);
+  border-radius: var(--radius);
+  background: var(--on-tint);
+  color: var(--text);
+}
+.order-news button:hover:not(:disabled) {
+  background: var(--on-tint);
+  color: var(--text-strong);
+  filter: brightness(1.25);
+}
+.order-news button:focus-visible {
+  outline-offset: -1px;
+}
+.news-fill {
+  --mark: var(--accent);
+}
+.news-rejected {
+  --mark: var(--down);
+}
+.news-ended {
+  --mark: var(--muted);
+}
+.news-parts {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: 16px;
+  line-height: 16px;
+  overflow: hidden;
+  white-space: pre;
+}
+.news-parts > * {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.news-words,
+.news-price {
+  color: var(--text-strong);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.news-more {
+  flex: none;
+  margin-left: 7px;
+}
+.news-brief {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .order-news button.new {
+    --tint: var(--on-tint);
+    animation: result-new 1.6s ease-out;
+  }
+}
+/* the row a click on it leads to */
+.grid tr.lit > td {
+  background: var(--accent-dim);
 }
 /*
  * What came of the orders sent, in the middle of the status bar: the newest on

@@ -109,6 +109,20 @@ export function roundToTick(price: number, tick = 0.01): number {
   return Number((Math.round(price / tick) * tick).toFixed(decimalsIn(tick)))
 }
 
+/**
+ * A price moved by whole ticks, never below zero. `tickAt` is the tick at a
+ * price: tables have tiers (0.05 below $3, 0.10 above), so every step looks
+ * its own up, a step down in the tier below.
+ */
+export function stepPrice(price: number, steps: number, tickAt: (price: number) => number): number {
+  for (let i = Math.abs(steps); i > 0; i--) {
+    const tick = tickAt(price)
+    const by = steps > 0 ? tick : tickAt(Math.max(0, price - tick / 2) - 1e-9)
+    price = Math.max(0, roundToTick(price + Math.sign(steps) * by, by))
+  }
+  return price
+}
+
 const OPTION_TYPES = new Set<InstrumentType>(['Equity Option', 'Future Option'])
 const WHOLE_TYPES = new Set<InstrumentType>(['Equity Option', 'Future Option', 'Future'])
 /** Contracts trade whole; shares and coins also in parts. */

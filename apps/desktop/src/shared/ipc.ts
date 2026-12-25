@@ -26,7 +26,7 @@ import type { WatchlistEdit, WatchlistsView } from './watchlists'
 import type { CancelItem, CancelTarget } from './cancels'
 import type { Look } from './looks'
 import type { OrderResult } from './results'
-import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
+import type { DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
 /** invoke() channels: renderer -> main request/response */
@@ -59,6 +59,7 @@ export const IPC = {
   recheckIntent: 'intent:recheck',
   acknowledgeIntent: 'intent:acknowledge',
   dismissResults: 'intent:dismissResults',
+  openNews: 'news:open',
   remoteWatchlists: 'wl:remote',
   editWatchlists: 'wl:edit',
   linkGet: 'link:get',
@@ -75,6 +76,7 @@ export const IPC = {
 /** send() channels: renderer -> main fire-and-forget */
 export const SEND = {
   resultsShown: 'intent:resultsShown',
+  newsMute: 'news:mute',
   quoteSub: 'md:sub',
   quoteUnsub: 'md:unsub',
   candleSub: 'md:candleSub',
@@ -109,6 +111,7 @@ export const EVT = {
   settings: 'settings:update',
   look: 'look:update',
   addPanel: 'win:addPanel',
+  undo: 'win:undo',
   dockLayout: 'win:dockLayout',
   windowVisible: 'win:visible',
   fullScreen: 'win:fullScreen',
@@ -122,6 +125,9 @@ export const EVT = {
   unsaved: 'state:unsaved',
   intent: 'intent:update',
   results: 'intent:results',
+  news: 'news:update',
+  newsSound: 'news:sound',
+  showOrders: 'win:showOrders',
   waiting: 'intent:waiting',
   alarm: 'server:alarm',
   metrics: 'an:metrics',
@@ -203,6 +209,10 @@ export interface TastyApi {
   /** These results were seen: this app shows them nowhere any more. By intent id, or the id a quick send asked with. */
   dismissResults(ids: string[]): Promise<void>
   resultsShown(ids: string[]): void
+  /** Clicked: this order news leaves the line in every window, and a window with an Orders panel shows its orders. */
+  openNews(ids: string[]): Promise<void>
+  /** No sound for order news on this computer. */
+  muteNews(muted: boolean): void
 
   /** The owner's lists at tastytrade, to import. */
   remoteWatchlists(): Promise<Watchlist[]>
@@ -259,6 +269,8 @@ export interface TastyApi {
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
   /** the dock layout saved for the screens that are back */
   on(evt: 'dockLayout', cb: (layout: unknown) => void): () => void
+  /** Edit > Undo or Redo, for what is not text */
+  on(evt: 'undo', cb: (what: 'undo' | 'redo') => void): () => void
   on(evt: 'windowVisible', cb: (visible: boolean) => void): () => void
   on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void
   on(evt: 'agentApproval', cb: (p: AgentApproval) => void): () => void
@@ -270,6 +282,10 @@ export interface TastyApi {
   on(evt: 'unsaved', cb: (unsaved: boolean) => void): () => void
   on(evt: 'intent', cb: (p: OrderIntent) => void): () => void
   on(evt: 'results', cb: (p: OrderResult[]) => void): () => void
+  on(evt: 'news', cb: (p: NewsState) => void): () => void
+  /** to one window: play the sound of order news */
+  on(evt: 'newsSound', cb: () => void): () => void
+  on(evt: 'showOrders', cb: (p: OrdersToShow) => void): () => void
   /** the sends that stopSends can still give up */
   on(evt: 'waiting', cb: (ids: string[]) => void): () => void
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void

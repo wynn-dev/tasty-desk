@@ -77,6 +77,34 @@ export function visibleChainColumns(chosen: readonly ChainColumnId[], sideWidth:
 /** An expiration's identity within its chain (SPX and SPXW can share a date). */
 export const expirationKey = (e: Pick<ChainExpiration, 'date' | 'root'>) => `${e.date}|${e.root ?? ''}`
 
+/** An expiration someone picked. The kind and settlement tell apart two on one date (SPX and SPXW) under a symbol with other roots. */
+export interface ExpirationChoice {
+  /** its `expirationKey` */
+  key: string
+  kind?: ExpirationKind
+  settlement?: string
+}
+
+/**
+ * The expiration to show for a choice that may have been made under another symbol: the same one, else the same
+ * date, else the nearest date. Where a date has several, the one most like the choice: a monthly stays a monthly.
+ * Without a choice, or once its date has passed, the first that doesn't expire today.
+ */
+export function chosenExpiration(expirations: readonly ChainExpiration[], choice?: ExpirationChoice, now = Date.now()): ChainExpiration | undefined {
+  const later = expirations.filter((e) => e.dte > 0)
+  const first = later[0] ?? expirations[0]
+  if (!choice || !first) return first
+  const same = expirations.find((e) => expirationKey(e) === choice.key)
+  if (same) return same
+  const [date, root] = choice.key.split('|')
+  if (!(daysBetween(easternDateOf(now), date) >= 0)) return first
+  const like = (e: ChainExpiration) =>
+    ((e.kind ?? expirationKind(e.type)) === choice.kind ? 4 : 0) + (choice.settlement && e.settlement?.toUpperCase() === choice.settlement.toUpperCase() ? 2 : 0) + (e.root === root ? 1 : 0)
+  const on = expirations.filter((e) => e.date === date)
+  const away = (e: ChainExpiration) => Math.abs(daysBetween(date, e.date))
+  return (on.length ? on : later.length ? later : [...expirations]).reduce((a, b) => (away(b) - away(a) || like(a) - like(b)) < 0 ? b : a)
+}
+
 export interface ExpirationView {
   key: string
   date: string
@@ -261,6 +289,43 @@ export function chainMarks(positions: readonly Position[], orders: readonly Orde
         legs: legs.length
       })
     }
+  }
+  return out
+}
+
+/** What is held and working on one expiration. */
+export interface ExpirationMark {
+  /** contracts */
+  long: number
+  short: number
+  /** one of the positions is being read again */
+  stale: boolean
+  /** ids of the working orders with a leg that buys, and with one that sells */
+  buys: Set<string>
+  sells: Set<string>
+  /** one of the orders is not confirmed */
+  unconfirmed: boolean
+}
+
+/** The marks of the strikes, gathered by `expirationKey`; only expirations that have any. */
+export function expirationMarks(expirations: readonly ChainExpiration[], marks: ReadonlyMap<string, ChainMark>): Map<string, ExpirationMark> {
+  const out = new Map<string, ExpirationMark>()
+  if (!marks.size) return out
+  for (const e of expirations) {
+    let at: ExpirationMark | undefined
+    for (const s of e.strikes)
+      for (const m of [marks.get(s.call), marks.get(s.put)]) {
+        if (!m || (!m.quantity && !m.orders.length)) continue
+        at ??= { long: 0, short: 0, stale: false, buys: new Set(), sells: new Set(), unconfirmed: false }
+        if (m.quantity > 0) at.long += m.quantity
+        else at.short -= m.quantity
+        at.stale ||= !!m.stale
+        for (const o of m.orders) {
+          at[o.side === 'buy' ? 'buys' : 'sells'].add(o.id)
+          at.unconfirmed ||= o.unconfirmed
+        }
+      }
+    if (at) out.set(expirationKey(e), at)
   }
   return out
 }

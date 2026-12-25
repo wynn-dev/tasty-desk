@@ -4,6 +4,8 @@ import {
   DEFAULT_CHAIN_COLUMNS,
   chainLevels,
   chainMarks,
+  chosenExpiration,
+  expirationMarks,
   expirationViews,
   legMarksOn,
   normalizeChainColumns,
@@ -106,6 +108,46 @@ describe('expiration strip', () => {
   })
 })
 
+describe('the expiration chosen, under the next symbol', () => {
+  const on = (list: [date: string, dte: number, type: string, settlement: string, root: string][]) => list.map(([date, dte, type, settlement, root]) => ({ ...exp(date, type, settlement, root), dte }))
+  const spy = on([['2027-01-11', 0, 'Weekly', 'PM', 'SPY'], ['2027-01-12', 1, 'Weekly', 'PM', 'SPY'], ['2027-01-15', 4, 'Regular', 'PM', 'SPY'], ['2027-01-22', 11, 'Weekly', 'PM', 'SPY']])
+  const spx = on([['2027-01-11', 0, 'Weekly', 'PM', 'SPXW'], ['2027-01-15', 4, 'Regular', 'AM', 'SPX'], ['2027-01-15', 4, 'Weekly', 'PM', 'SPXW'], ['2027-01-22', 11, 'Weekly', 'AM', 'SPXO'], ['2027-01-22', 11, 'Weekly', 'PM', 'SPXW']])
+  const monthly = on([['2027-01-15', 4, 'Regular', 'PM', 'XYZ'], ['2027-02-19', 39, 'Regular', 'PM', 'XYZ']])
+  const es = on([['2027-01-13', 2, 'Weekly', 'PM', 'E2C'], ['2027-01-15', 4, 'Weekly', 'PM', 'EW3'], ['2027-01-20', 9, 'Weekly', 'PM', 'E3C'], ['2027-01-24', 13, 'Weekly', 'PM', 'E4A']])
+  const shown = (list: ChainExpiration[], choice?: Parameters<typeof chosenExpiration>[1]) => {
+    const e = chosenExpiration(list, choice, NOW)
+    return e && `${e.date} ${e.root}`
+  }
+
+  it('is the same date', () => {
+    expect(shown(spy, { key: '2027-01-22|QQQ', kind: 'W', settlement: 'PM' })).toBe('2027-01-22 SPY')
+    // today too, when it was picked
+    expect(shown(spy, { key: '2027-01-11|QQQ', kind: 'W', settlement: 'PM' })).toBe('2027-01-11 SPY')
+    expect(shown(es, { key: '2027-01-15|SPY', kind: 'M', settlement: 'PM' })).toBe('2027-01-15 EW3')
+  })
+
+  it('stays a monthly or a weekly where both share the date, and goes back to the very same one', () => {
+    expect(shown(spx, { key: '2027-01-15|SPY', kind: 'M', settlement: 'PM' })).toBe('2027-01-15 SPX')
+    expect(shown(spx, { key: '2027-01-15|AAPL', kind: 'W', settlement: 'PM' })).toBe('2027-01-15 SPXW')
+    expect(shown(spx, { key: '2027-01-22|AAPL', kind: 'W', settlement: 'PM' })).toBe('2027-01-22 SPXW')
+    expect(shown(spx, { key: '2027-01-15|SPXW', kind: 'W', settlement: 'PM' })).toBe('2027-01-15 SPXW')
+    expect(shown(spx, { key: '2027-01-15|SPXW' })).toBe('2027-01-15 SPXW')
+  })
+
+  it('is the nearest date otherwise, never one that expires today', () => {
+    expect(shown(monthly, { key: '2027-01-22|SPY', kind: 'W', settlement: 'PM' })).toBe('2027-01-15 XYZ')
+    expect(shown(monthly, { key: '2028-01-21|SPY', kind: 'M', settlement: 'PM' })).toBe('2027-02-19 XYZ')
+    expect(shown(spx, { key: '2027-01-12|SPY', kind: 'W', settlement: 'PM' })).toBe('2027-01-15 SPXW')
+    expect(shown(es, { key: '2027-01-22|SPY', kind: 'W', settlement: 'PM' })).toBe('2027-01-20 E3C')
+  })
+
+  it('is the first one to come without a choice, or when its date has passed', () => {
+    expect(shown(spy)).toBe('2027-01-12 SPY')
+    expect(shown(spy, { key: '2027-01-08|SPY', kind: 'W', settlement: 'PM' })).toBe('2027-01-12 SPY')
+    expect(shown([], { key: '2027-01-15|SPY' })).toBeUndefined()
+  })
+})
+
 describe('levels on strikes', () => {
   const strikes = [90, 95, 100, 105, 110].map((strike) => ({ strike }))
 
@@ -204,5 +246,24 @@ describe('marks on strikes', () => {
     const m = legMarksOn([l(95, 'call', 'buy', 1), l(100, 'call', 'sell', 2), l(105, 'call', 'buy', 1), l(105, 'call', 'sell', 1), l(100, 'put', 'buy', 1, 'far')], 'e')
     expect([...m]).toEqual([['C95', 1], ['C100', -2]])
     expect(legMarksOn([l(95, 'call', 'buy', 1)], undefined).size).toBe(0)
+  })
+})
+
+describe('marks on expirations', () => {
+  const at = (date: string, root: string, strikes: number[]): ChainExpiration => ({
+    ...exp(date, 'Weekly', 'PM', root),
+    strikes: strikes.map((strike) => ({ strike, call: `${root} ${date} C${strike}`, put: `${root} ${date} P${strike}`, callStreamer: '', putStreamer: '' }))
+  })
+  const list = [at('2027-01-15', 'SPX', [100, 105]), at('2027-01-15', 'SPXW', [100, 105]), at('2027-01-22', 'SPXW', [100])]
+  const order = (id: string, side: 'buy' | 'sell', unconfirmed = false) => ({ id, side, quantity: 1, type: 'Limit', tif: 'Day', status: 'Live', unconfirmed, legs: 2 })
+
+  it('gathers positions and orders of all strikes, apart for two roots on one date', () => {
+    const m = expirationMarks(list, new Map([
+      ['SPXW 2027-01-15 C100', { quantity: 3, orders: [order('1', 'buy')] }],
+      ['SPXW 2027-01-15 P105', { quantity: -2, stale: true, orders: [order('1', 'sell'), order('2', 'sell', true)] }],
+      ['SPXW 2027-01-22 C100', { quantity: 0, orders: [] }],
+      ['OTHER', { quantity: 9, orders: [] }]
+    ]))
+    expect([...m]).toEqual([['2027-01-15|SPXW', { long: 3, short: 2, stale: true, buys: new Set(['1']), sells: new Set(['1', '2']), unconfirmed: true }]])
   })
 })

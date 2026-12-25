@@ -655,6 +655,10 @@
     border-color: #ffd400;
     color: #000000;
   }
+  .exp-marks {
+    --up: var(--up-cell);
+    --down: var(--down-cell);
+  }
   .oh-cell {
     padding: 1px 6px 2px;
   }

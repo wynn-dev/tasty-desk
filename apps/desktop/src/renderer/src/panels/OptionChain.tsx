@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { quoteMid } from '@shared/orders'
-import { chainMarks, expirationKey, expirationViews, legMarksOn, metricsIvFor, nearestStrikeIndex, type ChainColumnId, type LegMark } from '@shared/options'
+import { chainMarks, chosenExpiration, easternDateOf, expirationKey, expirationMarks, expirationViews, legMarksOn, metricsIvFor, nearestStrikeIndex, type ChainColumnId, type ExpirationChoice, type LegMark } from '@shared/options'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain as Chain, Quote } from '@shared/types'
 import { tasty } from '../api'
 import { getGridTheme } from '../components/canvasGrid'
@@ -13,14 +13,18 @@ import { useChainColumns } from '../store/chainColumns'
 import { getLiveQuote, getQuote, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import { ChainGrid, type Right } from './chain/ChainGrid'
 import { ColumnPicker } from './chain/ColumnPicker'
-import { ExpirationPick, Expirations } from './chain/Expirations'
+import { ExpirationPick, expirationLabel, Expirations } from './chain/Expirations'
 import { OptionsHeader } from './options/OptionsHeader'
 import type { BuilderChoice } from './options/builder'
 import { StrategyBuilder } from './options/StrategyBuilder'
 import type { BaseParams, PanelProps } from './types'
 
 export interface ChainParams extends BaseParams {
+  /** the expiration picked, also under another symbol: a symbol without it shows the nearest and leaves the choice alone */
   expiration?: string
+  /** tells two on one date apart under the next symbol */
+  expirationKind?: ExpirationChoice['kind']
+  settlement?: string
   window?: number
   symbol?: string
   /** the strategy builder is open under the grid */
@@ -168,10 +172,8 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     }
   }, [under?.symbol])
 
-  const exp: ChainExpiration | undefined = useMemo(() => {
-    if (!chain?.expirations.length) return undefined
-    return chain.expirations.find((e) => expirationKey(e) === params.expiration) ?? chain.expirations.find((e) => e.dte > 0) ?? chain.expirations[0]
-  }, [chain, params.expiration])
+  const { expiration: picked, expirationKind: kind, settlement } = params
+  const exp = useMemo(() => chain && chosenExpiration(chain.expirations, picked ? { key: picked, kind, settlement } : undefined), [chain, picked, kind, settlement])
   const expKey = exp && expirationKey(exp)
 
   // A futures option is priced off its own future, not the one typed in.
@@ -215,7 +217,18 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     [chain, metrics, samples, beat]
   )
   const view = views.find((v) => v.key === expKey)
-  const selectExpiration = useCallback((expiration: string) => update({ expiration }), [update])
+  const viewsNow = useRef(views)
+  viewsNow.current = views
+  const selectExpiration = useCallback(
+    (expiration: string) => {
+      const v = viewsNow.current.find((v) => v.key === expiration)
+      update({ expiration, expirationKind: v?.kind, settlement: v?.settlement })
+    },
+    [update]
+  )
+  // The date picked under another symbol, while this one doesn't have it. One that has passed is no longer a choice.
+  const pickedDate = picked?.split('|')[0]
+  const missing = exp && pickedDate && pickedDate !== exp.date && pickedDate >= easternDateOf(Date.now()) ? pickedDate : undefined
 
   // ---- strikes ----
   const held = useRef(false)
@@ -227,6 +240,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
   const { positions } = useAccount()
   const orders = useWorkingOrders()
   const marks = useMemo(() => chainMarks(positions, orders), [positions, orders])
+  const dateMarks = useMemo(() => expirationMarks(chain?.expirations ?? [], marks), [chain, marks])
   const columns = useChainColumns()
   const [visible, setVisible] = useState<ChainColumnId[]>([])
 
@@ -297,7 +311,12 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       </Toolbar>
       <div className={`chain-main${params.builder && chain && exp ? ' building' : ''}`}>
         <OptionsHeader chain={chain ?? null} exp={exp} under={under} />
-        {chain && <Expirations views={views} selected={expKey} onSelect={selectExpiration} />}
+        {chain && <Expirations views={views} marks={dateMarks} selected={expKey} onSelect={selectExpiration} />}
+        {missing && (
+          <div className="exp-missing" role="status">
+            <b>{expirationLabel(exp!.date)}</b> is the nearest: {under?.symbol} has no {expirationLabel(missing)}
+          </div>
+        )}
         {err && <div className="error-box">{err}</div>}
         {!under ? (
           <Empty>Pick an underlying (AAPL, SPY, /ES…)</Empty>

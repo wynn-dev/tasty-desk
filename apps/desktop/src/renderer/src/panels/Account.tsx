@@ -1,7 +1,10 @@
+import { tasty } from '../api'
 import { Empty, Toolbar } from '../components/common'
+import { openMenu, tableKeys } from '../components/ContextMenu'
 import { fmtMoney, signClass } from '../format'
 import { useAccount } from '../store/app'
 import { usePositionTotals } from '../store/positionTotals'
+import { cellText, copyTableItems } from '../tableText'
 import type { PanelProps } from './types'
 
 export function Account(_: PanelProps) {
@@ -30,10 +33,10 @@ export function Account(_: PanelProps) {
         </span>
       </Toolbar>
       <div className="scroll">
-        <table className="grid kv">
+        <table className="grid kv" {...tableKeys}>
           <tbody>
             {rows.map(([k, v, cls, old]) => (
-              <tr key={k} title={old}>
+              <tr key={k} tabIndex={-1} title={old} onContextMenu={(e) => openMenu(e, (row) => ({ title: k, items: [{ label: 'Copy value', act: () => tasty.copyText(cellText(row!.querySelector('.num')!.textContent!)) }, ...copyTableItems(row)] }))}>
                 <td>{k}</td>
                 <td className={`num ${cls ?? ''}${old ? ' not-current' : ''}`}>{fmtMoney(v)}</td>
               </tr>

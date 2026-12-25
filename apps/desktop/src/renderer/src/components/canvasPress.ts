@@ -7,7 +7,8 @@ export function bindCanvasPress(
 ) {
   let down: { id: number; target: ReturnType<typeof pick> } | undefined
   const start = (e: PointerEvent) => {
-    if (e.button === 0 && e.isPrimary) down = { id: e.pointerId, target: pick(e) }
+    // with Control held, a Mac's click is a right-click
+    if (e.button === 0 && !e.ctrlKey && e.isPrimary) down = { id: e.pointerId, target: pick(e) }
   }
   const cancel = () => {
     if (down) clear()

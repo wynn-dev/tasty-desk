@@ -103,7 +103,9 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
     // native mousedown that would focus the chart again and close the editor.
     if (engine.drawingTool === 'text') e.preventDefault()
     root.focus({ preventScroll: true })
-    root.setPointerCapture(e.pointerId)
+    // A right-click, on a Mac also a click with Control held, opens a menu: it takes hold of nothing, and lets the menu have the pointer.
+    const button = e.button === 0 && e.ctrlKey ? 2 : e.button
+    if (button !== 2) root.setPointerCapture(e.pointerId)
     const [x, y] = local(e)
     if (e.pointerType === 'touch') {
       touches.set(e.pointerId, { x, y })
@@ -122,7 +124,7 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
         pressTimer = null
       }, LONG_PRESS_MS)
     }
-    engine.handleGesture({ type: 'pointer-down', x, y, pointer: kind(e), button: e.button, time: e.timeStamp, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey, ctrl: e.ctrlKey })
+    engine.handleGesture({ type: 'pointer-down', x, y, pointer: kind(e), button, time: e.timeStamp, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey, ctrl: e.ctrlKey })
     schedule()
   }
   const onMove = (e: PointerEvent) => {

@@ -35,6 +35,7 @@ import {
   type NumericAtlas
 } from '../../components/canvasGrid'
 import { bindCanvasPress } from '../../components/canvasPress'
+import { menuPlace } from '../../components/ContextMenu'
 import { fmtExact, fmtInt, fmtPrice } from '../../format'
 import { useLook } from '../../look'
 import { getQuote, onQuoteFlush, release, retain, subscribeQuote } from '../../store/quotes'
@@ -77,6 +78,8 @@ export interface ChainGridProps {
   legs?: ReadonlyMap<string, number>
   onPick: (strike: ChainStrike, right: Right, side: 'buy' | 'sell', append: boolean) => void
   onStrike?: (strike: number) => void
+  /** a right-click on one side of a strike, on the strike itself (no `right`), or on a heading (no `strike`) */
+  onMenu?: (e: MouseEvent, at: { strike?: ChainStrike; right?: Right; column?: ChainColumn }) => void
   /** the columns that fit, whenever that changes */
   onVisible?: (ids: ChainColumnId[]) => void
 }
@@ -188,6 +191,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
   /** Where on the screen the pointer is, while it is over the grid: it stays there when the grid is built anew. */
   const pointer = useRef<{ x: number; y: number } | null>(null)
+  /** Arrow keys move the pointer too: to this row of the screen, on the calls (-1), the strikes or the puts (1). */
+  const keyAt = useRef<{ row: number; side: number } | null>(null)
 
   // Marks, legs and the σ move only repaint: they never rebuild the grid.
   useLayoutEffect(() => redraw.current(), [props.marks, props.legs, props.sigma, props.t, props.spotHint])
@@ -927,6 +932,66 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       pointer.current = null
       lookAt()
     }
+    /** The mouse itself: not what the browser reports as it because the rows moved, or because a menu came over them. */
+    const onMouse = (e: MouseEvent) => {
+      if (keyAt.current && !e.movementX && !e.movementY) return
+      keyAt.current = null
+      if (e.type === 'mouseleave') onLeave()
+      else onMove(e)
+    }
+    const keyPoint = () => {
+      const { row, side } = keyAt.current!
+      const box = canvas.getBoundingClientRect()
+      return { x: box.left + strikeLeft() - scrollLeft + layout.strikeW / 2 + side * (layout.strikeW / 2 + 8), y: box.top + HEADER_H + (row + 0.5) * ROW_H }
+    }
+    /** The marked cell is one that can be seen: in a narrow grid its side scrolls into view. */
+    const showKey = () => {
+      const at = keyAt.current!
+      at.row = Math.min(at.row, rowsShown() - 1)
+      const [call, put] = [layout.calls.at(-1)!, layout.puts[0]]
+      const room = strikeLeft() - scrollLeft
+      if (at.side < 0 && room < call.w) scrollEl.scrollLeft = call.x
+      if (at.side > 0 && panelW - room - layout.strikeW < put.w) scrollEl.scrollLeft = put.x + put.w - panelW
+      onScroll()
+    }
+    const rowsShown = () => Math.max(1, Math.min(n - firstRow(), Math.floor((h - HEADER_H) / ROW_H)))
+    /** The keys start at the money, or in the middle when that is out of view. */
+    const startKeys = () => {
+      const row = levels ? levels.spot - firstRow() : -1
+      keyAt.current = { row: row >= 0 && row < rowsShown() ? row : Math.floor(rowsShown() / 2), side: -1 }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      const down = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+      const right = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+      if ((!down && !right) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !roomy) return
+      e.preventDefault()
+      if (!keyAt.current) startKeys()
+      else {
+        const { row, side } = keyAt.current
+        const to = row + down
+        if (to < 0 || to >= rowsShown()) scrollEl.scrollTop += down * ROW_H
+        keyAt.current = { row: Math.max(0, Math.min(rowsShown() - 1, to)), side: Math.max(-1, Math.min(1, side + right)) }
+      }
+      showKey()
+      pointer.current = keyPoint()
+      lookAt()
+      schedule()
+    }
+    const onFocus = () => {
+      if (!roomy || (!keyAt.current && !scrollEl.matches(':focus-visible'))) return
+      if (!keyAt.current) startKeys()
+      showKey()
+      pointer.current = keyPoint()
+      lookAt()
+      schedule()
+    }
+    const onBlur = () => keyAt.current && onLeave()
+    menuPlace(scrollEl, canvas, (pointer) => {
+      if (!roomy || (!keyAt.current && pointer)) return
+      if (!keyAt.current) startKeys()
+      showKey()
+      return keyPoint()
+    })
     const pick = (e: MouseEvent) => {
       // A scroll event, a new size or a frame may still be on its way. Don't pick through it.
       if (!still() || Math.abs(scrollEl.scrollTop - scrollTop) >= 1 || Math.abs(scrollEl.scrollLeft - scrolledTo) >= 1) return
@@ -944,6 +1009,15 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         }
       }
       if (strike && onStrike) return { key: JSON.stringify([link, expKey, s.strike]), act: () => onStrike(s.strike) }
+    }
+
+    // What is pressed in a menu is what the menu names, so it can open on a grid that still moves.
+    const onContextMenu = (e: MouseEvent) => {
+      const { r, strike, head } = onMove(e)
+      const y = e.clientY - canvas.getBoundingClientRect().top
+      if (!roomy || (r < 0 && y >= HEADER_H)) return
+      const x = e.clientX - canvas.getBoundingClientRect().left + scrollLeft
+      live.current.onMenu?.(e, r < 0 ? { column: head ?? undefined } : { strike: strikes[r], right: strike ? undefined : x < strikeLeft() + layout.strikeW / 2 ? 'call' : 'put' })
     }
 
     // ---- wiring ----
@@ -1012,9 +1086,13 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
 
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
-    canvas.addEventListener('mouseenter', onMove)
-    canvas.addEventListener('mousemove', onMove)
-    canvas.addEventListener('mouseleave', onLeave)
+    canvas.addEventListener('mouseenter', onMouse)
+    canvas.addEventListener('mousemove', onMouse)
+    canvas.addEventListener('mouseleave', onMouse)
+    scrollEl.addEventListener('keydown', onKey)
+    scrollEl.addEventListener('focus', onFocus)
+    scrollEl.addEventListener('blur', onBlur)
+    canvas.addEventListener('contextmenu', onContextMenu)
     const unbind = bindCanvasPress(canvas, pick, onLeave)
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
@@ -1032,9 +1110,13 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       redraw.current = () => {}
       for (const u of unsubs) u()
       scrollEl.removeEventListener('scroll', onScroll)
-      canvas.removeEventListener('mouseenter', onMove)
-      canvas.removeEventListener('mousemove', onMove)
-      canvas.removeEventListener('mouseleave', onLeave)
+      canvas.removeEventListener('mouseenter', onMouse)
+      canvas.removeEventListener('mousemove', onMouse)
+      canvas.removeEventListener('mouseleave', onMouse)
+      scrollEl.removeEventListener('keydown', onKey)
+      scrollEl.removeEventListener('focus', onFocus)
+      scrollEl.removeEventListener('blur', onBlur)
+      canvas.removeEventListener('contextmenu', onContextMenu)
       unbind()
       ro.disconnect()
     }
@@ -1043,7 +1125,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const inDoubt = (symbol: string) => props.marks.get(symbol)?.orders.some((o) => o.unconfirmed)
   const unconfirmed = strikes.some((s) => inDoubt(s.call) || inDoubt(s.put))
   return (
-    <div className="scroll grid-scroll" ref={scrollRef}>
+    <div className="scroll grid-scroll" ref={scrollRef} tabIndex={0} aria-label="Strikes: arrows go from one to the next, and between calls and puts">
       <div className="grid-sticky">
         <canvas className="grid-canvas" ref={canvasRef} aria-label={unconfirmed ? 'Option Chain, working orders unconfirmed' : 'Option Chain'} />
       </div>

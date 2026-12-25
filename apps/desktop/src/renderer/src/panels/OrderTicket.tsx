@@ -22,9 +22,11 @@ import type {
   Quote,
   TimeInForce
 } from '@shared/types'
+import { copyItem, watchItem } from '../actions'
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
+import { useRowMenu, type BuildMenu } from '../components/ContextMenu'
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals, signClass } from '../format'
 import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, intentsBox, resultsBox, statusBox } from '../store/app'
@@ -84,10 +86,21 @@ function ActionSelect({ leg, single = true, onChange }: { leg: TicketLeg; single
   )
 }
 
+/** What can be done with a contract in the ticket. Showing another symbol in the linked panels would start another order here. */
+const legMenu = (leg: TicketLeg, onRemove?: () => void): BuildMenu => {
+  const { symbol, instrumentType } = leg.instrument
+  return () => ({
+    title: nameOf(symbol, instrumentType),
+    detail: 'in the ticket',
+    items: [watchItem(leg.instrument), copyItem(symbol), 'line', onRemove && { label: 'Remove leg', act: onRemove }]
+  })
+}
+
 function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; onChange: (l: TicketLeg) => void; onRemove?: () => void }) {
   const q = useQuote(leg.instrument.streamerSymbol)
+  const onMenu = useRowMenu(legMenu(leg, onRemove), 'This leg is no longer in the ticket.')
   return (
-    <tr>
+    <tr onContextMenu={onMenu}>
       <td>
         <ActionSelect leg={leg} single={false} onChange={onChange} />
       </td>
@@ -145,8 +158,9 @@ function QuoteStrip({ leg, position, stale }: { leg: TicketLeg; position: number
   const decimals = Math.max(...[tickFor(inst, q?.last ?? 0), q?.bid ?? 0, q?.ask ?? 0].map((v) => priceDecimals(v, 8)))
   const [bid, ask, last] = [shownQuote(q?.bid), shownQuote(q?.ask), fmtPrice(q?.last, decimals)]
   const held = `${position > 0 ? '+' : ''}${position}`
+  const onMenu = useRowMenu(legMenu(leg), 'The ticket now has another order.')
   return (
-    <div className="quote-strip legs" style={{ '--chars': Math.max(...[bid, ask, last, held].map((s) => s.length)) } as CSSProperties}>
+    <div className="quote-strip legs" onContextMenu={onMenu} style={{ '--chars': Math.max(...[bid, ask, last, held].map((s) => s.length)) } as CSSProperties}>
       <div className="qs-name">
         <b>{name}</b>
         <span className="muted">{inst.description ?? inst.instrumentType}</span>
@@ -383,7 +397,16 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             setPrice(quoteText(o.price))
             setEffect(o.priceEffect)
           }
+          if (o.replace && o.stop !== undefined) {
+            setOrderType('Stop')
+            setStop(quoteText(o.stop))
+          }
           if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
+          return true
+        }
+        const more = o.legs.filter((l) => !legs.some((x) => x.instrument.symbol === l.instrument.symbol))
+        if (legs.length + more.length > 4) {
+          setNotice(`An order has at most four legs: ${more.map((l) => nameOfSymbol(l.instrument.symbol)).join(', ')} was not added, and the order here is as it was.`)
           return true
         }
         clearPrices()
@@ -394,11 +417,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             if (i >= 0) next[i] = { ...next[i], side: l.side, action: undefined }
             else next.push({ instrument: l.instrument, side: l.side, ratio: l.ratio })
           }
-          return next.slice(0, 4)
+          return next
         })
         return true
       }),
-    [params.link, closeSrc, lookup, !legs.length]
+    [params.link, closeSrc, lookup, legs]
   )
 
   // A staged close is only good while its position is exactly what it was and live (H3).
@@ -823,7 +846,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </div>
             </div>
           ) : single ? (
-            <QuoteStrip leg={legs[0]} position={posQty} stale={positionStale(legs[0].instrument.symbol)} />
+            <QuoteStrip key={legs[0].instrument.symbol} leg={legs[0]} position={posQty} stale={positionStale(legs[0].instrument.symbol)} />
           ) : null}
           {lookup?.error && (
             <div className="error-box">

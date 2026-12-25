@@ -4,6 +4,7 @@ import {
   themeDark,
   type DockviewApi,
   type DockviewReadyEvent,
+  type IDockviewPanel,
   type IDockviewHeaderActionsProps,
   type IDockviewPanelProps,
   type SerializedDockview
@@ -11,11 +12,13 @@ import {
 import type { PanelPlace } from '@shared/desk'
 import type { DesktopInit } from '@shared/desktop'
 import type { PanelKind, PanelSeed } from '@shared/types'
+import { setDesk, type Desk } from './actions'
 import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
 import { Icon, PanelId, PanelLink } from './components/common'
+import { ContextMenuHost, openNext, useMenuFallback, type BuildMenu } from './components/ContextMenu'
 import { LockScreen } from './components/LockScreen'
 import { LookDialog } from './components/LookDialog'
 import { ServerDialog } from './components/ServerDialog'
@@ -317,6 +320,60 @@ function AddMenu({ byKey, onPick, onClose }: { byKey: boolean; onPick: (kind: Pa
   )
 }
 
+/** To a window of its own, or `back` to the one it came from. */
+async function movePanel(api: DockviewApi, panel: IDockviewPanel, back: boolean, screenX: number, screenY: number) {
+  // the place it has among the others, not the whole window
+  if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
+  const component = kindOf(panel)
+  // The draft and its review are local. Following the old link here would
+  // create a different order for the same symbol in the new window.
+  const seed: PanelSeed = component === 'ticket'
+    ? { component, params: { link: 'none' } }
+    : { component, title: panel.title, params: { ...panel.params } }
+  if (!back) await tasty.popout(seed, screenX, screenY, placeOf(api, panel))
+  // its last panel takes the window with it
+  else if (!(await tasty.moveBack(seed, api.panels.length === 1)) || api.panels.length === 1) return
+  closeMoved(panel)
+}
+
+/** A right-click on a tab, a header, or a part of a panel that has no menu of its own. */
+function panelMenu(api: DockviewApi, target: Element, at: { clientX: number; clientY: number }): BuildMenu | undefined {
+  const group = api.groups.find((g) => g.element.contains(target))
+  const tab = target.closest('.dv-tab')
+  const panel = (group && tab && group.panels[[...group.element.querySelectorAll('.dv-tab')].indexOf(tab)]) ?? group?.activePanel
+  if (!panel) return undefined
+  return () => {
+    const kind = kindOf(panel)
+    if (!api.panels.includes(panel)) return `${PANELS[kind].title} was closed.`
+    const back = moveBackBox.get()
+    const others = panel.group.panels.filter((p) => p !== panel)
+    return {
+      title: panel.title ?? PANELS[kind].title,
+      items: [
+        // alone, it would leave an empty window behind
+        (back || api.panels.length > 1) && {
+          label: `${back ? 'Move back' : 'Move to a new window'}${kind === 'ticket' ? ', without this draft' : ''}`,
+          act: () => void movePanel(api, panel, back, window.screenX + at.clientX, window.screenY + at.clientY)
+        },
+        {
+          label: 'Add panel…',
+          act: () =>
+            openNext(() => ({
+              title: 'Add panel',
+              items: (Object.keys(PANELS) as PanelKind[]).map((k) => ({
+                label: PANELS[k].title,
+                act: () => void newPanel(api, k, api.groups.includes(panel.group) ? panel.group : undefined)
+              }))
+            }))
+        },
+        'line',
+        others.length > 0 && { label: 'Close other tabs', act: () => others.forEach((p) => p.api.close()) },
+        { label: 'Close', act: () => panel.api.close() }
+      ]
+    }
+  }
+}
+
 function HeaderActions(props: IDockviewHeaderActionsProps) {
   const api = props.containerApi
   const [menu, setMenu] = useState<'mouse' | 'keys' | null>(null)
@@ -338,22 +395,10 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
     : isTicket
       ? 'Move to a new window (clears the draft and unlinks the ticket)'
       : 'Move to a new window (drag it to any monitor)'
-  const move = async (e: React.MouseEvent) => {
+  const move = (e: React.MouseEvent) => {
     const panel = props.group.activePanel
     // the second click of a double click was meant for what the first one closed: a dialog over this button
-    if (!panel || e.detail > 1) return
-    // the place it has among the others, not the whole window
-    if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
-    const component = kindOf(panel)
-    // The draft and its review are local. Following the old link here would
-    // create a different order for the same symbol in the new window.
-    const seed: PanelSeed = component === 'ticket'
-      ? { component, params: { link: 'none' } }
-      : { component, title: panel.title, params: { ...panel.params } }
-    if (!canMoveBack) await tasty.popout(seed, e.screenX, e.screenY, placeOf(api, panel))
-    // its last panel takes the window with it
-    else if (!(await tasty.moveBack(seed, api.panels.length === 1)) || api.panels.length === 1) return
-    closeMoved(panel)
+    if (panel && e.detail <= 1) void movePanel(api, panel, canMoveBack, e.screenX, e.screenY)
   }
   const close = () => {
     // the focus goes back only when it was in the menu: a click elsewhere has it by now
@@ -371,7 +416,7 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
         <Icon name="plus" />
       </button>
       {(canMoveBack || !alone) && (
-        <button className="icon" title={moveTitle} aria-label={canMoveBack ? 'Move back' : 'Move to a new window'} onClick={(e) => void move(e)}>
+        <button className="icon" title={moveTitle} aria-label={canMoveBack ? 'Move back' : 'Move to a new window'} onClick={move}>
           <Icon name={canMoveBack ? 'moveback' : 'popout'} />
         </button>
       )}
@@ -387,6 +432,23 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
       )}
     </div>
   )
+}
+
+/** What this window's menus show a symbol in. */
+function deskOf(api: DockviewApi): Desk {
+  return {
+    show: (kind, link, symbol) => {
+      const p = api.panels.find((x) => x.api.component === kind && (x.params?.link ?? 'red') === link && (!symbol || x.params?.symbol === symbol))
+      p?.api.setActive()
+      return !!p
+    },
+    // With the charts and chains there are, not over the list it was asked for in.
+    add: (kind, params) => {
+      const middle = api.groups.filter((g) => g.panels.some((p) => MIDDLE.includes(p.api.component))).sort((a, b) => b.width - a.width)[0]
+      const beside = api.activeGroup
+      addPanel(api, { component: kind, params }, middle ? { referenceGroup: middle, direction: 'within' } : beside && { referenceGroup: beside, direction: 'right' })
+    }
+  }
 }
 
 /** After the frame that shows the restored desk has been painted. */
@@ -451,6 +513,10 @@ export function App({ init }: { init: DesktopInit }) {
     []
   )
 
+  // A menu in another window shows a symbol in a panel of this one.
+  useEffect(() => tasty.on('showPanel', ({ kind, link }) => apiRef.current && deskOf(apiRef.current).show(kind, link)), [])
+  useMenuFallback((target, at) => (apiRef.current ? panelMenu(apiRef.current, target, at) : undefined))
+
   // Also while locked: the lock screen covers it, and the desk is right when it opens.
   useEffect(() => tasty.on('dockLayout', (layout) => apiRef.current && returnTo(apiRef.current, layout as SerializedDockview)), [])
 
@@ -458,6 +524,7 @@ export function App({ init }: { init: DesktopInit }) {
     (e: DockviewReadyEvent) => {
       const api = e.api
       apiRef.current = api
+      setDesk(deskOf(api))
       // Every group, also a restored or popped-out one, is announced here before it gets its size.
       api.onDidAddGroup((g) => g.api.setConstraints(GROUP_MIN))
       let restored = false
@@ -525,6 +592,7 @@ export function App({ init }: { init: DesktopInit }) {
         <AgentApprovalPrompt />
       </div>
       <LockScreen />
+      <ContextMenuHost />
     </div>
   )
 }

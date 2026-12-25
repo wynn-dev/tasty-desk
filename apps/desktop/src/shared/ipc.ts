@@ -39,6 +39,7 @@ export const IPC = {
   newWindow: 'win:new',
   moveBack: 'win:moveBack',
   askOtherWindow: 'win:askOther',
+  showPanel: 'win:showPanel',
   status: 'status:get',
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
@@ -94,6 +95,8 @@ export const SEND = {
   rendererPerf: 'perf:renderer',
   mark: 'perf:mark',
   panelClosed: 'win:panelClosed',
+  edit: 'win:edit',
+  copyText: 'win:copyText',
   lockNow: 'lock:now',
   userStateSet: 'ustate:set',
   metricsSub: 'an:metricsSub',
@@ -118,6 +121,7 @@ export const EVT = {
   undo: 'win:undo',
   desk: 'win:desk',
   canMoveBack: 'win:canMoveBack',
+  showPanel: 'win:panelShown',
   dockLayout: 'win:dockLayout',
   windowVisible: 'win:visible',
   fullScreen: 'win:fullScreen',
@@ -162,6 +166,11 @@ export interface TastyApi {
   askOtherWindow(kind: PanelKind, command: DeskCommand): Promise<boolean>
   /** A tab was closed here: kept for Reopen. `last`: the window closes with it. */
   panelClosed(panel: PlacedPanel, last: boolean): void
+  /** Brings a panel of this kind and link group in another window to the front. False when none has one. */
+  showPanel(kind: PanelKind, link: LinkColor): Promise<boolean>
+  /** Cut, copy or paste in the field that has the focus. */
+  edit(what: 'cut' | 'copy' | 'paste'): void
+  copyText(text: string): void
 
   status(): Promise<ConnectionStatus>
   settings(): Promise<Settings>
@@ -282,6 +291,7 @@ export interface TastyApi {
   on(evt: 'desk', cb: (command: DeskCommand) => void): () => void
   /** this window was popped out of one, and there is one to go back to */
   on(evt: 'canMoveBack', cb: (can: boolean) => void): () => void
+  on(evt: 'showPanel', cb: (p: { kind: PanelKind; link: LinkColor }) => void): () => void
   /** the dock layout saved for the screens that are back */
   on(evt: 'dockLayout', cb: (layout: unknown) => void): () => void
   /** Edit > Undo or Redo, for what is not text */

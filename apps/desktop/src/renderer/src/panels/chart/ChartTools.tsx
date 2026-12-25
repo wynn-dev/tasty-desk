@@ -191,10 +191,10 @@ function ParamNumber({ spec, value, onChange }: { spec: ParamSpec; value: number
 }
 
 /** "Indicators" popover: add from the catalog, edit parameters, hide or remove. */
-export function IndicatorMenu({ engine, indicators, onClose }: { engine: ChartEngine; indicators: IndicatorConfig[]; onClose: () => void }) {
+export function IndicatorMenu({ engine, indicators, edit, onClose }: { engine: ChartEngine; indicators: IndicatorConfig[]; edit?: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const [filter, setFilter] = useState('')
-  const [editing, setEditing] = useState<string | null>(null)
+  const [editing, setEditing] = useState<string | null>(edit ?? null)
   const defs = listIndicators()
   useEffect(() => {
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest?.('.ind-btn') && onClose()

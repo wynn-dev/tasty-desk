@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceAxis } from '@shared/options'
 import { underlyingSymbol } from '@shared/symbols'
 import type { VolSurface as Surface } from '@shared/types'
+import { copyItem, showItems } from '../actions'
 import { Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
+import { openMenu } from '../components/ContextMenu'
 import { useMetrics, watchSurface } from '../store/analytics'
 import { setLinked, useLinked, useLock } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
@@ -167,7 +169,7 @@ export function VolSurface({ params, update, setTitle }: PanelProps<SurfaceParam
       </Toolbar>
       {ready && view === 'smile' && <ExpiryStrip model={model} />}
       {ready && <Readout model={model} />}
-      <div className="vs-body" ref={body}>
+      <div className="vs-body" ref={body} onContextMenu={(e) => symbol && openMenu(e, () => ({ title: symbol, items: [...showItems(params.link, symbol), copyItem(symbol)] }))}>
         <div className="vs-main">
           <StageCanvas key={view} model={model} make={make} paused={locked} onStage={setStage} className={view === 'surface' ? 'orbit' : ''} label={`${name} of ${symbol ?? 'no symbol'} implied volatility`} />
           {!ready && (

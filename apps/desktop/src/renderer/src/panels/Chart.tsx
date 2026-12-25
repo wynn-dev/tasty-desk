@@ -37,6 +37,8 @@ import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
 import { onUndo } from '../undo'
 import { chartThemes } from './chart/chartThemes'
+import { menuPlace } from '../components/ContextMenu'
+import { chartMenuPlace, openChartMenu, type ChartNow } from './chart/chartMenu'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import { shareCrosshair } from './chart/crosshairs'
 import { applySetup, isSetup, lastSetup, pickSetup, setupOf, type ChartSetup } from './chart/setup'
@@ -51,6 +53,7 @@ import {
   serverPeriod,
   type ChartInterval
 } from './chart/data'
+import { useNoChanges } from './Orders'
 import type { BaseParams, PanelProps } from './types'
 
 export interface ChartParams extends BaseParams {
@@ -129,7 +132,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const [ui, setUi] = useState({ indicators: [] as IndicatorConfig[], seriesType: 'candles' as SeriesType, mode: 'normal', auto: true, drawings: 0 })
   const [loading, setLoading] = useState(true)
   const [staleBars, setStaleBars] = useState(false)
-  const [indMenu, setIndMenu] = useState(false)
+  /** open, also on the settings of the indicator with that id */
+  const [indMenu, setIndMenu] = useState<boolean | string>(false)
   const [comparing, setComparing] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
   /** several orders at one spot: which one to move to `price`, or to cancel */
@@ -339,6 +343,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       queueMicrotask(() => setTool(eng.drawingTool))
     }
     dom.element.addEventListener('keydown', onKey)
+    menuPlace(dom.element, dom.element, (pointer) => chartMenuPlace(dom.engine, host, pointer))
     setEngine(dom.engine)
     return () => {
       saveNow()
@@ -582,6 +587,15 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     engine?.setMagnet(next)
     update({ magnet: next })
   }
+  const noChanges = useNoChanges()
+  const menuRef = useRef<ChartNow>(null!)
+  menuRef.current = {
+    engine: domRef.current?.engine, symbol, streamer, link: params.link, linked, orders, stale: staleBars || loading, comparing: !!compare, noChanges,
+    onCancel: pick,
+    onSettings: setIndMenu,
+    onEditText: (id) => handlers.current.editText(id),
+    onToolOff: () => pickTool(null)
+  }
   const live = status?.env === 'production'
   // The confirmation is about the reviewed intent: its own price, account and environment (H13).
   const reviewedChange = pending && review?.for === pending ? review.intent : undefined
@@ -628,7 +642,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
             <Icon name="indicators" />
             Indicators{ui.indicators.length ? <span className="count">{ui.indicators.length}</span> : null}
           </button>
-          {indMenu && engine && <IndicatorMenu engine={engine} indicators={ui.indicators} onClose={() => setIndMenu(false)} />}
+          {indMenu && engine && <IndicatorMenu engine={engine} indicators={ui.indicators} edit={typeof indMenu === 'string' ? indMenu : undefined} onClose={() => setIndMenu(false)} />}
         </div>
         {compare ? (
           <span className="compare-chip" title={`Compared in percent with ${compare.symbol}`}>
@@ -687,7 +701,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           drawingCount={ui.drawings}
         />
         <div className={`chart-host${staleBars ? ' stale' : ''}${streamer ? '' : ' no-symbol'}`} data-drawings={ui.drawings}>
-          <div className="chart-canvas" ref={hostRef} />
+          <div className="chart-canvas" ref={hostRef} onContextMenu={(e) => openChartMenu(e.nativeEvent, e.currentTarget, () => menuRef.current)} />
           {!streamer && <Empty>Enter a symbol</Empty>}
           {streamer && loading && <div className="overlay-note">Loading history…</div>}
           {notice && <div className="chart-notice">{notice}</div>}

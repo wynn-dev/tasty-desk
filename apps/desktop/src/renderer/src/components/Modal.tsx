@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { closeMenu } from './ContextMenu'
 
 // Every overlay in a window goes through here (dialogs, approvals, the lock
 // screen). While one is open, the desk and any overlay under it are inert: no
@@ -68,6 +69,7 @@ export function Layer({ rank, onEscape, ...div }: { rank: number; onEscape?: () 
   escape.current = onEscape
   useLayoutEffect(() => {
     const layer: Layer = { root: ref.current!, rank, escape: () => escape.current?.(), last: null }
+    closeMenu()
     const under = layers.at(-1)
     const at = focused()
     if (!under) back ??= at

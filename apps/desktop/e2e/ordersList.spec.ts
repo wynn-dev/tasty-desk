@@ -368,6 +368,54 @@ test('Orders: the mid beside each order, and a click on bid, mid or ask only fil
   await expect(mid).toHaveText('—')
 })
 
+test('Orders: the arrow keys step the price being changed by its tick, and send nothing', async () => {
+  const { page, orders } = await open({ env: { TASTY_MOCK_RATE: '20' } })
+  const future = { orderType: 'Limit', timeInForce: 'Day', price: 5000, priceEffect: 'Debit', legs: [{ instrumentType: 'Future', symbol: '/ESM7', quantity: 1, action: 'Buy to Open' }] }
+  const stop = { orderType: 'Stop', timeInForce: 'Day', stopTrigger: 900, legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
+  const [es, aapl] = await place(page, [future, stop])
+  const intents = () => page.evaluate(async () => (await window.tasty.intents()).length)
+  const before = await intents()
+  const link = await panel(page, 'ticket').locator('.symbol-input input').inputValue()
+  for (const [id, name, from, up, ten] of [
+    [es, 'New limit price', '5000', '5000.25', '5002.75'],
+    [aapl, 'New stop trigger', '900', '900.01', '900.11']
+  ]) {
+    await row(orders, id).locator('.clickable').click()
+    const box = orders.getByRole('textbox', { name })
+    await expect(box).toHaveValue(from)
+    // the prices beside it are there once its tick is known
+    await expect(orders.getByRole('button', { name: /^Mid \d/ })).toBeVisible()
+    for (const [key, is] of [['ArrowUp', up], ['Shift+ArrowUp', ten], ['Shift+ArrowDown', up], ['ArrowDown', `${from}.00`]]) {
+      await page.keyboard.press(key)
+      await expect(box).toHaveValue(is)
+    }
+    // never below zero, what is no price stays, and an empty box starts from the order's own price
+    await box.fill('0.0005')
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect(box).toHaveValue('0.00')
+    await box.fill('abc')
+    await page.keyboard.press('ArrowUp')
+    await expect(box).toHaveValue('abc')
+    await box.fill('')
+    await page.keyboard.press('ArrowUp')
+    await expect(box).toHaveValue(up)
+    await expect(box).toBeFocused()
+    await page.waitForTimeout(300)
+    expect(await intents()).toBe(before)
+    await expect(orders.locator('.frozen-change')).toHaveCount(0)
+    await expect(panel(page, 'ticket').locator('.symbol-input input')).toHaveValue(link)
+    if (id === aapl) break
+    await page.keyboard.press('Escape')
+    await expect(row(orders, id).locator('.clickable')).toHaveText('5000.00 db')
+  }
+  // Enter reviews the price that was stepped to; nothing goes out before Send
+  await page.keyboard.press('Enter')
+  await expect(orders.locator('.frozen-change')).toContainText(`Change #${aapl} to 900.01`)
+  await page.keyboard.press('ArrowUp')
+  await expect(orders.locator('.frozen-change')).toContainText(`Change #${aapl} to 900.01`)
+  expect(await sent(page)).toEqual([])
+})
+
 test('Orders: the first quotes beside the price box do not move Review from under the pointer', async () => {
   const { page, orders } = await open()
   const [id] = await place(page, [buy('AMD', 1)])

@@ -1,6 +1,6 @@
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react'
 import { isDone, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core/orderStatus'
-import { canChangeOrder } from '@tasty-desk/core/orders'
+import { canChangeOrder, tickFor } from '@tasty-desk/core/orders'
 import { contractOf, doubtText, orderListNotice, orderPrices, priceText, spreadEffect, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import { commaRefused, parsePrice, plainText, USE_POINT } from '@tasty-desk/core/typed'
@@ -170,6 +170,13 @@ function MarketPrices({ o, disabled, onPrice }: { o: Order; disabled: boolean; o
       })}
     </span>
   )
+}
+
+/** The box of the price being changed. ↑ and ↓ step it by its contract's tick, a spread by its first leg's, as in the ticket: once that is known. */
+function PriceBox({ o, ...box }: { o: Order } & Omit<ComponentProps<typeof NumberField>, 'tick' | 'onStep'>) {
+  const [first] = legSymbols(o)
+  const inst = useInstruments(first ? [first] : []).get(first)
+  return <NumberField {...box} tick={inst && ((price) => tickFor(inst, price))} />
 }
 
 /**
@@ -345,13 +352,15 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
           change ? (
             <b className="frozen-price">{fmtExact(frozenPrice(change))}</b>
           ) : (
-            <NumberField
+            <PriceBox
+              o={o}
               className="inline-num"
               autoFocus
               aria-label={`New ${priceName}`}
               text={price}
               readOnly={busy}
               aria-busy={busy}
+              from={isStop ? o.stopTrigger : o.price}
               onText={(text) => (setPrice(text), setErr(null))}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.repeat) void reviewChange()

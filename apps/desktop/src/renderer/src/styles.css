@@ -2478,6 +2478,10 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
     display: none;
   }
+  /* choosing a look can wait until the result is read */
+  .statusbar:has(.order-results.some) .look-btn {
+    display: none;
+  }
 }
 /* and a dot that is fine is not missed */
 @media (max-width: 1000px) {

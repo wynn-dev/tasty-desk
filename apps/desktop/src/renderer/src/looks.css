@@ -1895,6 +1895,53 @@
   }
 }
 
+/* Wider type: with a result in the status bar its lesser parts give way sooner, so READ-ONLY and every button stay whole. */
+@scope (:is([data-look='workstation'], [data-look='terminal'])) to ([data-look]) {
+  @media (max-width: 1200px) {
+    .statusbar:has(.order-results.some) :is(.look-btn, .conn-connected .conn-label, .conn-detail) {
+      display: none;
+    }
+  }
+  @media (max-width: 1100px) {
+    .statusbar:has(.order-results.some) .conn-connected {
+      display: none;
+    }
+  }
+  @media (max-width: 1000px) {
+    .statusbar:has(.order-results.some) > .clock,
+    .statusbar.offline:has(.order-results.some) > .badge.warn {
+      display: none;
+    }
+    .statusbar:has(.order-results.some) {
+      column-gap: 6px;
+    }
+    .statusbar .results-bar .words > b:not(.outcome) {
+      min-width: 0;
+    }
+    .results-bar .words > .about {
+      min-width: 0;
+    }
+  }
+  @media (max-width: 860px) {
+    .statusbar:has(.order-results.some) {
+      column-gap: 5px;
+    }
+    .statusbar:has(.order-results.some) .agents-btn .badge.on {
+      display: none;
+    }
+    .statusbar:has(.order-results.some) .agents-btn.on {
+      color: var(--accent);
+    }
+    .statusbar:has(.order-results.some) :is(.env, .reconnect, .agents-btn, .order-results button) {
+      padding-inline: 3px;
+    }
+    .results-bar .words {
+      gap: 3px;
+      padding: 0 3px;
+    }
+  }
+}
+
 /* All three: what is not live has no colour anywhere, and a button that is off still says why. */
 @scope ([data-look]:not([data-look='graphite'])) to ([data-look]) {
   :scope .app.stale .workspace .toolbar :is(.up, .down) {

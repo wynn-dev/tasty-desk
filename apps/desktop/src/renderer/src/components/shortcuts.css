@@ -1,0 +1,48 @@
+.modal.shortcuts-dialog {
+  width: min(860px, calc(100vw - 32px));
+  overflow: hidden;
+}
+/* the list scrolls, so Done stays in sight in a small window */
+.shortcuts {
+  columns: 3 230px;
+  column-gap: 32px;
+  overflow-y: auto;
+  padding-right: 8px;
+  margin-right: -8px;
+  min-height: 0;
+  outline: none;
+}
+.shortcuts section {
+  break-inside: avoid;
+  margin-bottom: 14px;
+}
+.shortcuts h3 {
+  margin: 0 0 4px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.shortcuts dl {
+  margin: 0;
+}
+.shortcuts dl > div {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 2px 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.shortcuts dt {
+  flex: 1;
+}
+.shortcuts dd {
+  margin: 0;
+  color: var(--text-strong);
+  font-family: -apple-system, 'Inter', system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}

@@ -785,7 +785,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const picker = lookup?.picker ?? { initial: single ? (first?.symbol ?? '') : '', selection: [drafts, linked?.symbol, ...legs.map((l) => l.instrument.symbol)].join() }
 
   return (
-    <div className="panel ticket" ref={root} onKeyDown={onKey}>
+    // busy, under review or on its way: a letter typed at it does not go into its symbol box
+    <div className="panel ticket" ref={root} data-busy={busy || !!reviewed || undefined} onKeyDown={onKey}>
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
         <SymbolInput
@@ -878,6 +879,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </span>
               <NumberField
                 aria-label="Quantity"
+                data-quantity=""
                 whole={wholeQty}
                 text={qtyText}
                 bad={!!badQty && !(lookup && usual)}

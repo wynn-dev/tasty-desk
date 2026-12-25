@@ -1020,7 +1020,7 @@
     border: 0;
     background: none;
   }
-  .add-menu div:hover,
+  .add-menu div:is(:hover, :focus),
   .search-hits .hit.hi,
   .tool-flyout button:is(:hover, .on):not(.icon),
   .ind-list button:hover:not(.icon),
@@ -1587,7 +1587,7 @@
     color: #000000;
     border-color: #000000;
   }
-  .add-menu div:hover,
+  .add-menu div:is(:hover, :focus),
   .search-hits .hit.hi,
   .tool-flyout button:is(:hover, .on),
   .ind-list button:hover,

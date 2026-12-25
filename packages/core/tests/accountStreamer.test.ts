@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccountStreamer } from '../src/stream/accountStreamer'
 
 // Finding #15: an account streamer that is connected-but-dead must notice,
@@ -122,5 +122,183 @@ describe('AccountStreamer', () => {
       expect(s.subscribed).toEqual([])
       s.stop()
     }
+  })
+})
+
+// The Account light stayed orange and nothing said why. Each failure is kept
+// while the stream reconnects, logged once without a value, and gone once connected.
+describe('AccountStreamer says why it is not connected', () => {
+  const ACCOUNTS = ['5WT00001', '5WT00002']
+  const TOKEN = 'made-up-streamer-token-0123456789abcdef'
+  type Reply = (ws: Wire, m: any) => void
+
+  /** A streamer that answers each connect with the next script (the last one repeats). */
+  class Wire {
+    readyState = 0
+    onopen: ((e: unknown) => void) | null = null
+    onmessage: ((e: { data: unknown }) => void) | null = null
+    onerror: ((e: unknown) => void) | null = null
+    onclose: ((e: unknown) => void) | null = null
+    constructor(readonly reply: Reply | 'refuse-socket' | 'never-opens') {
+      if (reply === 'never-opens') return
+      setTimeout(() => {
+        if (reply === 'refuse-socket') return this.end(1002, 'Expected 101 status code')
+        this.readyState = 1
+        this.onopen?.({})
+      })
+    }
+    send(s: string) {
+      const m = JSON.parse(s)
+      setTimeout(() => this.readyState === 1 && (this.reply as Reply)(this, m))
+    }
+    say(msg: unknown) {
+      this.onmessage?.({ data: JSON.stringify(msg) })
+    }
+    end(code: number, reason = '') {
+      if (this.readyState === 3) return
+      this.readyState = 3
+      setTimeout(() => this.onclose?.({ code, reason }))
+    }
+    close() {
+      this.end(1000)
+    }
+  }
+
+  const ok: Reply = (ws, m) => ws.say({ status: 'ok', action: m.action, 'web-socket-session-id': '5b6e2799', value: m.value, 'request-id': m['request-id'] })
+
+  function open(replies: Wire['reply'][], opts: { token?: () => Promise<string>; ackTimeoutMs?: number; heartbeatMs?: number; heartbeatAckMs?: number } = {}) {
+    let sockets = 0
+    const states: [string, string | undefined][] = []
+    const logged: string[] = []
+    const synced: string[][] = []
+    const messages: unknown[] = []
+    const { token, ...rest } = opts
+    const s = new AccountStreamer(
+      'ws://fake',
+      token ?? (async () => TOKEN),
+      (m) => messages.push(m),
+      (st, err) => states.push([st, err]),
+      (a) => synced.push(a),
+      { ackTimeoutMs: 1000, ...rest, log: (l) => logged.push(l), createSocket: () => new Wire(replies[Math.min(sockets++, replies.length - 1)]) as unknown as WebSocket }
+    )
+    s.start(ACCOUNTS)
+    return { s, states, logged, synced, messages, sockets: () => sockets }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', { OPEN: 1 })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  const cases: [string, Wire['reply'], string, string?][] = [
+    // QuantConnect's captured refusal: no request id.
+    ['a refusal without a request id', (ws) => ws.say({ status: 'error', action: 'connect', 'web-socket-session-id': '423f58ac', message: 'failed' }), 'tastytrade refused the account stream (failed)', 'Accounts asked for: 2. Fields received: status: string, action: string, web-socket-session-id: string, message: string'],
+    // The one others captured from the sandbox: the id comes back as text.
+    ['a refusal with the request id as text', (ws, m) => ws.say({ action: 'connect', status: 'error', message: 'queue-declare-failed', 'request-id': String(m['request-id']), 'ws-sequence': 0 }), 'tastytrade refused the account stream (queue-declare-failed)', 'request-id: string, ws-sequence: number'],
+    ['a refusal that repeats the token and an account', (ws, m) => ws.say({ action: 'connect', status: 'error', message: `No ${m.value[0]} for ${m['auth-token']}`, [m.value[1]]: 1 }), 'tastytrade refused the account stream (No [hidden] for Bearer [hidden])', '[hidden]: number'],
+    ['a refusal without a reason', (ws) => ws.say({ action: 'connect', status: 'error' }), 'tastytrade refused the account stream (no reason given)'],
+    ['a confirmation without the request id', (ws, m) => ws.say({ action: 'connect', status: 'ok', value: m.value }), 'tastytrade confirmed an account stream without its request id', 'action: string, status: string, value: list of 2 (string)'],
+    ['a confirmation without the accounts', (ws, m) => ws.say({ action: 'connect', status: 'ok', 'request-id': m['request-id'] }), 'tastytrade confirmed the account stream without the account list', 'request-id: number'],
+    ['a confirmation of only some accounts', (ws, m) => ws.say({ action: 'connect', status: 'ok', 'request-id': m['request-id'], value: m.value.slice(1) }), 'tastytrade confirmed a different set of accounts than asked for', 'value: list of 1 (string)'],
+    ['no answer', () => {}, 'tastytrade did not confirm the accounts in time', 'Nothing was received'],
+    ['something else than a confirmation', (ws) => ws.say({ kind: 'hello', account: ACCOUNTS[0] }), 'tastytrade did not confirm the accounts in time', 'Fields of the last other message: kind: string, account: string'],
+    ['a confirmation of another request', (ws, m) => ws.say({ action: 'connect', status: 'ok', 'request-id': m['request-id'] + 100, value: m.value }), 'tastytrade did not confirm the accounts in time', '(for another request id)'],
+    ['a frame that is not JSON', (ws) => ws.onmessage?.({ data: '<html>' }), 'tastytrade did not confirm the accounts in time', 'Fields of the last other message: not JSON'],
+    ['a socket closed before the confirmation', (ws) => ws.end(1008, 'policy'), 'The account stream closed before tastytrade confirmed the accounts (code 1008: policy)'],
+    ['a refused socket', 'refuse-socket', 'Could not connect to the account stream (code 1002: Expected 101 status code)']
+  ]
+  for (const [name, reply, why, detail] of cases)
+    it(`${name}: kept while it retries, logged once, gone once connected`, async () => {
+      const t = open([reply, reply, reply, ok])
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(t.states.at(-1)).toEqual(['connecting', why])
+      expect(t.s.subscribed).toEqual([])
+      expect(t.synced).toEqual([])
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(t.sockets()).toBe(4)
+      // Never without its reason in between, and none left at the end.
+      const first = t.states.findIndex(([, err]) => err)
+      expect(t.states.slice(first, -1).every(([, err]) => err === why)).toBe(true)
+      expect(t.states.at(-1)).toEqual(['connected', undefined])
+      expect(t.synced).toEqual([ACCOUNTS])
+      expect(t.logged).toHaveLength(2)
+      expect(t.logged[0]).toContain(`Account stream: ${why}.`)
+      if (detail) expect(t.logged[0]).toContain(detail)
+      expect(t.logged[1]).toBe('Account stream: connected.')
+      const said = JSON.stringify([t.logged, t.states])
+      for (const secret of [...ACCOUNTS, TOKEN]) expect(said).not.toContain(secret)
+      t.s.stop()
+    })
+
+  it('a token that cannot be renewed is named', async () => {
+    const t = open([ok], { token: () => Promise.reject(new Error('Token refresh failed: timeout')) })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.states.at(-1)).toEqual(['connecting', 'No tastytrade token for the account stream (Token refresh failed: timeout)'])
+    expect(t.logged).toHaveLength(1)
+    t.s.stop()
+    expect(t.states.at(-1)).toEqual(['disconnected', undefined])
+  })
+
+  it('a socket that never opens is given up and named', async () => {
+    const t = open(['never-opens'])
+    await vi.advanceTimersByTimeAsync(15_100)
+    expect(t.states.at(-1)).toEqual(['connecting', 'Could not connect to the account stream (no answer in 15 seconds)'])
+    expect(t.logged).toHaveLength(1)
+    t.s.stop()
+  })
+
+  it('a second reason is logged too, and a later outage logs its reason again', async () => {
+    let live: Wire | undefined
+    const drops: Reply = (ws, m) => ((live = ws), ok(ws, m))
+    const t = open([(ws) => ws.end(1006), () => {}, drops], { heartbeatMs: 2000, heartbeatAckMs: 1000 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(t.states.at(-1)).toEqual(['connected', undefined])
+    live!.end(1001, 'going away')
+    await vi.advanceTimersByTimeAsync(10_000)
+    live!.end(1001, 'going away')
+    await vi.advanceTimersByTimeAsync(10_000)
+    const lost = 'Account stream: The connection to the account stream was lost (code 1001: going away). Trying again.'
+    expect(t.logged).toEqual([
+      'Account stream: The account stream closed before tastytrade confirmed the accounts (code 1006). Trying again.',
+      'Account stream: tastytrade did not confirm the accounts in time. Nothing was received. Trying again.',
+      'Account stream: connected.',
+      lost,
+      'Account stream: connected.',
+      lost,
+      'Account stream: connected.'
+    ])
+    t.s.stop()
+  })
+
+  it('a connection that drops right after each confirmation does not fill the log', async () => {
+    const t = open([(ws, m) => (ok(ws, m), ws.end(1011))])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(t.sockets()).toBeGreaterThan(10)
+    expect(t.logged).toHaveLength(3)
+    t.s.stop()
+  })
+
+  it('a confirmation that comes after the wait does not count', async () => {
+    let late: (() => void) | undefined
+    const t = open([(ws, m) => (late ??= () => ok(ws, m))])
+    await vi.advanceTimersByTimeAsync(1002)
+    late!()
+    expect(t.states.some(([st]) => st === 'connected')).toBe(false)
+    expect(t.synced).toEqual([])
+    t.s.stop()
+  })
+
+  it('takes the request id as text, binary frames, and several messages in one', async () => {
+    const order = { type: 'Order', data: { id: 1 } }
+    const t = open([(ws, m) => m.action === 'connect' && ws.onmessage?.({ data: new TextEncoder().encode(JSON.stringify({ results: [{ status: 'ok', action: 'connect', value: [...m.value].reverse(), 'request-id': String(m['request-id']) }, order] })) })])
+    await vi.advanceTimersByTimeAsync(10)
+    expect(t.states.at(-1)).toEqual(['connected', undefined])
+    expect(t.synced).toEqual([ACCOUNTS])
+    expect(t.messages).toEqual([order])
+    t.s.stop()
   })
 })

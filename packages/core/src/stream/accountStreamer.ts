@@ -1,3 +1,4 @@
+import { blankSecrets } from '../blank'
 import type { ConnState } from '../types'
 import { messageText, type Timer } from './socket'
 
@@ -14,6 +15,25 @@ export interface AccountStreamerOptions {
   /** how long a heartbeat may go unanswered */
   heartbeatAckMs?: number
   createSocket?: (url: string) => WebSocket
+  /** why the stream is down, once per reason, and when it is back */
+  log?: (line: string) => void
+}
+
+/** What tastytrade worded itself, short and without anything that can be an account number or a token. */
+function worded(text: unknown): string {
+  if (typeof text !== 'string') return ''
+  return blankSecrets(text)
+    .replace(/[\w.+/=-]{6,}/g, (word) => (/\d/.test(word) ? '[hidden]' : word))
+    .slice(0, 200)
+}
+
+/** The fields of a message and their types, never a value. */
+function shapeOf(msg: unknown): string {
+  const type = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? `list of ${v.length} (${[...new Set(v.map((x) => typeof x))].join(', ')})` : typeof v)
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return type(msg)
+  return Object.entries(msg)
+    .map(([k, v]) => `${worded(k)}: ${type(v)}`)
+    .join(', ')
 }
 
 /**
@@ -26,6 +46,8 @@ export interface AccountStreamerOptions {
  *   `request-id`) within `ackTimeoutMs`; otherwise it is closed and retried.
  * - Heartbeats must be answered within `heartbeatAckMs`, so a socket that is
  *   open but dead is detected.
+ * - Whatever ends a connection is kept as the reason while the stream
+ *   reconnects, and dropped once the server acknowledges the accounts again.
  * - `onSynced` fires after EVERY acknowledged (re)connection, including the
  *   first, so the caller resyncs over REST whatever happened while we were away.
  */
@@ -44,6 +66,15 @@ export class AccountStreamer {
   private heartbeatSentAt = 0
   private heartbeatAcked = true
   private ackedAccounts: string | null = null
+  /** why the stream is down: the last failure since it was last acknowledged */
+  private failure?: string
+  /** the reasons logged in this outage; an outage ends with the first answered heartbeat */
+  private logged = new Set<string>()
+  private saidConnected = false
+  /** the current socket is being closed for a reason already given */
+  private failing = false
+  /** the fields of the last message on this socket that was not the confirmation we wait for */
+  private unread = ''
   private readonly ackTimeoutMs: number
   private readonly heartbeatMs: number
   private readonly heartbeatAckMs: number
@@ -79,6 +110,9 @@ export class AccountStreamer {
     this.clearTimers()
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.reconnectTimer = null
+    this.failure = undefined
+    this.logged.clear()
+    this.saidConnected = false
     const ws = this.ws
     this.ws = null
     if (ws) {
@@ -92,6 +126,25 @@ export class AccountStreamer {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     if (this.ackTimer) clearTimeout(this.ackTimer)
     this.heartbeatTimer = this.ackTimer = null
+  }
+
+  /** This connection is over: say why, and close it. `onclose` then retries. */
+  private fail(ws: WebSocket | null, why: string, detail = '') {
+    if (!ws || this.ws !== ws || this.failing) return
+    this.pendingConnect = null
+    this.failing = true
+    this.setFailure(why, detail)
+    ws.close()
+  }
+
+  private setFailure(why: string, detail = '') {
+    this.failure = why
+    if (!this.logged.has(why)) {
+      this.logged.add(why)
+      this.saidConnected = false
+      this.opts.log?.(`Account stream: ${why}.${detail ? ` ${detail}.` : ''} Trying again.`)
+    }
+    this.onState('error', why)
   }
 
   private async send(action: string, value?: unknown): Promise<number | undefined> {
@@ -113,27 +166,31 @@ export class AccountStreamer {
       this.pendingConnect = { id, accounts }
       if (this.ackTimer) clearTimeout(this.ackTimer)
       this.ackTimer = setTimeout(() => {
-        if (this.ws !== ws || !this.pendingConnect || this.pendingConnect.id !== id) return
-        this.onState('error', 'account streamer did not acknowledge the subscription')
-        ws?.close()
+        if (this.pendingConnect?.id !== id) return
+        this.fail(ws, 'tastytrade did not confirm the accounts in time', this.unread ? `Fields of the last other message: ${this.unread}` : 'Nothing was received')
       }, this.ackTimeoutMs)
     } catch (e) {
-      this.onState('error', (e as Error).message)
-      ws?.close()
+      this.fail(ws, `No tastytrade token for the account stream (${worded((e as Error).message)})`)
     }
   }
 
   private async connect() {
     if (this.stopped) return
-    this.onState('connecting')
+    this.onState('connecting', this.failure)
     this.ackedAccounts = null
+    this.unread = ''
+    this.failing = false
     const ws = this.opts.createSocket ? this.opts.createSocket(this.url) : new WebSocket(this.url)
+    ws.binaryType = 'arraybuffer'
     this.ws = ws
+    let opened = false
+    let socketError = ''
     const handshake = setTimeout(() => {
-      if (ws.readyState !== WebSocket.OPEN) ws.close()
+      if (ws.readyState !== WebSocket.OPEN) this.fail(ws, 'Could not connect to the account stream (no answer in 15 seconds)')
     }, 15_000)
     ws.onopen = () => {
       clearTimeout(handshake)
+      opened = true
       this.lastRx = Date.now()
       void this.sendConnect()
     }
@@ -143,24 +200,31 @@ export class AccountStreamer {
       try {
         msg = JSON.parse(messageText(ev.data))
       } catch {
+        this.unread = 'not JSON'
         return
       }
-      if (msg.action === 'connect') return this.onConnectAck(ws, msg)
-      if (msg.action === 'heartbeat') {
-        this.heartbeatAcked = true
-        return
-      }
-      if (msg.type && msg.data) this.onMessage(msg as AccountMessage)
+      // tastytrade's own SDK also takes several messages in one: { results: [...] }.
+      for (const m of Array.isArray(msg?.results) ? msg.results : [msg]) this.onOne(ws, m)
     }
-    ws.onerror = () => this.onState('error', 'account streamer connection error')
-    ws.onclose = () => {
+    // Not usable from here on. The close that always follows usually has a better reason.
+    ws.onerror = (ev) => {
+      socketError = (ev as ErrorEvent)?.message ?? ''
+      if (!this.failing) this.onState('error', this.failure ?? 'The connection to the account stream failed')
+    }
+    ws.onclose = (ev) => {
       clearTimeout(handshake)
       this.clearTimers()
+      const acked = this.ackedAccounts !== null
       this.pendingConnect = null
       this.ackedAccounts = null
       if (this.ws === ws) this.ws = null
       if (this.stopped) return
-      this.onState('connecting')
+      if (!this.failing) {
+        const said = [ev?.code && `code ${ev.code}`, worded(ev?.reason || socketError)].filter(Boolean).join(': ')
+        const what = !opened ? 'Could not connect to the account stream' : acked ? 'The connection to the account stream was lost' : 'The account stream closed before tastytrade confirmed the accounts'
+        this.setFailure(said ? `${what} (${said})` : what)
+      }
+      this.onState('connecting', this.failure)
       const delay = Math.min(30_000, 500 * 2 ** this.attempt++) * (0.5 + Math.random())
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null
@@ -169,33 +233,47 @@ export class AccountStreamer {
     }
   }
 
+  private onOne(ws: WebSocket, msg: any) {
+    if (msg?.action === 'connect') return this.onConnectAck(ws, msg)
+    if (this.pendingConnect || this.ackedAccounts === null) this.unread = shapeOf(msg)
+    if (msg?.action === 'heartbeat') {
+      this.heartbeatAcked = true
+      this.logged.clear()
+      return
+    }
+    if (msg?.type && msg.data) this.onMessage(msg as AccountMessage)
+  }
+
   /**
-   * The ack contract (M6): `action: connect`, our `request-id`, `status: ok`
-   * and `value` = exactly the account set we asked for. An ack missing the
+   * The ack contract (M6), as tastytrade documents it: `action: connect`, our
+   * `request-id` (a number, or the same number as text), `status: ok` and
+   * `value` = exactly the account set we asked for. An ack missing the
    * request id or the account list cannot be correlated: the socket is
-   * treated as broken (closed and retried), never as subscribed.
+   * treated as broken (closed and retried), never as subscribed. A refusal
+   * needs no request id: tastytrade also sends it without one.
+   * https://developer.tastytrade.com/docs/guides/stream-account-updates
    */
   private onConnectAck(ws: WebSocket, msg: any) {
     const p = this.pendingConnect
     if (!p) return
     const raw = msg['request-id']
     const rid = raw === undefined || raw === null || raw === '' ? Number.NaN : Number(raw)
-    const fail = (why: string) => {
-      this.onState('error', why)
-      ws.close()
-    }
-    if (!Number.isFinite(rid)) return fail('account streamer acknowledged a subscription without its request id')
+    const fail = (why: string) => this.fail(ws, why, `Accounts asked for: ${p.accounts.split(',').length}. Fields received: ${shapeOf(msg)}`)
     // An ack for an earlier connect on this socket: not the one we wait for.
-    if (rid !== p.id) return
-    if (msg.status !== 'ok') return fail(msg.message ?? 'connect rejected')
-    if (!Array.isArray(msg.value)) return fail('account streamer acknowledged a subscription without the account list')
+    if (Number.isFinite(rid) && rid !== p.id) return void (this.unread = `${shapeOf(msg)} (for another request id)`)
+    if (msg.status !== 'ok') return fail(`tastytrade refused the account stream (${worded(msg.message) || 'no reason given'})`)
+    if (!Number.isFinite(rid)) return fail('tastytrade confirmed an account stream without its request id')
+    if (!Array.isArray(msg.value)) return fail('tastytrade confirmed the account stream without the account list')
     const echoed = [...new Set(msg.value.map(String))].sort().join(',')
-    if (echoed !== p.accounts) return fail('account streamer acknowledged a different account set')
+    if (echoed !== p.accounts) return fail('tastytrade confirmed a different set of accounts than asked for')
     this.pendingConnect = null
     if (this.ackTimer) clearTimeout(this.ackTimer)
     this.ackTimer = null
     this.ackedAccounts = p.accounts
     this.attempt = 0
+    this.failure = undefined
+    if (!this.saidConnected) this.opts.log?.('Account stream: connected.')
+    this.saidConnected = true
     this.onState('connected')
     this.startHeartbeat(ws)
     this.onSynced(p.accounts ? p.accounts.split(',') : [])
@@ -208,12 +286,11 @@ export class AccountStreamer {
     this.heartbeatTimer = setInterval(() => {
       const now = Date.now()
       if (!this.heartbeatAcked && now - this.heartbeatSentAt > this.heartbeatAckMs) {
-        this.onState('error', 'account streamer stopped answering heartbeats')
-        ws.close()
+        this.fail(ws, 'tastytrade stopped answering on the account stream')
         return
       }
       if (now - this.lastRx > this.heartbeatMs * 3) {
-        ws.close()
+        this.fail(ws, 'The account stream went silent')
         return
       }
       if (this.heartbeatAcked && now - this.heartbeatSentAt >= this.heartbeatMs) {

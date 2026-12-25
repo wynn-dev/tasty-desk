@@ -403,7 +403,7 @@ export class DeskServer {
     const cfg = opts.config
     const log = opts.log ?? ((l) => console.log(l))
     this.log = (l) => log(blankSecrets(l))
-    this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly })
+    this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly, log: (l) => this.log(l) })
     this.approvals = new ApprovalBroker(
       () => [...this.conns.values()].filter((c) => c.device),
       (req, outcome, deviceId) => {

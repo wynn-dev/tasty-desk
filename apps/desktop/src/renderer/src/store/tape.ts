@@ -58,7 +58,9 @@ export class Tape {
     if (min === this.min) return
     const more = min < this.min
     this.min = min
-    this.rows = this.passing(more ? this.recent : this.rows)
+    // Listed ones no longer among the recent are all older than those.
+    const recent = new Set(this.recent)
+    this.rows = more ? this.passing(this.recent).concat(this.rows.filter((t) => !recent.has(t))).slice(0, MAX) : this.passing(this.rows)
     this.release()
   }
 

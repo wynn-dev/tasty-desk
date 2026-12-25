@@ -50,6 +50,14 @@ it('a higher smallest size keeps the big ones listed; a lower one brings back th
   expect(sizes(t).slice(0, 3)).toEqual([7, 150, 1])
 })
 
+it('a lower smallest size keeps the big ones listed that small trades since have outnumbered', () => {
+  const t = new Tape(500)
+  t.add([trade(1000), ...many(300, 10)])
+  t.add([trade(200), trade(600)])
+  t.setMin(200)
+  expect(sizes(t)).toEqual([600, 200, 1000])
+})
+
 it('colours a trade by its side, else against the trade before it, listed or not', () => {
   const t = new Tape(100)
   t.add([trade(100, 10), trade(1, 12), trade(100, 11), trade(100, 11, 'BUY'), trade(100, 12, 'SELL')])

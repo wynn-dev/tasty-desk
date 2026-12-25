@@ -71,7 +71,7 @@ if (testHooksEnabled()) app.commandLine.appendSwitch('disable-backgrounding-occl
 app.setName('Tasty Desk')
 app.setAboutPanelOptions({
   applicationName: 'Tasty Desk',
-  credits: 'Market data and brokerage by tastytrade.'
+  credits: 'Market data and brokerage by tastytrade. Not affiliated with tastytrade, Inc. Trading involves risk.'
 })
 
 let windows: WindowManager

@@ -2,7 +2,9 @@
 
 # Tasty Desk
 
-A fast, multi-monitor trading desk for [tastytrade](https://tastytrade.com). You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has live quotes, charts, option chains with Greeks, time & sales, positions and orders. It is meant for personal use with your own account.
+A fast, multi-monitor trading desk for [tastytrade](https://tastytrade.com). You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has live quotes, charts, option chains with Greeks, time & sales, positions and orders. It is meant for personal use with your own account. Not affiliated with tastytrade, Inc. Trading involves risk.
+
+tastytrade's [API terms](https://assets.tastyworks.com/production/documents/USA/open_api_terms_and_conditions.pdf) cover using your own account with your own software; anyone else needs tastytrade's approval.
 
 > **Status: order sending is not release-ready yet.** An independent review of the order flow is still open (cross-account cancel reuse, keyboard send from the ticket, cancel/fill reconciliation and more). Until a release says otherwise, keep every device at the default `read` + `preview` permissions (do **not** run `tdsrv devices grant … trade`) and use Tasty Desk for market data, charts, analysis and order *review* only.
 
@@ -47,7 +49,7 @@ The repository is a pnpm workspace:
 
 ## Install the server
 
-Download `tdsrv` for your platform from the [latest release](../../releases/latest) (check it against `SHA256SUMS`), put it on your `PATH`, and make it executable. The rolling [edge release](../../releases/tag/edge) has the newest build of `main`.
+Download `tdsrv` for your platform from the [latest release](../../releases/latest) (check it against `SHA256SUMS`; `tdsrv-THIRD-PARTY-NOTICES.txt` has the licences of the libraries in it), put it on your `PATH`, and make it executable. The rolling [edge release](../../releases/tag/edge) has the newest build of `main`.
 
 ```bash
 sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
@@ -76,7 +78,7 @@ One server runs per data folder. A second `tdsrv start` stops with a message tha
 
 The server keeps 8 MB of the disk for itself in `disk-reserve` in the data folder, so that cancels can still be saved and sent when the disk is full. New orders and changes are refused until there is room again. Both apps warn below 500 MB. Don't delete the file: it is all that keeps cancels working then. On a disk with snapshots, such as a Mac with local Time Machine snapshots, the space it gives up may not come free: if a cancel is refused because the disk is full, cancel the order in tastytrade's own app.
 
-**Devices stay paired when upgrading from 0.2.0 or 0.2.1.**
+**Devices stay paired when upgrading from 0.2.0, 0.2.1 or 0.2.2.**
 
 *Only for older folders shared by the simulator and live server*, stop the old server before starting the new version, then [pair each device again](#pair-a-device) with its own server. The old data doesn't say which devices and agents were allowed only in the simulator, so the first time the folder is used for live, its devices, pairing codes, agent token and agent settings are removed. Your orders, tastytrade login, watchlists, drawings and the read-only switch stay; check read-only once, as it may have been changed in the simulator. The server's start output and the app say this too. The simulator starts with an empty folder.
 
@@ -134,7 +136,7 @@ tdsrv service logs                   # follow logs; Ctrl-C to exit
 
 Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
 
-**Upgrade to 0.2.2.** Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
+**Upgrade to 0.2.3.** Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
 
 | Setup | Restart | Checks before and after |
 | --- | --- | --- |
@@ -146,7 +148,7 @@ Look for the expected environment and folder, `server running` with a PID and `r
 
 Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock; a read-only switch set in an app stays on, and `init` says so. It leaves service flags alone, and says when it put the address, port or name back to the default.
 
-From 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.2 server, nor a 0.2.2 app through a 0.2.0 server.
+From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.3 server, nor a 0.2.3 app through a 0.2.0 server.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
 
@@ -236,8 +238,8 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
 
 ## Using it
 
-- **Panels:** Watchlist, Chart, Option Chain, Order Ticket, Positions, Orders, Account, Time & Sales. Add panels from the **Panels** menu (⌘1–⌘8) or the `+` on any tab strip. Drag tabs to split or stack them.
-- **Multi-monitor:** `⧉` moves a panel into its own window, which you can drag to any display. Window positions and dock layouts are saved **per monitor arrangement**. When you dock the laptop or plug in the same screens again, your layout comes back.
+- **Panels:** Watchlist, Chart, Option Chain, Order Ticket, Positions, Orders, Account, Time & Sales, Volatility Surface. Add panels from the **Panels** menu (⌘1–⌘9) or the `+` on any tab strip. Drag tabs to split or stack them.
+- **Multi-monitor:** `⧉` moves a panel into its own window, which you can drag to any display. Window positions and dock layouts are saved **per monitor arrangement**. When you dock the laptop or plug in the same screens again, your layout comes back, with the panels and windows closed since. Panels that are still open keep what they show, and an open order ticket and windows opened since always stay open.
 - **Link colors:** panels that share a color follow the same symbol. Click a watchlist row and the red chart, chain, ticket and T&S panels all switch to it.
 - **Watchlists** are kept **on your server**: the desktop and the iPhone show the same ones, and a change on one shows on the others at once. Without the server you see the last lists but cannot change them. The lists a desktop kept before this version are added to the server's the first time it connects (lists of the same name become one). **Import** adds your tastytrade watchlists.
 - **Orders:**

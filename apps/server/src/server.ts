@@ -37,6 +37,7 @@ import {
   USER_STATE_KEY_RE,
   USER_STATE_MAX_KEYS,
   USER_STATE_MAX_VALUE_BYTES,
+  USER_STATE_PART_BYTES,
   WS_PATH,
   agentContent,
   approvalContent,
@@ -88,6 +89,8 @@ const SOFT_BUFFER = 256 * 1024
 /** hard cap: Bun closes the socket (client reconnects and resubscribes) */
 const HARD_BUFFER = 8 * 1024 * 1024
 const MAX_CONNECTIONS = 256
+/** Mac apps up to 0.2.2 take frames of at most 4 MB; this leaves room for the rest of the answer */
+const OLD_MAC_MAX_STATE = 4 * 1024 * 1024 - 1024
 /**
  * Connections that have not signed in yet: for each address, and in all. Counted apart from signed-in ones.
  * For an address it is far more than one person's devices that connect in the same moment (after a restart,
@@ -1340,7 +1343,8 @@ export class DeskServer {
     'intents.acknowledge': (c, p) => {
       if (p.seen !== undefined && !Number.isFinite(p.seen)) throw new RpcError(ERR.badRequest, 'seen must be a number')
       if (p.outcome !== undefined && !INTENT_OUTCOMES.includes(p.outcome as IntentOutcome)) throw new RpcError(ERR.badRequest, `outcome must be one of ${INTENT_OUTCOMES.join(', ')}`)
-      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined)
+      if (p.hideOnly !== undefined && typeof p.hideOnly !== 'boolean') throw new RpcError(ERR.badRequest, 'hideOnly must be true or false')
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined, p.hideOnly)
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },
@@ -1475,7 +1479,14 @@ export class DeskServer {
       } else if (p.prefix !== undefined && p.prefix !== '') {
         if (typeof p.prefix !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(p.prefix)) throw new RpcError(ERR.badRequest, 'prefix must be 1-128 characters of letters, digits and ._:/-')
         entries = store.getState({ prefix: p.prefix })
-      } else entries = store.getState()
+      } else if (p.after !== undefined) {
+        return { ...store.getStatePart(p.after === '' ? '' : stateKey(p.after), USER_STATE_PART_BYTES), rev: store.stateRev() }
+      } else {
+        entries = store.getState()
+        // Mac apps up to 0.2.2 ask for everything at once, and drop the connection (again and again) over a frame this large.
+        if (Buffer.byteLength(JSON.stringify(entries)) > OLD_MAC_MAX_STATE)
+          throw new RpcError(ERR.badRequest, 'Too much saved state for one answer. Update the app to sync charts and settings.')
+      }
       return { entries, rev: store.stateRev() }
     },
     'state.set': (c, p) => {

@@ -17,7 +17,7 @@ export function AccountStrip() {
         ['Cash', fmtMoney(balances.cash)],
         ['Option BP', fmtMoney(balances.derivativeBp)],
         ['Stock BP', fmtMoney(balances.equityBp)],
-        ['Excess', fmtMoney(balances.maintenanceExcess), balances.maintenanceExcess < 0 ? 'down' : undefined]
+        ['Excess', fmtMoney(balances.maintenanceExcess), (balances.maintenanceExcess ?? 0) < 0 ? 'down' : undefined]
       ]
     : []
   return (

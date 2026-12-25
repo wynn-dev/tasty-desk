@@ -1,6 +1,6 @@
 import type { UserStateEntry } from '@shared/desktop'
 import { DEFAULT_SYMBOL_STATE, isSymbolState, mergeSymbolState } from '@tasty-desk/charts'
-import { ERR, RpcError, type TastyDeskClient } from '@tasty-desk/protocol'
+import { ERR, RpcError, type Result, type TastyDeskClient } from '@tasty-desk/protocol'
 
 /**
  * The desktop's copy of the server's user state (chart drawings and
@@ -16,6 +16,10 @@ export class UserStateSync {
   private offs: (() => void)[] = []
   private inflight = new Set<string>()
   private bases = new Map<string, UserStateEntry>()
+  /** revisions of deletions heard here: an answer read before one must not bring the key back */
+  private deleted = new Map<string, number>()
+  /** connections lost in a row while an older server sent everything at once */
+  private lost = 0
 
   constructor(
     initial: { entries: UserStateEntry[]; pending: string[]; chartBases?: UserStateEntry[] },
@@ -43,6 +47,7 @@ export class UserStateSync {
   attach(client: TastyDeskClient) {
     for (const off of this.offs) off()
     this.inflight = new Set()
+    this.lost = 0
     this.client = client
     this.offs = [
       client.on('ready', () => void this.resync()),
@@ -62,6 +67,7 @@ export class UserStateSync {
     this.pending.clear()
     this.inflight = new Set()
     this.bases.clear()
+    this.deleted.clear()
   }
 
   /** A window changed a value. */
@@ -91,8 +97,11 @@ export class UserStateSync {
     if (this.pending.has(e.key)) return
     const cur = this.entries.get(e.key)
     if (cur && cur.rev >= e.rev && cur.rev > 0) return
-    if (e.deleted) this.entries.delete(e.key)
-    else this.entries.set(e.key, e)
+    if ((this.deleted.get(e.key) ?? 0) > e.rev) return
+    if (e.deleted) {
+      this.entries.delete(e.key)
+      this.deleted.set(e.key, e.rev)
+    } else this.entries.set(e.key, e)
     this.notify(e)
     this.onDirty()
   }
@@ -100,18 +109,34 @@ export class UserStateSync {
   private async resync() {
     const c = this.client
     if (!c || c.state !== 'ready') return
+    // Servers up to 0.2.2 only send everything at once. When that is more than
+    // our socket takes, each try costs the connection: stop, and stay connected.
+    const parts = c.hasFeature('state.parts')
+    if (!parts && this.lost >= 2) {
+      console.warn('[state] too much saved state for this server to send. Update the server to sync charts and settings.')
+      for (const k of this.pending) this.push(k)
+      return
+    }
     try {
-      const { entries, rev } = await c.call('state.get', {})
-      if (this.client !== c) return
       const seen = new Set<string>()
-      for (const e of entries) {
-        seen.add(e.key)
-        this.apply(e)
+      // The first part's: a key written after it may be in no part, and is not deleted.
+      let rev: number | undefined
+      for (let after: string | undefined = ''; after !== undefined; ) {
+        const part: Result<'state.get'> = await c.call('state.get', parts ? { after } : {})
+        if (this.client !== c) return
+        this.lost = 0
+        rev ??= part.rev
+        for (const e of part.entries) {
+          seen.add(e.key)
+          this.apply(e)
+        }
+        after = part.next
       }
       // Deleted on the server while we were away (and not touched here since).
-      for (const [k, e] of this.entries) if (!seen.has(k) && !this.pending.has(k) && e.rev > 0 && e.rev <= rev) this.apply({ ...e, value: null, deleted: true, rev: e.rev + 1 })
+      for (const [k, e] of this.entries) if (!seen.has(k) && !this.pending.has(k) && e.rev > 0 && e.rev <= rev!) this.apply({ ...e, value: null, deleted: true, rev: e.rev + 1 })
       for (const k of this.pending) this.push(k)
     } catch (e) {
+      if (!parts && e instanceof RpcError && e.code === ERR.connectionLost) this.lost++
       console.warn('[state] resync failed:', (e as Error).message)
     }
   }

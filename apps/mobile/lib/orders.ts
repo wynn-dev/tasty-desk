@@ -422,10 +422,12 @@ const putFrom = (c: TastyDeskClient | null, i: OrderIntent) => void (c && c === 
 
 /** Look again for what became of an action whose outcome is unknown. Sends nothing to the market. */
 export const recheck = async (i: OrderIntent) => putFrom(getClient(), await call('intents.recheck', { intentId: i.id }))
-/** Seen: stop showing the warning on this phone. The server keeps checking. */
-export async function acknowledge(i: OrderIntent): Promise<void> {
+/** Seen: stop showing the warning on this phone, and never more than that, whatever this phone may do by now. The server keeps checking. */
+export const hide = (i: OrderIntent) => acknowledge(i, true)
+/** The same, and if this phone may trade, the order no longer holds back another close: only for a button that says so. */
+export async function acknowledge(i: OrderIntent, hideOnly?: true): Promise<void> {
   try {
-    putFrom(getClient(), await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
+    putFrom(getClient(), await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome, hideOnly }))
     noteTold(i.id, stateOf(i))
   } catch (e) {
     if (!(e instanceof RpcError) || e.code !== ERR.notFound) throw e

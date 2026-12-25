@@ -1,5 +1,5 @@
+import { CHECK_FIRST } from '@tasty-desk/core/orderWords'
 import type { ReactNode } from 'react'
-import { CHECK_FIRST } from '../orders'
 import { Confirm } from './Confirm'
 
 /** What Dismiss asks of an order that may still be out there (`mayBeOut`), in the status bar and in Orders alike. `terms`: the order it is about. */

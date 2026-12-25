@@ -96,7 +96,7 @@ function step(e: ChainExpiration, i: number, steps: number): number {
  * Strike spacing changes along a chain (1-wide near the money, 5-wide further
  * out); counting listings on each side would silently build uneven wings.
  */
-function wings(e: ChainExpiration, lo: number, hi: number, n: number): [number, number] {
+export function wings(e: ChainExpiration, lo: number, hi: number, n: number): [number, number] {
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
   let i = lo - 1
   let j = hi + 1

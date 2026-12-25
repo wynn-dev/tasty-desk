@@ -14,7 +14,7 @@ Clients (the desktop app, later iOS) talk to a Tasty Desk server over **one WebS
 ## 1. Handshake
 
 ```
-server → {"t":"hello","protocol":2,"minProtocol":2,"server":{"id":"<serverId>","name":"…","version":"0.2.0"},"nonce":"<32 random bytes, base64url>"}
+server → {"t":"hello","protocol":2,"minProtocol":2,"server":{"id":"<serverId>","name":"…","version":"0.2.3"},"nonce":"<32 random bytes, base64url>"}
 client → {"t":"auth", …}   or   {"t":"pair", …}
 server → {"t":"ready", …}  or   {"t":"error","code":"4401","message":"…"} and close
 ```
@@ -48,7 +48,7 @@ Signatures may be raw `r||s` (64 bytes, what WebCrypto produces) or DER (what th
 
 ```json
 {"t":"pair","protocol":2,"code":"7KQ2M-9XD4P","publicKey":"<b64url SPKI>","name":"Ada's MacBook",
- "signature":"<b64url>","tlsFingerprint":"<hex, optional>","client":{"name":"Tasty Desk","version":"0.2.0","platform":"darwin"}}
+ "signature":"<b64url>","tlsFingerprint":"<hex, optional>","client":{"name":"Tasty Desk","version":"0.2.3","platform":"darwin"}}
 ```
 
 The code comes from `tdsrv pair` (Crockford base32, 10 characters, single use, 10 minutes by default; the server stores only its SHA-256). The server checks the signature **before** spending the code, then registers the device with the permissions the code carries (default `read`, `preview`). After 20 wrong codes, pairing is locked until the owner runs `tdsrv pair` again. Auth and pairing attempts are rate limited per client IP.
@@ -113,7 +113,7 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `intents.get` | `{intentId}`, or `{accountNumber, clientRequestId}` for the calling device's own intent sent with that request id, in whichever environment: the way to find what became of a request whose answer was lost (`not_found` = the server has no record of it). Both ways answer alike: an unsent intent past its TTL is `expired`, an unknown cancel has its `cancelAgain` (only in the server's own environment) | read |
 | `intents.list` | `{accountNumber?, limit?, since?, unresolved?}`; `unresolved: true` lists **every** unknown or in-flight intent, and the calling device's own cancels that were rejected or whose orders filled, partly filled or ended some other way and which it has not acknowledged in that version and with that outcome, regardless of age or how many newer ones exist (clients load it separately at startup) | read |
 | `intents.recheck` | `{intentId}`: look for evidence of an unknown outcome now | read |
-| `intents.acknowledge` | `{intentId, seen?, outcome?}`: this device saw the unknown-outcome warning, or the result of its cancel. `seen` is the `broker.updatedAt` it was shown (0 if there was none) and `outcome` the outcome; anything newer, and any other outcome, is unseen again: hiding "unknown" does not hide that it then expired unsent. Without `outcome` (older clients) only the version counts. Without `seen` it covers what the server knows at that moment, but never a cancel's result (a fill, a partial fill or another end). Recorded **per device** in `acknowledgements`; it never hides the warning for anyone else and never changes the outcome. From a device that may trade at that moment (it holds `trade` and `preview` and, if it is a phone, has registered its trade key) it also stops an order, bracket or change with an unknown outcome from counting as a close, for everyone and for good: see `closes` below. Until then such an intent has `stillCounts: true`, and `acknowledgements` leaves out every device that may trade now: one that acknowledged it before it could is shown the warning again and can lift the block. A connected device whose permissions or trade key change is sent these intents again | read |
+| `intents.acknowledge` | `{intentId, seen?, outcome?, hideOnly?}`: this device saw the unknown-outcome warning, or the result of its cancel. `seen` is the `broker.updatedAt` it was shown (0 if there was none) and `outcome` the outcome; anything newer, and any other outcome, is unseen again: hiding "unknown" does not hide that it then expired unsent. Without `outcome` (older clients) only the version counts. Without `seen` it covers what the server knows at that moment, but never a cancel's result (a fill, a partial fill or another end). Recorded **per device** in `acknowledgements`; it never hides the warning for anyone else and never changes the outcome. From a device that may trade at that moment (it holds `trade` and `preview` and, if it is a phone, has registered its trade key) it also stops an order, bracket or change with an unknown outcome from counting as a close, for everyone and for good: see `closes` below. With `hideOnly: true` it never does, whatever the device may do; servers up to 0.2.2 ignore that field, and lift the block for any device. Until then such an intent has `stillCounts: true`, and `acknowledgements` leaves out every device that may trade now: one that acknowledged it before it could is shown the warning again and can lift the block. A connected device whose permissions or trade key change is sent these intents again | read |
 | `server.setReadOnly` | `{readOnly}` | read to turn on; admin to turn off; never when locked |
 | `devices.list` / `devices.grant` / `devices.revoke` | `{deviceId, permissions?}` (`grant` sets the exact list) | admin |
 | `agent.status` | – | read |
@@ -124,7 +124,7 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `jobs.kinds` | – | read |
 | `jobs.start` | `{kind, params}` → `{jobId}` | read |
 | `jobs.cancel` | `{jobId}` | read |
-| `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}` (all entries when both are omitted) | read |
+| `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}`; `{after}` → one part of everything, `{entries, rev, next?}`; `{}` → everything in one answer, refused (`bad_request`) above 4 MB | read |
 | `state.set` | `{key, value, baseRev?}` → `UserStateEntry` | read |
 | `state.delete` | `{key}` → `UserStateEntry` (`deleted: true`) | read |
 | `device.setTradeKey` | `{publicKey, proof, previous?}` (see §2a) | read |
@@ -152,6 +152,7 @@ interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: 
 - Both apps use this check for `chart/<symbol>` and merge drawings by ID. The phone changes only `drawings` and keeps its chart settings local.
 - Every write is pushed as a `userState` event to **every other** connection (other devices and the writer's other connections), not back to the connection that wrote it.
 - Clients that were offline call `state.get` again after reconnecting.
+- To read everything, use parts (feature `state.parts`): `{after: ''}`, then `{after: next}` until an answer has no `next`. Parts are in key order and at most 512 KiB each. Another device can write between two parts: its `userState` event counts, and a part never replaces a newer `rev` or brings back a key deleted at a newer `rev`. A key you hold that is in no part was deleted if its `rev` is not above the **first** part's `rev`.
 
 ### Options analytics
 

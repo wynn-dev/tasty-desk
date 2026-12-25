@@ -14,6 +14,7 @@ export {
   intervalSeconds,
   barCloseTime,
   formatCountdown,
+  monthIndex,
   US_EQUITY_SESSION,
   CME_SESSION,
   FLAG_RTH,

@@ -6,20 +6,67 @@
  *   segments here before they reach Skia.
  * - Text uses the paragraph API (there is no drawText). Paragraphs are cached by
  *   font + color + text in a bounded LRU and disposed on eviction.
- * - Paths are recorded into a flat command buffer and replayed into a fresh
- *   PathBuilder on fill()/stroke(), so fill-then-stroke of the same path works no
- *   matter whether `build()` resets the builder.
+ * - Paths are recorded into a flat command buffer and handed over on fill()/stroke()
+ *   as one SVG path string: a native call per point costs more than the drawing. Paths
+ *   a string can't carry (arcs, NaN) are replayed into a fresh PathBuilder, so
+ *   fill-then-stroke of the same path works no matter whether `build()` resets it.
  * - Rects are emitted as move/line/close (no per-rect Rect object allocation).
  * - Coordinates are points; `pixelRatio` (PixelRatio of the screen) is used only for
  *   device-pixel snapping by the engine.
  */
 import type { Painter, TextAlign, TextBaseline } from '../../render/painter.ts'
-import type { OneDrawing, SkCanvas, SkColor, SkDisposable, SkPaint, SkParagraph, SkPathBuilder } from './oneDrawing.ts'
+import type { OneDrawing, SkCanvas, SkColor, SkDisposable, SkPaint, SkParagraph, SkPath, SkPathBuilder } from './oneDrawing.ts'
 
 const OP_MOVE = 0
 const OP_LINE = 1
 const OP_CLOSE = 2
 const OP_ARC = 3
+
+/** What a recorded path is replayed into. */
+interface PathSink {
+  moveTo(x: number, y: number): unknown
+  lineTo(x: number, y: number): unknown
+  close(): unknown
+  arcToOval(...arc: Parameters<SkPathBuilder['arcToOval']>): unknown
+}
+
+/** Takes the same calls as a PathBuilder and writes them as one SVG path string. */
+class SvgPath implements PathSink {
+  private d = ''
+  private ok = true
+
+  /** The string, or '' when there is nothing in it or it can't stand for the path. */
+  get text(): string {
+    return this.ok ? this.d : ''
+  }
+
+  private point(op: string, x: number, y: number): void {
+    // NaN and infinity have no SVG form, and huge numbers print with an exponent
+    if (!(Math.abs(x) < 1e20 && Math.abs(y) < 1e20)) this.ok = false
+    // Five decimals look the same as the exact numbers (three do not: a steep line's
+    // joins move) and never print with an exponent.
+    else this.d += `${op}${Math.round(x * 1e5) / 1e5} ${Math.round(y * 1e5) / 1e5}`
+  }
+
+  moveTo(x: number, y: number): void {
+    this.point('M', x, y)
+  }
+
+  lineTo(x: number, y: number): void {
+    // SVG has to start with a move; a PathBuilder starts at 0,0 by itself
+    if (!this.d) this.ok = false
+    this.point('L', x, y)
+  }
+
+  close(): void {
+    if (!this.d) this.ok = false
+    this.d += 'Z'
+  }
+
+  arcToOval(): void {
+    this.ok = false
+  }
+}
 
 interface PaintState {
   fill: string
@@ -235,7 +282,7 @@ export class SkiaPainter implements Painter {
     this.push(OP_CLOSE, 0, 0)
   }
 
-  private replay(b: SkPathBuilder): void {
+  private replay(b: PathSink): void {
     const cmd = this.cmd
     for (let i = 0; i < this.n; ) {
       const op = cmd[i]!
@@ -252,7 +299,7 @@ export class SkiaPainter implements Painter {
   }
 
   /** Replay with the dash pattern applied (lines only; arcs stay solid). */
-  private replayDashed(b: SkPathBuilder, dash: readonly number[]): void {
+  private replayDashed(b: PathSink, dash: readonly number[]): void {
     const cmd = this.cmd
     let px = 0, py = 0, sx = 0, sy = 0
     let k = 0
@@ -298,11 +345,24 @@ export class SkiaPainter implements Painter {
     }
   }
 
+  /** The recorded path as a native one; the caller disposes it. */
+  private nativePath(dash?: readonly number[]): SkPath {
+    const svg = new SvgPath()
+    if (dash) this.replayDashed(svg, dash)
+    else this.replay(svg)
+    const path = svg.text ? this.D.Path.MakeFromSVGString(svg.text) : null
+    if (path) return path
+    const b = this.D.PathBuilder.Make()
+    if (dash) this.replayDashed(b, dash)
+    else this.replay(b)
+    const built = b.build()
+    b.dispose()
+    return built
+  }
+
   fill(): void {
     if (this.n === 0) return
-    const b = this.D.PathBuilder.Make()
-    this.replay(b)
-    const path = b.build()
+    const path = this.nativePath()
     let paint = this.fillPaint
     if (this.st.gradientKey) {
       paint = this.gradPaint
@@ -311,20 +371,15 @@ export class SkiaPainter implements Painter {
     } else this.applyColor(paint, this.st.fill)
     this.c.drawPath(path, paint)
     path.dispose()
-    b.dispose()
   }
 
   stroke(): void {
     if (this.n === 0) return
-    const b = this.D.PathBuilder.Make()
-    if (this.st.dash.length >= 2) this.replayDashed(b, this.st.dash)
-    else this.replay(b)
-    const path = b.build()
+    const path = this.nativePath(this.st.dash.length >= 2 ? this.st.dash : undefined)
     this.strokePaint.setStrokeWidth(this.st.width)
     this.applyColor(this.strokePaint, this.st.stroke)
     this.c.drawPath(path, this.strokePaint)
     path.dispose()
-    b.dispose()
   }
 
   fillRect(x: number, y: number, w: number, h: number): void {

@@ -719,6 +719,22 @@ export class Store {
     return rows.map((r) => ({ key: r.key, value: JSON.parse(r.value), rev: r.rev, updatedAt: r.updated_at, deviceId: r.device_id ?? undefined }))
   }
 
+  /** The entries after a key, in key order, up to `maxBytes` serialized (but at least one). `next`: more follow that key. */
+  getStatePart(after: string, maxBytes: number): { entries: UserStateEntry[]; next?: string } {
+    const q = this.db.query('SELECT key FROM user_state WHERE key > ? ORDER BY key LIMIT 1')
+    const entries: UserStateEntry[] = []
+    let bytes = 0
+    for (let last = after; ; ) {
+      const row = q.get(last) as { key: string } | null
+      if (!row) return { entries }
+      const e = this.getState({ keys: [row.key] })[0]
+      bytes += Buffer.byteLength(JSON.stringify(e)) + 1
+      if (entries.length && bytes > maxBytes) return { entries, next: last }
+      entries.push(e)
+      last = row.key
+    }
+  }
+
   stateCount(): number {
     return (this.db.query('SELECT COUNT(*) AS n FROM user_state').get() as { n: number }).n
   }

@@ -105,9 +105,16 @@ export function Settings() {
           {c.error && c.state !== 'ready' ? <span className="faint">{c.error}</span> : null}
         </Row>
         <Row k="tastytrade">
-          <span className={c.status?.api === 'connected' ? 'up' : 'accent'}>API {c.status?.api ?? '—'}</span>
-          <span className={c.status?.marketData === 'connected' ? 'up' : 'accent'}>quotes {c.status?.marketData ?? '—'}</span>
-          <span className={c.status?.account === 'connected' ? 'up' : 'accent'}>account {c.status?.account ?? '—'}</span>
+          {c.state === 'ready' ? (
+            <>
+              <span className={c.status?.api === 'connected' ? 'up' : 'accent'}>API {c.status?.api ?? '—'}</span>
+              <span className={c.status?.marketData === 'connected' ? 'up' : 'accent'}>quotes {c.status?.marketData ?? '—'}</span>
+              <span className={c.status?.account === 'connected' ? 'up' : 'accent'}>account {c.status?.account ?? '—'}</span>
+            </>
+          ) : (
+            // the last status the server sent may be long past
+            <span className="faint">Unknown while the server is not connected</span>
+          )}
         </Row>
         <Row k="Read-only">
           <span className={c.status?.readOnly ? 'accent' : 'muted'} data-testid="settings-readonly">

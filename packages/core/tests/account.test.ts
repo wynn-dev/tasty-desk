@@ -175,6 +175,20 @@ describe('AccountStore resync (finding #8)', () => {
     expect(after(live(100, true), live(200, false, { legs: [] }), none)).toEqual(['Live', 300, false])
   })
 
+  it.each(['Filled', 'Cancelled'])('a %s order can never be cancelled in the lists, also when its report says that it can', (status) => {
+    const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], () => {})
+    const now = Date.now()
+    const ended = { ...rawOrder(7, status, now), cancellable: true }
+    const listed = () => store.snapshot().orders.map((o) => [o.status, o.cancellable])
+    store.apply({ type: 'Order', data: { ...rawOrder(7, 'Live', now - 100), cancellable: true } })
+    expect(listed()).toEqual([['Live', true]])
+    store.apply({ type: 'Order', data: ended })
+    expect(listed()).toEqual([[status, false]])
+    // today's orders, for the apps and the agents
+    expect(store.inList(mapOrder(ended))).toMatchObject({ status, cancellable: false })
+    store.dispose()
+  })
+
   it('uses only reported sizes or exact futures terms across position updates and reads', async () => {
     const call = { ...rawPos('A1', 'SPY   270115C00670000', 2), 'instrument-type': 'Equity Option', multiplier: undefined }
     const next = { ...call, symbol: 'SPY   270115C00675000' }

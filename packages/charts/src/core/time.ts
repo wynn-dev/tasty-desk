@@ -61,6 +61,18 @@ export function daysFromCivil(y: number, m: number, d: number): number {
   return era * 146097 + doe - 719468
 }
 
+/** Calendar month (UTC) of a time, counted from year 0. Bars of a day or longer are stamped 00:00 UTC of their date. */
+export function monthIndex(t: number): number {
+  civilFromDays(Math.floor(t / 86400), tmpM)
+  return tmpM[0]! * 12 + tmpM[1]! - 1
+}
+const tmpM = new Int32Array(3)
+
+/** The 1st of a month from monthIndex(), 00:00 UTC. */
+export function monthStart(index: number): number {
+  return daysFromCivil(Math.floor(index / 12), (index % 12) + 1, 1) * 86400
+}
+
 // ---------------------------------------------------------------------------
 // Time zones
 

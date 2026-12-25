@@ -1,13 +1,14 @@
 // An order action that needs the owner: being sent, unknown, or a cancel that
 // did not simply cancel. Used in Orders and in the cancel sheet. Nothing here
 // resends: another cancel is one the server offers, and starts with a review.
+import { CHECK_FIRST } from '@tasty-desk/core/orderWords'
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { useState } from 'react'
 import { conn } from '../lib/conn'
 import { tradeGate } from '../lib/gate'
 import { isOpen, NO_RECORD } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { acknowledge, letGo, noRecord, recheck } from '../lib/orders'
+import { acknowledge, hide, letGo, noRecord, recheck } from '../lib/orders'
 import { openCancel } from '../lib/orderSheet'
 import type { SentAction } from '../lib/sent'
 import { useStore } from '../lib/store'
@@ -32,6 +33,10 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
   }
   const unknown = i.outcome === 'unknown' && !i.gone
   const again = i.cancelAgain ?? []
+  // the server's own rule (`mayTrade`): then hiding it here lets another close go out from every device
+  const d = c.device
+  const releases = !!i.stillCounts && !i.gone && !!d?.tradeKey && d.permissions.includes('trade') && d.permissions.includes('preview')
+  const canHide = i.outcome !== 'pending' && isOpen(i, d?.id)
   return (
     <div className="section" style={{ gap: 6 }} data-testid={testID}>
       <span className="lbl accent">
@@ -43,6 +48,11 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
       {unknown && i.operation === 'cancel' && !again.length ? (
         <span className="faint" style={{ fontSize: pt(11) }}>
           If a check shows the order still working, another cancel can be reviewed here.
+        </span>
+      ) : null}
+      {canHide && releases ? (
+        <span className="faint" style={{ fontSize: pt(11) }}>
+          {CHECK_FIRST}
         </span>
       ) : null}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -63,9 +73,10 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
             Check now
           </button>
         ) : null}
-        {i.outcome !== 'pending' && isOpen(i, c.device?.id) ? (
-          <button type="button" className="btn btnSm" disabled={busy} onClick={() => void act(acknowledge)} data-testid={`${testID}-hide`}>
-            Hide on this iPhone
+        {canHide ? (
+          // a button of its own for each, so that a tap never ends on the other one
+          <button key={releases ? 'dismiss' : 'hide'} type="button" className="btn btnSm" disabled={busy} onClick={() => void act(releases ? acknowledge : hide)} data-testid={`${testID}-hide`}>
+            {releases ? 'I checked, dismiss' : 'Hide on this iPhone'}
           </button>
         ) : null}
       </div>

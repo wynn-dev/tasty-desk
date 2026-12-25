@@ -123,5 +123,5 @@ The surface is one `UI.Canvas` with no React render while it turns. It is drawn 
 - **Quote updates:** coalesced per frame (one `requestAnimationFrame` flush). Rows subscribe per symbol; canvases redraw from one value with no React render.
 - **Account totals:** re-render at most 4 times a second, not per tick.
 - **Sparklines:** one 15-minute candle snapshot per symbol (subscribe, take the snapshot, unsubscribe), then the live last price moves the final point. There is no candle stream per row.
-- **Chart:** `SkiaChartSurface` keeps three cached pictures. A crosshair move re-records only the overlay.
+- **Chart:** `SkiaChartSurface` keeps three cached pictures. A crosshair move re-records only the overlay. Each shape goes over as one SVG string, for the same reason as the 3D surface's.
 - **Never blocking the UI thread:** Secure Enclave signing and the Face ID / Touch ID prompt run off the main thread (`Task.detached` in `DeskKeys.swift`).

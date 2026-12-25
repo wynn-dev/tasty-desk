@@ -40,8 +40,8 @@ Entry points: `@tasty-desk/charts` (the engine, with no DOM use at runtime), `@t
 
 ```bash
 cd packages/charts
-pnpm install --ignore-workspace   # until the repo-wide workspace lands (see "Repo notes")
-pnpm test          # vitest: 79 tests
+pnpm install       # links the whole workspace
+pnpm test          # vitest
 pnpm typecheck
 pnpm demo          # http://localhost:5199
 pnpm bench         # engine micro-benchmark (Node)
@@ -59,7 +59,7 @@ import { US_EQUITY_SESSION } from '@tasty-desk/charts'
 const { engine, destroy } = createDomChart(hostDiv, {
   symbol: 'SPY',
   interval: '5m',
-  session: US_EQUITY_SESSION,           // axis time zone, ETH shading, VWAP anchor
+  session: US_EQUITY_SESSION,           // axis time zone (bars under a day), ETH shading, VWAP anchor
   tickSize: 0.01,
   // app decides; engine never sends orders. Several orders drawn at one spot all come, topmost first: ask which
   onOrderDrag: (id, price, at) => at.length > 1 ? app.askWhich(at, price) : app.replaceOrderPrice(id, price),
@@ -188,7 +188,7 @@ The adapter is written against the `UI.Drawing` contract that ships with one 3.1
 
 - **Dashes:** the contract has no dash path effect, so dashed strokes are split into segments in JS.
 - **Text:** there is no `drawText`, so text uses the paragraph API (`ParagraphBuilder.Make → addText → build → layout`). Paragraphs are cached in a bounded LRU and disposed on eviction. `measureText` uses `getMaxIntrinsicWidth()`.
-- **Paths** are recorded into a flat command buffer and replayed into a new `PathBuilder` on each `fill()` and `stroke()`. This works whatever `build()` does to the builder. Rects are emitted as move/line/close, so no `Rect` object is allocated per bar.
+- **Paths** are recorded into a flat command buffer and passed on as one SVG path string (`Path.MakeFromSVGString`) on each `fill()` and `stroke()`: a native call per point costs more than the drawing. Paths a string can't carry (arcs, NaN) are replayed into a new `PathBuilder` instead. Rects are emitted as move/line/close, so no `Rect` object is allocated per bar.
 - **Layer caching:** `SkiaChartSurface` records each layer into a `Picture` (`PictureRecorder`) and replays the cached pictures until a layer is invalidated. A crosshair move re-records only the overlay. On iOS and macOS, One replays pictures on the GPU off the main thread.
 
 ## Integrating into the desktop app
@@ -274,4 +274,4 @@ Indicators over 100k bars take 0.5–9 ms for a full compute; Ichimoku takes 27 
 
 ## Repo notes
 
-This package is self-contained and does not touch any root file. It has its own `pnpm-lock.yaml` and is installed with `--ignore-workspace`. Once the repo becomes a pnpm workspace, `packages/*` will pick it up. At that point delete the local lockfile and run `pnpm install` from the root.
+This package is part of the repo's pnpm workspace and uses its lockfile. Nothing in it depends on the other packages.

@@ -461,9 +461,11 @@ for (const [width, height, where] of [[720, 480, 'desk'], [800, 560, 'desk'], [1
       await expect(orders.locator('.inflight-row')).toHaveCount(n)
       expect(await reviewFaults(at), `with ${n} unknown`).toEqual([])
     }
-    // the notices are still there, to read and to press
-    await orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' }).scrollIntoViewIfNeeded()
-    await expect(orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' })).toBeInViewport({ ratio: 1 })
+    // the notices are still there, to read and to press: scrolled to again when the first check of one makes it higher meanwhile
+    await expect(async () => {
+      await orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' }).scrollIntoViewIfNeeded()
+      await expect(orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' })).toBeInViewport({ ratio: 1, timeout: 1000 })
+    }).toPass({ timeout: 15_000 })
     // and orders come and go
     await placeOrder(page, limit('AMD', 2) as any)
     await expect(orders.locator('tbody tr', { hasText: 'AMD' })).toHaveCount(1)
@@ -526,6 +528,92 @@ test('moving the ticket out gives its width to the middle, and takes it back fro
   near(now.watchlist, before.watchlist)
   near(await groupWidth(page, 'ticket'), ticket)
   near(now.middle, before.middle)
+})
+
+/** Drag a panel's tab to one side of the group another panel is in. */
+const dragTab = async (page: Page, tab: string, to: string, side: 'left' | 'right' | 'below') => {
+  const r = await panel(page, to).evaluate((el) => el.closest('.dv-groupview')!.getBoundingClientRect().toJSON())
+  const x = side === 'left' ? r.x + 12 : side === 'right' ? r.right - 12 : r.x + r.width / 2
+  const y = side === 'below' ? r.bottom - 12 : r.y + r.height / 2
+  const groups = await page.locator('.dv-groupview').count()
+  await page.locator('.dv-tab', { hasText: tab }).hover()
+  await page.mouse.down()
+  await page.mouse.move(side === 'left' ? x + 60 : side === 'right' ? x - 60 : x, side === 'below' ? y - 60 : y, { steps: 8 })
+  await page.mouse.move(x, y, { steps: 8 })
+  await page.mouse.up()
+  await settled(page)
+  return (await page.locator('.dv-groupview').count()) - groups
+}
+
+for (const [tab, side, to] of [
+  ['Account', 'right', 'chart'],
+  ['Orders', 'below', 'watchlist'],
+  ['Orders', 'below', 'ticket'],
+  // a column of its own, between two others and at the edge
+  ['Account', 'left', 'ticket'],
+  ['Account', 'right', 'ticket']
+] as const) {
+  test(`${tab} dragged ${side} ${side === 'below' ? '' : 'of '}the ${to} squeezes nothing`, async () => {
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    await resize(1500, 940)
+    await settled(page)
+    const widths = async () => ({ watchlist: await groupWidth(page, 'watchlist'), chart: await groupWidth(page, 'chart'), ticket: await groupWidth(page, 'ticket') })
+    const before = await widths()
+    expect(await dragTab(page, tab, to, side)).toBe(1)
+    const now = await widths()
+    const moved = await groupWidth(page, tab.toLowerCase())
+    const said = JSON.stringify({ before, now, moved })
+    const near = (x: number, y: number) => expect(Math.abs(x - y), said).toBeLessThanOrEqual(2)
+    near(now.watchlist, before.watchlist)
+    near(now.ticket, before.ticket)
+    if (side === 'below') {
+      near(now.chart, before.chart)
+      near(moved, before[to])
+    } else {
+      near(now.chart + moved, before.chart)
+      expect(now.chart, said).toBeGreaterThan(before.chart * 0.6)
+      expect(moved, said).toBeGreaterThanOrEqual(160)
+    }
+  })
+}
+
+test('a panel that moves with its whole group fits the column it lands in, and has its own width beside the chart again', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(1500, 940)
+  await settled(page)
+  const widths = async () => ({ watchlist: await groupWidth(page, 'watchlist'), chart: await groupWidth(page, 'chart'), ticket: await groupWidth(page, 'ticket') })
+  const near = (now: number, was: number) => expect(Math.abs(now - was), `${now}, not ${was}`).toBeLessThanOrEqual(2)
+  const { watchlist, chart, ticket } = await widths()
+  await dragTab(page, 'Ticket', 'chart', 'left')
+  let now = await widths()
+  near(now.watchlist, watchlist)
+  near(now.ticket, ticket)
+  near(now.chart, chart)
+  await dragTab(page, 'Ticket', 'watchlist', 'below')
+  now = await widths()
+  near(now.watchlist, watchlist)
+  near(now.ticket, watchlist)
+  near(now.chart, chart + ticket)
+})
+
+test('the chart moved to a column of its own takes most of the room there', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(1500, 940)
+  await settled(page)
+  const [watchlist, chart, ticket] = [await groupWidth(page, 'watchlist'), await groupWidth(page, 'chart'), await groupWidth(page, 'ticket')]
+  const tab = (await page.locator('.dv-groupview').filter({ has: panel(page, 'chart') }).locator('.dv-tab').textContent())!
+  await dragTab(page, tab, 'ticket', 'below')
+  expect(Math.abs((await groupWidth(page, 'ticket')) - ticket)).toBeLessThanOrEqual(2)
+  await dragTab(page, tab, 'positions', 'right')
+  expect(Math.abs((await groupWidth(page, 'watchlist')) - watchlist)).toBeLessThanOrEqual(2)
+  expect(Math.abs((await groupWidth(page, 'ticket')) - ticket)).toBeLessThanOrEqual(2)
+  expect(await groupWidth(page, 'chart')).toBeGreaterThan(chart * 0.6)
 })
 
 test('the keyboard frame around the watchlist is painted on all four sides', async () => {

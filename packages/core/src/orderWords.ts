@@ -16,6 +16,9 @@ export function orderListNotice(status: Pick<ConnectionStatus, 'staleOrders'> | 
   return `${warning} Last checked ${two(date.getHours())}:${two(date.getMinutes())}.`
 }
 
+/** What dismissing an unknown order does: once a device that may trade did, the server's check against closing twice leaves it out. */
+export const CHECK_FIRST = 'Check it at tastytrade first. Once it is dismissed on a device that may trade, it no longer holds back another order that closes the same position. If both fill, that opens the opposite position.'
+
 export const ORDER_TYPES: { id: OrderType; label: string }[] = [
   { id: 'Limit', label: 'LMT' },
   { id: 'Market', label: 'MKT' },

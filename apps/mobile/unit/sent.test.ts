@@ -29,6 +29,7 @@ const world = vi.hoisted(() => ({
   client: undefined as unknown as object,
   ready: [] as (() => void)[],
   events: [] as ((i: OrderIntent) => void)[],
+  hideOnly: [] as (boolean | undefined)[],
   /** an RpcError of the app that is running now */
   error: undefined as unknown as (code: string, message: string) => Error
 }))
@@ -55,12 +56,13 @@ vi.mock('../lib/conn', () => {
     signingClient: () => world.client,
     takeIntents: async (_: unknown, i: OrderIntent) => (await import('../lib/intents')).putIntents(i),
     onServer: (name: string, fn: () => void) => (name === 'ready' ? world.ready : name === 'intent' ? world.events : []).push(fn),
-    call: async (method: string, p: { intentId: string; outcome?: OrderIntent['outcome'] }) => {
+    call: async (method: string, p: { intentId: string; outcome?: OrderIntent['outcome']; hideOnly?: boolean }) => {
       const { server } = world
       if (server.down) throw world.error(ERR.timeout, 'No answer')
       if (method.startsWith('orders.')) return server.intents.get('i1')
       const i = server.intents.get(p.intentId)
       if (!i || i.env !== server.env) throw world.error(ERR.notFound, 'No such intent')
+      if (method === 'intents.acknowledge') world.hideOnly.push(p.hideOnly)
       if (method === 'intents.acknowledge') server.intents.set(i.id, { ...i, updatedAt: i.updatedAt + 1, acknowledgements: [{ by: world.device, at: Date.now(), seen: i.broker?.updatedAt ?? 0, outcome: p.outcome }] })
       return server.intents.get(p.intentId)
     },
@@ -400,6 +402,15 @@ describe('the strip on every screen after the app was killed', () => {
     await app.acknowledge(app.intents.get()[0])
     await settle()
     expect([strips(), notices()]).toEqual([[], []])
+  })
+
+  it('hiding it tells the server that it only hides; the warned dismissal does not', async () => {
+    await killMidSend({ outcome: 'unknown' })
+    await forceQuit()
+    world.hideOnly.length = 0
+    await app.hide(app.intents.get()[0])
+    await app.acknowledge(app.intents.get()[0])
+    expect(world.hideOnly).toEqual([true, undefined])
   })
 
   it('its server has no record of it: said so, until it is closed or let go', async () => {

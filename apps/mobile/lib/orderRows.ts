@@ -1,7 +1,7 @@
 // What a row of the Orders screen says about an order. Words only: what is
 // sent and signed is worded in lib/ticket.ts.
 import { filledNothing, fillPrice, isUnconfirmed, namedLeg, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core/orderStatus'
-import { canChangeOrder } from '@tasty-desk/core/orders'
+import { canChangeOrder, decimalsIn } from '@tasty-desk/core/orders'
 import { doubtText, orderPrices, plainWords, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import type { LegKnown, Order, OrderIntent } from '@tasty-desk/core/types'
 import { exactPx } from './format'
@@ -47,8 +47,6 @@ export const orderActions = (o: Order, canModify: boolean) => ({
 /** Under a done order's legs: "Filled", "Cancelled, 1 of 2 filled", or what took its place (`now`); then why it was rejected, and what its reports disagree in. */
 export const doneStatus = (o: Order, now = orderStatusText(o)) => [now, o.rejectReason && plainWords(o.rejectReason), doubtText(o)].filter(Boolean).join(' · ')
 
-const decimals = (v: number) => (String(Number(v.toFixed(8))).split('.')[1] ?? '').length
-
 /** What a done order traded at, per unit: a dash when its fills do not say, or a leg is missing from its report. The price it asked for when nothing filled. */
 export function donePrice(order: Order, intents: readonly OrderIntent[] = []): string {
   const o = withKnownEffect(order, intents)
@@ -56,6 +54,6 @@ export function donePrice(order: Order, intents: readonly OrderIntent[] = []): s
   const at = fillPrice(o)
   if (at === undefined) return '—'
   // the price of one fill is exact (/ZB trades in 0.03125); an average is rounded, to no less than its fills have
-  const places = Math.max(4, ...o.legs.flatMap((l) => (l.fills ?? []).map((f) => f.price === undefined ? 0 : decimals(f.price))))
+  const places = Math.max(4, ...o.legs.flatMap((l) => (l.fills ?? []).map((f) => f.price === undefined ? 0 : decimalsIn(f.price))))
   return `${exactPx(Number(at.toFixed(places)))}${o.legs.length > 1 ? spreadEffect(o.priceEffect) : ''}`
 }

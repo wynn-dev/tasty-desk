@@ -160,15 +160,16 @@ export interface Account {
   canTrade?: boolean
 }
 
+/** An amount tastytrade's report lacks, or that can't be read, is left out: it is unknown, not 0. */
 export interface Balances {
-  netLiq: number
-  cash: number
-  equityBp: number
-  derivativeBp: number
-  dayTradingBp: number
-  maintenanceReq: number
-  maintenanceExcess: number
-  pendingCash: number
+  netLiq?: number
+  cash?: number
+  equityBp?: number
+  derivativeBp?: number
+  dayTradingBp?: number
+  maintenanceReq?: number
+  maintenanceExcess?: number
+  pendingCash?: number
   updatedAt?: string
 }
 
@@ -403,7 +404,7 @@ export interface ChainExpiration {
   // ---- enrichment (protocol 2.1, `chain.enriched`; every field optional) ----
   /** normalized class of `type`: W weekly, M standard monthly, Q quarterly, EOM end of month */
   kind?: ExpirationKind
-  /** years to settlement (calendar days / 365; AM = 09:30 ET, PM = 16:00 ET on the date) */
+  /** years to settlement (calendar days / 365; AM = 09:30 ET, PM = the close on the date) */
   t?: number
   /** implied volatility of this expiration from tastytrade market metrics (decimal, 0.18 = 18%) */
   iv?: number

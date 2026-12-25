@@ -16,6 +16,7 @@ import {
   type ChainColumnId,
   type ExpirationView
 } from '@tasty-desk/core/options'
+import { decimalsIn } from '@tasty-desk/core/orders'
 import { gridZoom } from './gridFit'
 import { barText } from './textScale'
 import type { ChainStrike, MarketMetrics, OptionChain, Quote, TickSize } from '@tasty-desk/core/types'
@@ -154,10 +155,10 @@ export interface ChainColumnsFit {
 
 /** Core widths are for 12 px type with desktop padding; the phone's cells are tighter. */
 const TIGHT = 0.88
-/** Four figures and up need wider price cells. */
-const priceWidth = (maxPrice: number) => {
+/** Four figures and up need wider price cells, and so do more than four decimals. */
+const priceWidth = (maxPrice: number, decimals: number) => {
   const digits = Math.floor(Math.max(1, maxPrice)).toString().length
-  return digits > 3 ? 40 + digits * 6 : 0
+  return Math.max(digits > 3 ? 40 + digits * 6 : 0, decimals > 4 ? (decimals + 2) * 7 : 0)
 }
 
 /** Height of a strike at the standard text size. */
@@ -234,14 +235,14 @@ export function chosenColumns(saved: unknown): ChainColumnId[] {
 export const toggleColumn = (chosen: readonly ChainColumnId[], id: ChainColumnId): ChainColumnId[] => (chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])
 
 /** The chosen columns that fit a chain `points` wide at this text size, those chosen last first, stretched to fill it. */
-export function fitColumns(chosen: readonly ChainColumnId[], points: number, maxPrice = 0, text = 1, markWidth = 0): ChainColumnsFit {
+export function fitColumns(chosen: readonly ChainColumnId[], points: number, maxPrice = 0, text = 1, markWidth = 0, decimals = 2): ChainColumnsFit {
   // bid and ask always show, so they bound how far the chain can grow
-  const least = visibleChainColumns([], 0, priceWidth(maxPrice)).reduce((s, c) => s + c.width, 0) * TIGHT
+  const least = visibleChainColumns([], 0, priceWidth(maxPrice, decimals)).reduce((s, c) => s + c.width, 0) * TIGHT
   const zoom = gridZoom(text, points, Math.max(58, markWidth) + 2 * least, CHAIN_ROW)
   const width = points / zoom
   const strikeWidth = Math.max(markWidth, width >= 600 ? 76 : width >= 440 ? 64 : 58)
   const room = Math.max(0, (width - strikeWidth) / 2)
-  const every = (ids: readonly ChainColumnId[]) => visibleChainColumns(ids, Infinity, priceWidth(maxPrice))
+  const every = (ids: readonly ChainColumnId[]) => visibleChainColumns(ids, Infinity, priceWidth(maxPrice, decimals))
   let cols = every([])
   for (let n = 1; n <= chosen.length; n++) {
     const more = every(chosen.slice(-n))
@@ -255,12 +256,11 @@ export function fitColumns(chosen: readonly ChainColumnId[], points: number, max
 
 // ------------------------------------------------------------------ cell text
 
-/** Option prices to the tick: two decimals, more only when the tick needs them (futures options). */
+/** Decimals of the option prices: two, up to four when the tick needs them (futures options), and all of a tick too small for four (/6J). */
+export const optionDecimals = (ticks: readonly TickSize[] = []): number => Math.max(2, ...ticks.map((t) => (t.value < 0.0001 ? decimalsIn(t.value) : Math.min(4, decimalsIn(t.value)))))
+
 export function optionPx(v: number | undefined, ticks?: readonly TickSize[]): string {
-  if (v === undefined || !Number.isFinite(v)) return '—'
-  let d = 2
-  for (const t of ticks ?? []) d = Math.max(d, (String(t.value).split('.')[1] ?? '').length)
-  return v.toFixed(Math.min(4, d))
+  return v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(optionDecimals(ticks))
 }
 
 const small = (v: number | undefined, d: number) => (v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(d).replace(/^-/, '−'))

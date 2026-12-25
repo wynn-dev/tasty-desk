@@ -70,6 +70,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
     quit = () => closeApp(app, child, quitLog)
     rmSync(quitLog, { force: true })
     await recordQuit(app, quitLog)
+    await ignoreRealPointer(app)
     const page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
     // App lock: with the scripted Touch ID allowing, it unlocks itself right after launch.
@@ -80,6 +81,18 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
     await close({ keepHome: !!opts.home }).catch(() => {})
     throw error
   }
+}
+
+/**
+ * Only the test's mouse counts. The machine's own pointer rests somewhere too, and when another window opens or
+ * closes (a test next to this one), the system says it left this one: a crosshair goes, a drag ends.
+ */
+async function ignoreRealPointer(app: ElectronApplication) {
+  await app.evaluate(({ app, BrowserWindow }) => {
+    const ignore = (w: Electron.BrowserWindow) => w.setIgnoreMouseEvents(true)
+    BrowserWindow.getAllWindows().forEach(ignore)
+    app.on('browser-window-created', (_e, w) => ignore(w))
+  })
 }
 
 /** Have the main process note each step of its quit, and every 5 s that it is still running. */

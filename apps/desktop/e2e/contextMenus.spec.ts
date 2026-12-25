@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { QF_ASK, QF_BID } from '../src/shared/ipc'
+import { EVT, QF_ASK, QF_BID } from '../src/shared/ipc'
 import { clickOption, confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, type Launched } from './app'
 
 // The right-click menus. No item sends, changes or cancels anything: it fills the
@@ -320,7 +320,8 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   const lines = (await copied()).split('\n').map((l) => l.split('\t'))
   expect(lines.map((l) => l.length)).toEqual([8, 8, 8])
   expect(lines[0]).toEqual(['Time ET', 'Order', 'Type', 'Price', 'Mid', 'TIF', 'Status', 'Fill'])
-  expect(lines[1]).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/), expect.stringMatching(/^#\d+ Buy to Open 1 MSFT$/), 'Limit', '2.50 db', expect.any(String), 'Day', expect.any(String), ''])
+  // a new order waits below while the list is in use
+  expect(lines.find((l) => l[1].includes('MSFT'))).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/), expect.stringMatching(/^#\d+ Buy to Open 1 MSFT$/), 'Limit', '2.50 db', expect.any(String), 'Day', expect.any(String), ''])
   // the focus is back where it was
   await expect(button).toBeFocused()
   await page.keyboard.press('Shift+F10')
@@ -330,6 +331,15 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   await page.keyboard.press('Meta+c')
   await expect.poll(copied).toMatch(new RegExp(`^[\\d:]+\\t#${id} Buy to Open 1 AAPL\\tLimit\\t1.00 db`))
   await expect(menu(page)).toHaveCount(0)
+
+  // without a menu, the row marked by the arrows
+  await a.app.evaluate(({ clipboard }) => clipboard.clear())
+  await panel(page, 'orders').locator('.orders-list').focus()
+  await page.keyboard.press('ArrowDown')
+  const marked = (await panel(page, 'orders').locator('tr.current .sym .muted').first().innerText()).trim()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toContain(`\t${marked} Buy to Open 1 `)
+  expect((await copied()).split('\n')).toHaveLength(1)
 
   // text fields: what they always could, and only what works now
   const qty = panel(page, 'ticket').getByLabel('Quantity')
@@ -947,6 +957,91 @@ test('a symbol is removed from the list its menu was opened in, also when the pa
   await expect.poll(() => listed(page)).toEqual(['QQQ'])
 })
 
+test('copying from a watchlist menu never gives another list the panel shows by then', async () => {
+  const page = await open()
+  const main = await listed(page)
+  await editLists(page, { op: 'create', list: 'Tech' })
+  await panel(page, 'watchlist').locator('select').first().selectOption('Tech')
+  await editLists(page, { op: 'delete', list: 'Tech' })
+  await expect.poll(() => listed(page)).toEqual(main)
+  await a.app.evaluate(({ clipboard }) => clipboard.writeText('from before'))
+  await watchMenu(page, 'QQQ')
+  await editLists(page, { op: 'create', list: 'Tech' })
+  await editLists(page, { op: 'add', list: 'Tech', item: { symbol: 'AMD', instrumentType: 'Equity', streamerSymbol: 'AMD' } })
+  await expect.poll(() => listed(page)).toEqual(['AMD'])
+  await expect(menu(page)).toContainText('This panel now shows Tech, not Main.')
+  for (const name of ['Copy row', 'Copy table']) {
+    await expect(item(page, name)).toHaveAttribute('aria-disabled', 'true')
+    await item(page, name).click({ force: true })
+  }
+  await page.waitForTimeout(300)
+  expect(await copied()).toBe('from before')
+  // what is about the symbol alone still works
+  await item(page, 'Copy symbol').click()
+  await expect.poll(copied).toBe('QQQ')
+})
+
+test('a position whose quote symbol is not known yet is watched, and closed in the ticket, with prices', async () => {
+  const page = await open()
+  const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
+  const put = snapshot.positions.find((p) => p.instrumentType === 'Equity Option')!
+  // as the account comes just after a fill, while the server still looks the contract up
+  const positions = snapshot.positions.map((p) => (p === put ? { ...p, streamerSymbol: undefined } : p))
+  await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions } })
+  const held = panel(page, 'positions').locator('tbody tr', { has: page.locator(`td.sym[title="${put.symbol}"]`) })
+  await held.click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Add to watchlist Main').click()
+  await expect(said(page)).toContainText('is in Main now.')
+  await expect.poll(() => watchGrid(page).evaluate((el: any, s) => el.__grid.getRow(s)?.bid, put.symbol)).toMatch(/\d/)
+
+  await held.click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Close position in ticket').click()
+  await expect(inTicket(page)).toContainText(/BUY TO CLOSE 2 NVDA.* LMT \d/)
+  await expect(panel(page, 'ticket').locator('.quote-strip .qs-cell b').first()).toHaveText(/\d/)
+})
+
+test("the menus of an underlying and of a heading say so when it is another account's, or no longer a column", async () => {
+  const page = await open()
+  const accounts = await page.evaluate(async () => (await window.tasty.accountSnapshot()).accounts.map((x) => x.accountNumber))
+  const option = (await page.evaluate(() => window.tasty.accountSnapshot())).positions.find((p) => p.instrumentType === 'Equity Option')!.symbol
+  // two of NVDA in this account, and some in the other
+  await placeOrder(page, buy('NVDA', 900))
+  const group = panel(page, 'positions').locator('.group-row', { hasText: 'NVDA' })
+  await expect(group).toBeVisible()
+  await page.evaluate((n) => window.tasty.selectAccount(n), accounts[1])
+  await expect(group).toHaveCount(0)
+  await placeOrder(page, buy('NVDA', 900))
+  await placeOrder(page, { ...buy('NVDA', 900), legs: [{ instrumentType: 'Equity Option', symbol: option, quantity: 1, action: 'Buy to Open' }] })
+  await page.evaluate((n) => window.tasty.selectAccount(n), accounts[0])
+  await expect(heldRow(page, 'AAPL')).toBeVisible()
+  await group.click({ button: 'right', position: { x: 30, y: 8 } })
+  await expect(item(page, 'Copy table')).not.toHaveAttribute('aria-disabled', 'true')
+  await page.evaluate((n) => window.tasty.selectAccount(n), accounts[1])
+  await expect(heldRow(page, 'MSFT')).toBeVisible()
+  await expect(menu(page)).toContainText('NVDA is no longer among your positions.')
+  await page.keyboard.press('Escape')
+
+  // a column hidden in another window, in both tables
+  const columns = async (key: string, value: string[]) =>
+    (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.userState, data: { key, value } })
+  await panel(page, 'positions').locator('thead th', { hasText: 'Avg' }).click({ button: 'right' })
+  await columns('positions/columns', ['qty', 'mark'])
+  await expect(menu(page)).toContainText('Average price is no longer shown here.')
+  await expect(item(page, 'Hide this column')).toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Escape')
+  await watchMenu(page, undefined, 'chg')
+  await columns('watchlist/columns', ['last', 'bid'])
+  await expect(menu(page)).toContainText('Change is no longer shown here.')
+  await page.keyboard.press('Escape')
+  // the table itself goes with its last position: the columns still open
+  await panel(page, 'positions').locator('thead th').first().click({ button: 'right' })
+  const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
+  await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions: [] } })
+  await expect(panel(page, 'positions').locator('table')).toHaveCount(0)
+  await item(page, 'Choose columns…').click()
+  await expect(page.getByLabel('Average price', { exact: true })).not.toBeChecked()
+})
+
 test('a future is charted as the contract held, and its group is watched as one with prices', async () => {
   const page = await open()
   const front = await page.evaluate(async () => (await (window as any).tasty.resolve('/ES')).symbol as string)
@@ -1034,7 +1129,11 @@ test('by keyboard: the picked row of the watchlist and the row of a position hav
   const list = panel(page, 'watchlist').locator('.grid-scroll')
   const symbols = await listed(page)
   await list.focus()
-  for (let i = 0; i < symbols.length; i++) await page.keyboard.press('ArrowDown')
+  for (let i = 0; i < symbols.length; i++) {
+    await page.keyboard.press('ArrowDown')
+    // Every window is told of the pick, this one too. Told late, it would go back to it from the next one.
+    await page.evaluate(() => (window as any).tasty.linkState())
+  }
   // the picked one is out of view, and another one goes from above it
   await list.evaluate((el) => {
     el.style.flex = 'none'

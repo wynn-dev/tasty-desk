@@ -271,15 +271,17 @@ export function Positions({ params, update }: PanelProps) {
       }
     })
   }, [params.link])
-  const onGroupMenu = (e: MouseEvent, underlying: string) =>
+  const onGroupMenu = (e: MouseEvent, underlying: string) => {
+    const { accountNumber } = positions[0]
     openMenu(e, () =>
-      !accountBox.get().positions.some((p) => (p.underlying || p.symbol) === underlying)
+      !accountBox.get().positions.some((p) => p.accountNumber === accountNumber && (p.underlying || p.symbol) === underlying)
         ? `${underlying} is no longer among your positions.`
-        : { title: underlying, items: [...showItems(params.link, underlying), watchItem(bare(underlying, undefined, '')), 'line', copyItems(() => [], table)[1]] }
+        : { title: underlying, items: [...showItems(params.link, underlying), watchItem(bare(underlying)), 'line', copyItems(() => [], table)[1]] }
     )
+  }
   const onHeadMenu = (e: MouseEvent, c?: PositionColumn) => {
-    const at = e.currentTarget
-    openMenu(e, () => columnMenu(at, c?.name, c && (() => positionColumns.set(shown.current.columns.flatMap((x) => (x.id === c.id ? [] : [x.id]))))))
+    const at = e.currentTarget.closest('.panel')!
+    openMenu(e, () => c && !positionColumns.get().includes(c.id) ? `${c.name} is no longer shown here.` : columnMenu(at, c?.name, c && (() => positionColumns.set(shown.current.columns.flatMap((x) => (x.id === c.id ? [] : [x.id]))))))
   }
 
   return (

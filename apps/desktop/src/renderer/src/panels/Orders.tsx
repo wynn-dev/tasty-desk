@@ -14,7 +14,7 @@ import { ActButton } from '../components/ActButton'
 import { AskDismiss } from '../components/AskDismiss'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
-import { menuPlace, useRowMenu } from '../components/ContextMenu'
+import { copyRowKey, menuPlace, useRowMenu } from '../components/ContextMenu'
 import { cleanError, Empty, LinkPicker, PanelId, Seg, Toolbar } from '../components/common'
 import { FindBox } from '../components/FindBox'
 import { inUse, useHeldOrder } from '../components/heldOrder'
@@ -741,6 +741,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const onKey = (e: React.KeyboardEvent) => {
     if ((e.target as Element).closest('input, .frozen-change-row')) return
     if (e.key === 'Escape' && find) return setFind('')
+    if (copyRowKey(e, list.current!.querySelector<HTMLTableRowElement>('tr.current'))) return
     if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     if (!keys.length) return
     e.preventDefault()

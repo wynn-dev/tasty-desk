@@ -18,8 +18,8 @@ export interface Desk {
 let desk: Desk = { show: () => false, add: () => {} }
 export const setDesk = (d: Desk) => void (desk = d)
 
-/** The bare instrument is enough for a ticket: it looks up ticks and multiplier itself. */
-export const bare = (symbol: string, instrumentType = instrumentTypeOfSymbol(symbol), streamerSymbol: string | undefined = symbol): Instrument => ({ symbol, instrumentType, streamerSymbol })
+/** The bare instrument is enough for a ticket: it looks up ticks and multiplier itself, and the quote symbol where that is not known yet. */
+export const bare = (symbol: string, instrumentType = instrumentTypeOfSymbol(symbol), streamerSymbol = ''): Instrument => ({ symbol, instrumentType, streamerSymbol })
 
 /** Fills the ticket of this link group, and brings it forward. Says so when there is none. */
 export function fillTicket(order: Omit<StagedOrder, 'id'>) {
@@ -103,10 +103,10 @@ export function showItems(link: LinkColor, symbol: string): MenuItem[] {
 
 export const copyItem = (symbol: string): MenuItem => ({ label: isOption(instrumentTypeOfSymbol(symbol)) ? 'Copy option symbol' : 'Copy symbol', act: () => tasty.copyText(symbol) })
 
-/** Without a streamer symbol it is looked up first: a future's product (/ES) has no quotes of its own. */
-async function addTo(list: string, item: Instrument) {
+/** Looked up first, as the symbol picker does: what is saved keeps its quote symbol for good, and a panel may not know the right one yet. */
+async function addTo(list: string, { symbol }: Instrument) {
   try {
-    const i = item.streamerSymbol ? item : await tasty.resolve(item.symbol)
+    const i = await tasty.resolve(symbol)
     await tasty.editWatchlists({ op: 'add', list, item: { symbol: i.symbol, instrumentType: i.instrumentType, streamerSymbol: i.streamerSymbol } })
     notice(`${nameOfSymbol(i.symbol)} is in ${list} now.`, undefined, true)
   } catch (e) {

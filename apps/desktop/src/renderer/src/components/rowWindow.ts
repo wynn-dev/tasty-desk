@@ -76,10 +76,13 @@ export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[],
     for (; from < keys.length - 1 && y + heightOf(from) <= el.scrollTop; from++) y += heightOf(from)
     let to = from
     for (; to < keys.length && y < el.scrollTop + el.clientHeight; to++) y += heightOf(to)
-    from = Math.max(0, from - SPARE)
-    to += SPARE
-    const first = keys[from]
-    setView((v) => (v.from === from && v.to === to && v.first === first && v.focused === focused ? v : { from, to, first, focused }))
+    const last = keys.length
+    // What is drawn stays while it has about enough to spare. Drawing one row more or less can move the
+    // scroll by a pixel, as its height was a guess, and so the rows in view by one: followed at once, that went on for ever.
+    const near = (v: { from: number; to: number }) =>
+      v.from >= from - SPARE * 1.5 && v.from <= Math.max(0, from - SPARE / 2) && v.to >= Math.min(last, to + SPARE / 2) && v.to <= to + SPARE * 1.5
+    const next = { from: Math.max(0, from - SPARE), to: to + SPARE, first: keys[Math.max(0, from - SPARE)], focused }
+    setView((v) => (v.first === keys[v.from] && v.focused === focused && near(v) ? v : next))
   }
   const latest = useRef(look)
   useLayoutEffect(() => {

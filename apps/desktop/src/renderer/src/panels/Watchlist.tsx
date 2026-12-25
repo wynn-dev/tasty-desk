@@ -152,8 +152,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     relayoutRef.current()
   }, [columns])
 
-  const shown = useRef({ items, visible, removeSymbol })
-  shown.current = { items, visible, removeSymbol }
+  const shown = useRef({ list: current?.name, items, visible, removeSymbol })
+  shown.current = { list: current?.name, items, visible, removeSymbol }
   /** a row as it is drawn, for what is copied */
   const cells = (item: WatchItem) => ['sym' as const, ...shown.current.visible].map((id) => watchText(id, item.symbol, getQuote(item.streamerSymbol)))
   const table = () => [['Symbol', ...WATCHLIST_COLUMNS.filter((c) => shown.current.visible.includes(c.id)).map((c) => c.name)], ...shown.current.items.map(cells)]
@@ -161,9 +161,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   /** On a row, or without one on a heading. About the symbol in its list, wherever its row goes meanwhile. */
   const onMenu = (e: MouseEvent, item?: WatchItem, column?: ColSpec['id']) => {
     if (!item) {
-      const at = e.target as Element
+      const at = (e.target as Element).closest('.panel')!
       const c = WATCHLIST_COLUMNS.find((c) => c.id === column)
-      return openMenu(e, () => columnMenu(at, column === 'sym' ? 'Symbol' : c?.name, c && (() => watchlistColumns.set(watchlistColumns.get().filter((id) => id !== c.id)))))
+      return openMenu(e, () => c && !watchlistColumns.get().includes(c.id) ? `${c.name} is no longer shown here.` : columnMenu(at, column === 'sym' ? 'Symbol' : c?.name, c && (() => watchlistColumns.set(watchlistColumns.get().filter((id) => id !== c.id)))))
     }
     const list = current!.name
     const { symbol } = item
@@ -171,6 +171,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     openMenu(e, () => {
       const now = watchlistsBox.get()
       if (!now.lists.find((l) => l.name === list)?.items.some((i) => i.symbol === symbol)) return `${nameOfSymbol(symbol)} is no longer in ${list}.`
+      // Copied is what the panel shows. Another list, with other prices, is not what this menu is about.
+      const elsewhere = shown.current.list === list ? undefined : `This panel now shows ${shown.current.list ?? 'no list'}, not ${list}.`
       return {
         title: nameOfSymbol(symbol),
         items: [
@@ -184,7 +186,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           { label: `Remove from ${list}`, disabled: now.locked, act: () => shown.current.removeSymbol(item, list) },
           'line',
           copyItem(symbol),
-          ...copyItems(() => cells(item), table)
+          ...copyItems(() => cells(item), table).map((i) => ({ ...i, disabled: elsewhere }))
         ]
       }
     })

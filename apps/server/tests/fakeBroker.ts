@@ -70,6 +70,9 @@ class FakeStore {
   shown(o: Order) {
     return this.recordOf(o.id) ?? o
   }
+  inList(o: Order) {
+    return this.shown(o)
+  }
   lineage(id: string): Map<string, Order | undefined> {
     const o = this.recordOf(id)
     return new Map([[id, o], ...(o?.replacesOrderId ? this.lineage(o.replacesOrderId) : [])])

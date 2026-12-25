@@ -12,15 +12,13 @@ import {
   type SlicePoint
 } from '@shared/options'
 import type { SurfaceModel } from './model'
-import { clear, dateText, dot, expiryText, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, noRoom, pct, SHORT, px, strikeText, tag, text, yAxis, type Box } from './plot'
+import { clear, css, dateText, dot, expiryText, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, noRoom, pct, SHORT, px, rgbOf, strikeText, tag, text, yAxis, type Box } from './plot'
+import { palette } from './palette'
 import type { View } from './stage'
 
-/** Grey tones and dashes of the compared expirations, in the order they were added. */
-export const COMPARE_STYLE = [
-  { color: '#d8d3c8', dash: [] as number[] },
-  { color: '#9a958c', dash: [7, 3] },
-  { color: '#77736c', dash: [2, 3] }
-]
+const DASHES = [[], [7, 3], [2, 3]]
+/** Tone and dash of a compared expiration, by the order they were added in. */
+export const compareStyle = (i: number) => ({ color: palette().compared[i % DASHES.length], dash: DASHES[i % DASHES.length] })
 
 interface Placed {
   key: string
@@ -109,7 +107,7 @@ export class SmileView implements View {
         const xl = xOf(s0, { strike: l, delta: ivAtStrike(s0, l)?.delta })
         const xr = xOf(s0, { strike: r, delta: ivAtStrike(s0, r)?.delta })
         if (xl !== undefined && xr !== undefined) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.018)'
+          ctx.fillStyle = c.veil(0.018)
           const from = Math.max(b.x0, xl)
           ctx.fillRect(from, b.y0, Math.min(b.x1, xr) - from, b.y1 - b.y0)
         }
@@ -133,13 +131,13 @@ export class SmileView implements View {
     ctx.beginPath()
     ctx.rect(b.x0 - 6, b.y0 - 6, b.x1 - b.x0 + 12, b.y1 - b.y0 + 8)
     ctx.clip()
-    others.forEach((s, i) => this.smile(ctx, s, xOf, y, { ...COMPARE_STYLE[i % COMPARE_STYLE.length], on: false }, b))
+    others.forEach((s, i) => this.smile(ctx, s, xOf, y, { ...compareStyle(i), on: false }, b))
     this.smile(ctx, s0, xOf, y, { color: c.accent, dash: [], on: true }, b)
     ctx.restore()
 
     // names at the right end of each smile
     if (!this.compact && others.length)
-      for (const [s, color] of [[s0, c.accent], ...others.map((o, i) => [o, COMPARE_STYLE[i % COMPARE_STYLE.length].color])] as [Slice, string][]) {
+      for (const [s, color] of [[s0, c.accent], ...others.map((o, i) => [o, compareStyle(i).color])] as [Slice, string][]) {
         const p = s.pts[s.pts.length - 1]
         const x = p && xOf(s, p)
         if (x === undefined) continue
@@ -162,11 +160,11 @@ export class SmileView implements View {
       ctx.strokeStyle = fill
       ctx.lineWidth = 1.75
       ctx.stroke()
-      tag(ctx, strikeText(p.strike), x, b.y1 + 12, { fg: '#111111', bg: plate, x0: 2, x1: w - 2 })
-      tag(ctx, pct(p.iv), b.x0 - 2, y(p.iv), { fg: '#111111', bg: plate, align: 'right', x0: 0 })
+      tag(ctx, strikeText(p.strike), x, b.y1 + 12, { fg: c.plateInk, bg: plate, x0: 2, x1: w - 2 })
+      tag(ctx, pct(p.iv), b.x0 - 2, y(p.iv), { fg: c.plateInk, bg: plate, align: 'right', x0: 0 })
     }
-    if (sel.point) mark(s0, sel.point, 'rgba(224, 163, 54, 0.4)', c.accent, c.accent)
-    if (hv) mark(hv.slice, hv.point, 'rgba(255, 255, 255, 0.4)', c.bright, '#f0f0f0')
+    if (sel.point) mark(s0, sel.point, css(rgbOf(c.accent), 0.4), c.accent, c.accent)
+    if (hv) mark(hv.slice, hv.point, c.veil(0.4), c.bright, c.plate)
   }
 
   private smile(
@@ -190,7 +188,7 @@ export class SmileView implements View {
       const l = pts[Math.max(0, i - 1)].x
       const r = pts[Math.min(pts.length - 1, j + 1)].x
       if (o.on) {
-        ctx.fillStyle = hatch(ctx, 'rgba(255, 255, 255, 0.07)', 6)
+        ctx.fillStyle = hatch(ctx, c.veil(0.07), 6)
         ctx.fillRect(l, b.y0, r - l, b.y1 - b.y0)
       }
       i = j
@@ -200,7 +198,7 @@ export class SmileView implements View {
     if (o.on || step > 9)
       for (const { p, x } of pts) {
         if (p.bid === undefined && p.ask === undefined) continue
-        const color = o.on ? '#8d8a84' : '#4d4b48'
+        const color = o.on ? c.whisker : c.whiskerDim
         const top = y(p.ask ?? p.iv)
         const bot = y(p.bid ?? p.iv)
         const half = Math.min(3.5, Math.max(1.5, step * 0.28))

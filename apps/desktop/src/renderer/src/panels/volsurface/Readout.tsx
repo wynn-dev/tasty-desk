@@ -1,9 +1,11 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react'
-import { deltaLabel, IV_RAMP, SURFACE_FLAG, type SlicePoint } from '@shared/options'
+import { deltaLabel, SURFACE_FLAG, type SlicePoint } from '@shared/options'
 import { fmtTimeET } from '../../format'
 import type { SurfaceModel, ViewId } from './model'
 import { dateText, pct, signed, strikeText } from './plot'
-import { COMPARE_STYLE } from './smile'
+import { useLook } from '../../look'
+import { palettes } from './palette'
+import { compareStyle } from './smile'
 
 const useModel = (m: SurfaceModel) => useSyncExternalStore(m.subscribe, m.getVersion)
 
@@ -76,7 +78,7 @@ const Mark = ({ children }: { children: ReactNode }) => (
 const Quoted = () => (
   <span className="key">
     <Mark>
-      <circle cx="9" cy="5" r="2.6" fill="#e4e4e4" />
+      <circle cx="9" cy="5" r="2.6" fill="var(--text)" />
     </Mark>
     Quoted
   </span>
@@ -84,7 +86,7 @@ const Quoted = () => (
 const Stale = () => (
   <span className="key">
     <Mark>
-      <circle cx="9" cy="5" r="2.8" stroke="#e4e4e4" strokeWidth="1.2" />
+      <circle cx="9" cy="5" r="2.8" stroke="var(--text)" strokeWidth="1.2" />
     </Mark>
     Stale
   </span>
@@ -92,7 +94,7 @@ const Stale = () => (
 const Hatched = ({ children }: { children: ReactNode }) => (
   <span className="key">
     <Mark>
-      <path d="M1 9l8-8M5 9l8-8M9 9l8-8" stroke="#8a8a8a" />
+      <path d="M1 9l8-8M5 9l8-8M9 9l8-8" stroke="var(--muted)" />
     </Mark>
     {children}
   </span>
@@ -109,6 +111,7 @@ const Rule = ({ color, dash, children }: { color: string; dash?: string; childre
 /** What the marks of a view mean, and how complete and how fresh the data is. */
 export function Footer({ model, view }: { model: SurfaceModel; view: ViewId }) {
   useModel(model)
+  const c = palettes[useLook()]
   const { slices } = model
   let quotes = 0
   let stale = 0
@@ -130,7 +133,7 @@ export function Footer({ model, view }: { model: SurfaceModel; view: ViewId }) {
           <Stale />
           <span className="key opt">
             <Mark>
-              <rect x="1" y="1" width="16" height="8" fill="#75726d" />
+              <rect x="1" y="1" width="16" height="8" fill={rgb(c.ramp[2])} />
             </Mark>
             Interpolated between quotes
           </span>
@@ -142,22 +145,22 @@ export function Footer({ model, view }: { model: SurfaceModel; view: ViewId }) {
           <Quoted />
           <span className="key">
             <Mark>
-              <path d="M9 1v8M6 1h6M6 9h6" stroke="#a09b92" />
+              <path d="M9 1v8M6 1h6M6 9h6" stroke={c.mid} />
             </Mark>
             Bid–ask
           </span>
-          <Rule color="#e0a336">SVI fit{fit ? ` ±${(fit.rmse * 100).toFixed(2)}` : sel?.pts.length ? ' (too few quotes)' : ''}</Rule>
+          <Rule color="var(--pick)">SVI fit{fit ? ` ±${(fit.rmse * 100).toFixed(2)}` : sel?.pts.length ? ' (too few quotes)' : ''}</Rule>
           <Stale />
           <span className="opt">Shift-click an expiration to compare</span>
         </>
       )}
       {view === 'term' && (
         <>
-          <Rule color="#d8d3c8">ATM IV</Rule>
-          <Rule color="#6f6c67">Forward vol</Rule>
+          <Rule color={c.bone}>ATM IV</Rule>
+          <Rule color={c.dim}>Forward vol</Rule>
           <span className="key">
             <Mark>
-              <path d="M9 1l4 4-4 4-4-4z" stroke="#a09b92" />
+              <path d="M9 1l4 4-4 4-4-4z" stroke={c.mid} />
             </Mark>
             tastytrade IV
           </span>
@@ -165,9 +168,9 @@ export function Footer({ model, view }: { model: SurfaceModel; view: ViewId }) {
       )}
       {view === 'skew' && (
         <>
-          <Rule color="#d8d3c8">25Δ put</Rule>
-          <Rule color="#a09b92">25Δ call</Rule>
-          <Rule color="#77736c" dash="4 3">
+          <Rule color={c.bone}>25Δ put</Rule>
+          <Rule color={c.mid}>25Δ call</Rule>
+          <Rule color={c.faint} dash="4 3">
             ATM
           </Rule>
           <span className="opt">Above zero: puts are richer than calls</span>
@@ -180,8 +183,8 @@ export function Footer({ model, view }: { model: SurfaceModel; view: ViewId }) {
             <svg width="72" height="8" aria-hidden="true">
               <defs>
                 <linearGradient id="vs-ramp">
-                  {RAMP.map((c, i) => (
-                    <stop key={c} offset={i / (RAMP.length - 1)} stopColor={c} />
+                  {c.ramp.map((v, i) => (
+                    <stop key={i} offset={i / (c.ramp.length - 1)} stopColor={rgb(v)} />
                   ))}
                 </linearGradient>
               </defs>
@@ -203,11 +206,12 @@ export function Footer({ model, view }: { model: SurfaceModel; view: ViewId }) {
   )
 }
 
-const RAMP = IV_RAMP.map((c) => `rgb(${c.join(',')})`)
+const rgb = (c: readonly number[]) => `rgb(${c.join(',')})`
 
 /** Expirations to pick from; the selected one is amber, compared ones carry their line's tone. */
 export function ExpiryStrip({ model }: { model: SurfaceModel }) {
   useModel(model)
+  useLook()
   const on = model.selected()?.slice.key
   const compared = model.compared().map((s) => s.key)
   const strip = useRef<HTMLDivElement>(null)
@@ -220,7 +224,7 @@ export function ExpiryStrip({ model }: { model: SurfaceModel }) {
           <button
             key={s.key}
             className={s.key === on ? 'on' : ''}
-            style={i >= 0 ? { color: 'var(--text-strong)', boxShadow: `inset 0 -2px 0 ${COMPARE_STYLE[i % COMPARE_STYLE.length].color}` } : undefined}
+            style={i >= 0 ? { color: 'var(--text-strong)', boxShadow: `inset 0 -2px 0 ${compareStyle(i).color}` } : undefined}
             title={s.state === 'empty' ? 'No quotes for this expiration' : 'Shift-click to compare'}
             onClick={(e) => (e.shiftKey || e.metaKey || e.ctrlKey ? model.toggleCompare(s.key) : model.pick({ key: s.key }))}
           >

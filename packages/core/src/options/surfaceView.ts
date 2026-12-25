@@ -246,13 +246,13 @@ export const IV_RAMP: readonly (readonly [number, number, number])[] = [
   [242, 238, 229]
 ]
 
-/** Colour (0..255 RGB) at u in 0..1; clamps outside, NaN gives the low end. */
-export function ivColor(u: number): [number, number, number] {
-  const x = Math.min(1, Math.max(0, u || 0)) * (IV_RAMP.length - 1)
-  const i = Math.min(IV_RAMP.length - 2, Math.floor(x))
+/** Colour (0..255 RGB) at u in 0..1 of a ramp; clamps outside, NaN gives the low end. */
+export function ivColor(u: number, ramp = IV_RAMP): [number, number, number] {
+  const x = Math.min(1, Math.max(0, u || 0)) * (ramp.length - 1)
+  const i = Math.min(ramp.length - 2, Math.floor(x))
   const f = x - i
-  const a = IV_RAMP[i]
-  const b = IV_RAMP[i + 1]
+  const a = ramp[i]
+  const b = ramp[i + 1]
   return [0, 1, 2].map((c) => Math.round(a[c] + f * (b[c] - a[c]))) as [number, number, number]
 }
 

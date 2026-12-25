@@ -1,4 +1,6 @@
-:root {
+/* Every look has all of these. This is Graphite; what the others change is in looks.css. */
+:root,
+[data-look] {
   /* Neutral graphite, no hue: numbers and P&L carry the colour, chrome does not. */
   --bg: #0a0a0a;
   --panel: #111111;
@@ -12,6 +14,7 @@
   --faint: #7f7f7f; /* smallest hints; still readable on every panel */
   /* single restrained accent: focus, active tab, selection edge */
   --accent: #e0a336;
+  --pick: #e0a336;
   --accent-dim: rgba(224, 163, 54, 0.16);
   --up: #26b67c;
   --down: #f0444f;
@@ -27,6 +30,123 @@
   --row-h: 21px;
   color-scheme: dark;
   accent-color: var(--accent); /* native checkboxes/radios: no system blue */
+  /* text on a solid colour, and boxes that say what happened */
+  --live: #f0444f;
+  --live-ink: #fff;
+  --buy: #26b67c;
+  --buy-on: #04130c;
+  --buy-ink: #26b67c;
+  --sell: #f0444f;
+  --sell-on: #fff;
+  --sell-ink: #f0444f;
+  --cta: #e4e4e4;
+  --cta-ink: #0a0a0a;
+  --cta-hover: #ffffff;
+  --bad-text: #ff9aa1;
+  --bad-bg: rgba(240, 68, 79, 0.08);
+  --ok-text: #8fdcb8;
+  --ok-bg: rgba(38, 182, 124, 0.08);
+  --warn-text: #f0c878;
+  --warn-bg: rgba(224, 163, 54, 0.08);
+  --result-warn: #f0b84e;
+  --result-ok-bg: #10231b;
+  --result-warn-bg: #2c2210;
+  --result-bad-bg: #371619;
+  --alarm: #3a1518;
+  --alarm-text: #ffc2c6;
+  --underline: #ffffff50;
+  --on-tint: #ffffff1c;
+  --btn: #191919;
+  --btn-hover: #222222;
+  --btn-edge: #4a4a4a;
+  --drop: rgba(224, 163, 54, 0.08);
+  --shadow: rgba(0, 0, 0, 0.6);
+  --shadow-deep: rgba(0, 0, 0, 0.75);
+  --shadow-edge: #000;
+  --backdrop: rgba(0, 0, 0, 0.7);
+  --link-edge: rgba(255, 255, 255, 0.2);
+  --link-red: #c9474f;
+  --link-green: #3f9a6c;
+  --link-blue: #cfcfcf; /* white, by name too: no blue in the palette */
+  --link-yellow: #c9a13b;
+  --link-purple: #8a6bb8;
+  /* type and heights */
+  --ui-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  --ui-size: 12px;
+  --ui-track: 0.01em;
+  --titlebar-h: 30px;
+  --tabs-h: 26px;
+  --tabs-size: 11.5px;
+  --toolbar-h: 31px;
+  --toolbar-pad: 4px 6px;
+  --th-pad: 4px 6px;
+  --row-tight: 18px;
+  --field-h: 26px;
+  --statusbar-h: 22px;
+  --dot-radius: 50%;
+  /* prices that are not live */
+  --stale: 0.62;
+  --stale-filter: none;
+  --dim: 0.55;
+  /* the grids drawn on a canvas (canvasGrid.ts); transparent: nothing is drawn there */
+  --grid-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  --grid-size: 12px;
+  --grid-weight: 400;
+  --grid-bold: 600;
+  --grid-head-size: 11px;
+  --grid-sub-size: 10px;
+  --grid-head-weight: 500;
+  --tape-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  --tape-size: 11.5px;
+  --grid-row: 22px;
+  --grid-head: 24px;
+  --tape-row: 19px;
+  --chain-side: 17px;
+  --chain-head: 20px;
+  --grid-pad: 6px;
+  --grid-edge: 6px;
+  --caps: uppercase;
+  --head-align: right;
+  --head-bg: #111111;
+  --head-ink: #8a8a8a;
+  --head-line: #3a3a3a;
+  --row-line: #181818;
+  --fig-line: #1b1b1b;
+  --group: #151515;
+  --zebra: transparent;
+  --col-line: transparent;
+  --sym-bg: transparent;
+  --sym-ink: #e4e4e4;
+  --bid-bg: transparent;
+  --ask-bg: transparent;
+  --up-cell: transparent;
+  --down-cell: transparent;
+  --cell-ink: #ffffff;
+  --flash-ink: own; /* or cell */
+  --iv-ink: #e4e4e4;
+  --oi-bar: rgba(255, 255, 255, 0.055);
+  --leg-tint: 0.09;
+  --strike-bg: #191919;
+  --strike-head: #191919;
+  --strike-ink: #ffffff;
+  --strike-atm: #e0a336;
+  --band-1: rgba(255, 255, 255, 0.055);
+  --band-2: rgba(255, 255, 255, 0.022);
+  --level: #8a8a8a;
+  --level-bg: #191919;
+  --level-ink: #e4e4e4;
+  --tag-ink: #0a0a0a;
+  /* a panel's caption, and the few more the previews need */
+  --chrome: #0a0a0a;
+  --caption: #111111;
+  --caption-ink: #ffffff;
+  --caption-off: #8a8a8a;
+  --caption-edge: 1px;
+  --up-text: #26b67c;
+  --down-text: #f0444f;
+  --form: #111111;
+  --field: #0a0a0a;
+  --field-ink: #e4e4e4;
 }
 
 * {
@@ -39,9 +159,8 @@ body,
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font: 12px/1.35 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
-  font-feature-settings: 'tnum' 1, 'cv11' 1;
-  letter-spacing: 0.01em;
+  font: var(--ui-size) / 1.35 var(--ui-family);
+  letter-spacing: var(--ui-track);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   user-select: none;
@@ -60,7 +179,7 @@ textarea {
   height: 100%;
 }
 .titlebar {
-  height: 30px;
+  height: var(--titlebar-h);
   flex: none;
   -webkit-app-region: drag;
   background: var(--bg);
@@ -133,9 +252,9 @@ textarea {
   color: var(--muted);
 }
 .env-tag-production {
-  background: var(--down);
-  border-color: var(--down);
-  color: #fff;
+  background: var(--live);
+  border-color: var(--live);
+  color: var(--live-ink);
 }
 .env-tag-sandbox {
   border-color: var(--warn);
@@ -163,14 +282,14 @@ textarea {
   --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg);
   --dv-tab-divider-color: var(--line);
   --dv-separator-border: var(--line);
-  --dv-tabs-and-actions-container-height: 26px;
-  --dv-tabs-and-actions-container-font-size: 11.5px;
+  --dv-tabs-and-actions-container-height: var(--tabs-h);
+  --dv-tabs-and-actions-container-font-size: var(--tabs-size);
   --dv-active-sash-color: var(--accent);
   --dv-activegroup-visiblepanel-tab-color: var(--text-strong);
   --dv-activegroup-hiddenpanel-tab-color: var(--muted);
   --dv-inactivegroup-visiblepanel-tab-color: var(--text);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--faint);
-  --dv-drag-over-background-color: rgba(224, 163, 54, 0.08);
+  --dv-drag-over-background-color: var(--drop);
   --dv-drag-over-border-color: var(--accent);
 }
 .dockview-theme-dark .dv-tab {
@@ -225,7 +344,7 @@ textarea {
   border-radius: var(--radius);
   padding: 3px 0;
   min-width: 160px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 10px 30px var(--shadow);
 }
 .add-menu div {
   padding: 5px 12px;
@@ -278,13 +397,13 @@ button.row-action {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px;
+  padding: var(--toolbar-pad);
   border-bottom: 1px solid var(--line);
-  min-height: 30px;
+  min-height: calc(var(--toolbar-h) - 1px);
   flex: none;
   flex-wrap: wrap;
   /* A panel is for its content: a wrapped toolbar leaves it 110 px and scrolls the rest. */
-  max-height: max(31px, 100cqh - 110px);
+  max-height: max(var(--toolbar-h), 100cqh - 110px);
   overflow: hidden auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
@@ -354,15 +473,15 @@ button.row-action {
 }
 
 button {
-  background: var(--panel-2);
+  background: var(--btn);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   padding: 3px 9px;
   cursor: pointer;
 }
 button:hover:not(:disabled) {
-  background: var(--panel-3);
-  border-color: #4a4a4a;
+  background: var(--btn-hover);
+  border-color: var(--btn-edge);
 }
 button:focus-visible {
   outline: 1px solid var(--accent);
@@ -386,26 +505,26 @@ button.icon:hover {
   color: var(--text);
 }
 button.primary {
-  background: #e4e4e4;
-  border-color: #e4e4e4;
-  color: #0a0a0a;
+  background: var(--cta);
+  border-color: var(--cta);
+  color: var(--cta-ink);
   font-weight: 600;
 }
 button.primary:hover:not(:disabled) {
-  background: #ffffff;
-  border-color: #ffffff;
+  background: var(--cta-hover);
+  border-color: var(--cta-hover);
 }
 button.primary.buy,
 button.primary.buy:hover:not(:disabled) {
-  background: var(--up);
-  border-color: var(--up);
-  color: #04130c;
+  background: var(--buy);
+  border-color: var(--buy);
+  color: var(--buy-on);
 }
 button.primary.sell,
 button.primary.sell:hover:not(:disabled) {
-  background: var(--down);
-  border-color: var(--down);
-  color: #fff;
+  background: var(--sell);
+  border-color: var(--sell);
+  color: var(--sell-on);
 }
 button.danger {
   color: var(--down);
@@ -446,10 +565,10 @@ input.num,
   padding: 1px 4px;
 }
 select.buy {
-  color: var(--up);
+  color: var(--buy-ink);
 }
 select.sell {
-  color: var(--down);
+  color: var(--sell-ink);
 }
 
 .seg {
@@ -509,14 +628,14 @@ table.grid {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   text-align: left;
-  padding: 4px 6px;
+  padding: var(--th-pad);
   border-bottom: 1px solid var(--line-strong);
   z-index: 1;
 }
 .grid td {
   padding: 0 6px;
   height: var(--row-h);
-  border-bottom: 1px solid #181818;
+  border-bottom: 1px solid var(--row-line);
 }
 .grid tbody tr:hover {
   background: var(--hover);
@@ -551,7 +670,7 @@ table.grid {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .grid tr.dim {
-  opacity: 0.55;
+  opacity: var(--dim);
 }
 .grid .num {
   text-align: right;
@@ -584,7 +703,7 @@ table.grid {
 .grid.positions td.actions,
 .grid.orders td.actions:not(:empty) {
   background: var(--panel);
-  box-shadow: -7px 0 6px -5px #000;
+  box-shadow: -7px 0 6px -5px var(--shadow-edge);
 }
 .grid.positions tr:hover td.actions,
 .grid.orders tr:hover td.actions:not(:empty) {
@@ -636,10 +755,10 @@ table.grid {
 .grid tr.group-row td {
   color: var(--muted);
   font-size: 11px;
-  background: #151515;
+  background: var(--group);
 }
 .grid.tight td {
-  height: 18px;
+  height: var(--row-tight);
 }
 .grid.kv td:first-child {
   color: var(--muted);
@@ -653,7 +772,7 @@ table.grid {
   .grid.kv tr {
     display: flex;
     flex-wrap: wrap;
-    border-bottom: 1px solid #181818;
+    border-bottom: 1px solid var(--row-line);
   }
   .grid.kv td {
     height: auto;
@@ -695,7 +814,7 @@ table.grid {
   align-items: center;
   gap: 0 8px;
   padding: 3px 6px;
-  border-bottom: 1px solid #181818;
+  border-bottom: 1px solid var(--row-line);
 }
 .grid.orders.stacked tr:has(td.actions button) {
   padding-right: 76px;
@@ -983,7 +1102,7 @@ td.clickable:hover {
   background: var(--panel-2);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 10px 30px var(--shadow);
 }
 .col-menu h4 {
   margin: 0;
@@ -1036,25 +1155,25 @@ td.clickable:hover {
   height: 10px;
   border-radius: 1px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 1px solid var(--link-edge);
 }
 .link-none {
   background: transparent;
 }
 .link-red {
-  background: #c9474f;
+  background: var(--link-red);
 }
 .link-green {
-  background: #3f9a6c;
+  background: var(--link-green);
 }
 .link-blue {
-  background: #cfcfcf; /* white, by name too: no blue in the palette */
+  background: var(--link-blue); /* white, by name too: no blue in the palette */
 }
 .link-yellow {
-  background: #c9a13b;
+  background: var(--link-yellow);
 }
 .link-purple {
-  background: #8a6bb8;
+  background: var(--link-purple);
 }
 .link-menu {
   position: fixed; /* not cut by a short panel's toolbar */
@@ -1094,7 +1213,7 @@ td.clickable:hover {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 3px 0;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 10px 30px var(--shadow);
 }
 .search-err {
   padding: 5px 10px;
@@ -1160,7 +1279,8 @@ td.clickable:hover {
   inset: 0;
 }
 .chart-host.stale canvas {
-  opacity: 0.62;
+  opacity: var(--stale);
+  filter: var(--stale-filter);
 }
 .overlay-note {
   position: absolute;
@@ -1184,7 +1304,7 @@ td.clickable:hover {
   background: var(--panel-2);
   border: 1px solid var(--line-strong);
   border-left: 2px solid var(--down);
-  color: #ff9aa1;
+  color: var(--bad-text);
   font-size: 11px;
   pointer-events: none; /* an order line under it can still be dragged */
 }
@@ -1294,7 +1414,7 @@ select.series-type {
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 10px 30px var(--shadow);
 }
 .ind-active {
   flex: 0 1 auto;
@@ -1453,7 +1573,7 @@ select.series-type {
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 10px 30px var(--shadow);
   padding: 3px 0;
 }
 .tool-flyout button {
@@ -1602,20 +1722,20 @@ select.series-type {
   border-left: none;
 }
 .side-toggle .buy.on {
-  background: var(--up);
-  border-color: var(--up);
-  color: #04130c;
+  background: var(--buy);
+  border-color: var(--buy);
+  color: var(--buy-on);
 }
 .side-toggle .sell.on {
-  background: var(--down);
-  border-color: var(--down);
-  color: #fff;
+  background: var(--sell);
+  border-color: var(--sell);
+  color: var(--sell-on);
 }
 .ticket-body > .grid.legs {
   width: calc(100% - 20px); /* its side margins */
 }
 .grid.legs td {
-  border-bottom: 1px solid #181818;
+  border-bottom: 1px solid var(--row-line);
 }
 .grid.legs select {
   padding: 1px 4px;
@@ -1625,11 +1745,11 @@ select.series-type {
 }
 select.buy,
 .form-grid select.buy {
-  color: var(--up);
+  color: var(--buy-ink);
 }
 select.sell,
 .form-grid select.sell {
-  color: var(--down);
+  color: var(--sell-ink);
 }
 .form-grid {
   display: grid;
@@ -1660,7 +1780,7 @@ select.sell,
 .form-grid input,
 .form-grid select {
   width: 100%;
-  height: 26px;
+  height: var(--field-h);
   color: var(--text);
   font-size: 12px;
 }
@@ -1812,19 +1932,19 @@ button.icon {
   user-select: text;
 }
 .error-box {
-  background: rgba(240, 68, 79, 0.08);
+  background: var(--bad-bg);
   border-color: var(--down);
-  color: #ff9aa1;
+  color: var(--bad-text);
 }
 .ok-box {
-  background: rgba(38, 182, 124, 0.08);
+  background: var(--ok-bg);
   border-color: var(--up);
-  color: #8fdcb8;
+  color: var(--ok-text);
 }
 .warn-box {
-  background: rgba(224, 163, 54, 0.08);
+  background: var(--warn-bg);
   border-color: var(--warn);
-  color: #f0c878;
+  color: var(--warn-text);
 }
 /* orders */
 td.status-filled {
@@ -1850,7 +1970,7 @@ td.status-contingent {
 .statusbar {
   flex: none;
   position: relative;
-  height: 22px;
+  height: var(--statusbar-h);
   display: flex;
   align-items: center;
   gap: 0 12px;
@@ -1873,9 +1993,9 @@ td.status-contingent {
   color: var(--warn);
 }
 .env-production {
-  background: var(--down) !important;
-  color: white;
-  border-color: var(--down) !important;
+  background: var(--live) !important;
+  color: var(--live-ink);
+  border-color: var(--live) !important;
 }
 .env-offline {
   color: var(--down);
@@ -1899,7 +2019,7 @@ td.status-contingent {
   flex: none;
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  border-radius: var(--dot-radius);
   background: var(--muted);
 }
 .conn-label {
@@ -1987,7 +2107,7 @@ td.status-contingent {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.7);
+  background: var(--backdrop);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2004,7 +2124,7 @@ td.status-contingent {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 20px 60px var(--shadow);
 }
 /* the box itself takes the focus when no button should */
 .modal,
@@ -2066,7 +2186,8 @@ body:has(.app.locked) .modal-backdrop {
   margin-top: 6px;
 }
 
-/* agent access */
+/* agent access, and the look beside it */
+.look-btn,
 .agents-btn {
   display: inline-flex;
   align-items: center;
@@ -2301,7 +2422,7 @@ body:has(.app.locked) .modal-backdrop {
   padding: 6px 14px;
 }
 .lock-error {
-  color: #ff9aa1;
+  color: var(--bad-text);
   font-size: 11px;
 }
 .lock-foot {
@@ -2325,12 +2446,14 @@ body:has(.app.locked) .modal-backdrop {
 .app.stale .workspace .quote-strip,
 .app.stale .workspace .grid-canvas,
 .app.stale .workspace .chart-host canvas {
-  opacity: 0.62;
+  opacity: var(--stale);
+  filter: var(--stale-filter);
   transition: opacity 0.2s;
 }
 /* a sum with prices in it that are not live: as quiet, by itself */
 .app:not(.stale) .not-current {
-  opacity: 0.62;
+  opacity: var(--stale);
+  filter: var(--stale-filter);
 }
 .badge.stale {
   border: 1px dashed var(--line-strong);
@@ -2441,7 +2564,7 @@ body:has(.app.locked) .modal-backdrop {
     align-items: center;
     column-gap: 8px;
     padding: 4px 0;
-    border-bottom: 1px solid #181818;
+    border-bottom: 1px solid var(--row-line);
   }
   .grid.legs td {
     height: auto;
@@ -2557,7 +2680,7 @@ body:has(.app.locked) .modal-backdrop {
 .review-frozen {
   margin: 6px 0;
   padding: 6px 8px;
-  border: 1px solid #3a3a3a;
+  border: 1px solid var(--line-strong);
   border-radius: 3px;
   font: 11px/1.45 var(--mono, ui-monospace, monospace);
 }
@@ -2568,7 +2691,7 @@ body:has(.app.locked) .modal-backdrop {
 /* What a panel says above its rows never takes their place: under half of what the toolbar leaves, the rest scrolls. */
 .notices {
   flex: none;
-  max-height: calc((100cqh - 31px) * 0.45);
+  max-height: calc((100cqh - var(--toolbar-h)) * 0.45);
   overflow: hidden auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
@@ -2651,7 +2774,7 @@ body:has(.app.locked) .modal-backdrop {
   background: var(--panel-3);
   border: 1px solid var(--accent);
   border-radius: var(--radius);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 6px 20px var(--shadow);
   color: var(--text-strong);
   font-size: 11.5px;
   line-height: 1.35;
@@ -2710,7 +2833,7 @@ body:has(.app.locked) .modal-backdrop {
   min-height: 0;
 }
 .panel:has(.under-review) > .scroll {
-  min-height: min(64px, 100cqh - 31px);
+  min-height: min(64px, 100cqh - var(--toolbar-h));
 }
 /*
  * Too low for the toolbar, a notice's buttons and the review: the review stays
@@ -2723,7 +2846,7 @@ body:has(.app.locked) .modal-backdrop {
     order: -1;
   }
   .notices:not(:empty) ~ .scroll:has(.under-review) {
-    flex: 0 0 min(64px, 100cqh - 31px);
+    flex: 0 0 min(64px, 100cqh - var(--toolbar-h));
     position: sticky;
     bottom: 0;
     background: var(--panel);
@@ -2769,17 +2892,17 @@ body:has(.app.locked) .modal-backdrop {
 .result-ok {
   --mark: var(--up);
   --say: var(--up);
-  --tint: #10231b;
+  --tint: var(--result-ok-bg);
 }
 .result-warn {
   --mark: var(--warn);
-  --say: #f0b84e;
-  --tint: #2c2210;
+  --say: var(--result-warn);
+  --tint: var(--result-warn-bg);
 }
 .result-bad {
   --mark: var(--down);
-  --say: #ff9aa1;
-  --tint: #371619;
+  --say: var(--bad-text);
+  --tint: var(--result-bad-bg);
 }
 .order-results .verdict {
   color: var(--say);
@@ -2897,11 +3020,11 @@ body:has(.app.locked) .modal-backdrop {
   padding: 0 7px;
   color: var(--text);
   text-decoration: underline;
-  text-decoration-color: #ffffff50;
+  text-decoration-color: var(--underline);
   text-underline-offset: 2px;
 }
 .order-results button.ghost:hover {
-  background: #ffffff1c;
+  background: var(--on-tint);
 }
 .results-bar button:focus-visible {
   outline-offset: -1px;
@@ -2971,7 +3094,7 @@ body:has(.app.locked) .modal-backdrop {
   background: var(--panel-2);
   border: 1px solid var(--line-strong);
   border-radius: 4px;
-  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 10px 34px var(--shadow-deep);
   font-size: 12px;
   line-height: 1.45;
   white-space: normal;
@@ -3026,13 +3149,13 @@ body:has(.app.locked) .modal-backdrop {
   position: fixed;
   inset: 0 0 auto;
   z-index: 6000;
-  height: 30px;
+  height: var(--titlebar-h);
   display: flex;
   align-items: center;
   padding: 0 12px 0 80px;
-  background: #3a1518;
+  background: var(--alarm);
   border-bottom: 1px solid var(--down);
-  color: #ffc2c6;
+  color: var(--alarm-text);
   font-size: 12px;
   line-height: 14px;
   -webkit-app-region: drag;

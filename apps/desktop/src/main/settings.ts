@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path'
 import type { LockSettings } from '@shared/desktop'
 import type { Settings, Watchlist } from '@shared/types'
+import { asLook, type Look } from '@shared/looks'
 import { readResults, type OrderResult } from '@shared/results'
 import { readSent, type SentAction } from './uncertain'
 
@@ -43,6 +44,7 @@ interface StateFile {
   failed?: OrderResult[]
   /** app lock (Touch ID) preferences for this Mac */
   lock?: LockSettings
+  look?: Look
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -93,7 +95,8 @@ class Store {
       server: parsed.server && (server as ServerRecord),
       sent: [...readSent(old).map((a) => ({ ...a, serverId: server.serverId })), ...readSent(parsed.sent)],
       failed: readResults(parsed.failed),
-      lock: parsed.lock
+      lock: parsed.lock,
+      look: parsed.look && asLook(parsed.look)
     }
   }
 
@@ -106,6 +109,15 @@ class Store {
     this.state.settings = { ...this.state.settings, ...patch }
     this.scheduleSave()
     return this.state.settings
+  }
+
+  get look(): Look {
+    return this.state.look ?? 'graphite'
+  }
+
+  setLook(look: Look) {
+    this.state.look = look
+    this.scheduleSave()
   }
 
   get ownLists(): Watchlist[] | undefined {

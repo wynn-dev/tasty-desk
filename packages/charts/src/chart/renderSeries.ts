@@ -184,7 +184,7 @@ export function drawArea(p: Painter, values: ArrayLike<number>, i0: number, i1: 
 }
 
 /** Baseline: area above `base` in `up`, below in `down`, split by clipping. */
-export function drawBaseline(p: Painter, values: ArrayLike<number>, i0: number, i1: number, ts: TimeScale, ps: PriceScale, base: number, up: string, down: string, upFill: string, downFill: string, left: number, width: number): void {
+export function drawBaseline(p: Painter, values: ArrayLike<number>, i0: number, i1: number, ts: TimeScale, ps: PriceScale, base: number, up: string, down: string, upFill: string, downFill: string, left: number, width: number, level = 'rgba(255,255,255,0.25)'): void {
   const by = ps.toY(base)
   for (let pass = 0; pass < 2; pass++) {
     p.save()
@@ -213,7 +213,7 @@ export function drawBaseline(p: Painter, values: ArrayLike<number>, i0: number, 
     drawLine(p, values, i0, i1, 0, ts, ps, pass === 0 ? up : down, 2)
     p.restore()
   }
-  p.setStrokeColor('rgba(255,255,255,0.25)')
+  p.setStrokeColor(level)
   p.setLineWidth(1)
   p.setLineDash(BASE_DASH)
   p.beginPath()

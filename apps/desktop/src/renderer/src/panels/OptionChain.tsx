@@ -6,6 +6,7 @@ import { tasty } from '../api'
 import { getGridTheme } from '../components/canvasGrid'
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { decimalsFor, fmtPrice } from '../format'
+import { useLook } from '../look'
 import { useMetrics } from '../store/analytics'
 import { setLinked, useAccount, useLinked, useWorkingOrders } from '../store/app'
 import { useChainColumns } from '../store/chainColumns'
@@ -28,6 +29,7 @@ export interface ChainParams extends BaseParams {
 
 const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefined; label: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const look = useLook()
   useLayoutEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -84,7 +86,7 @@ const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefi
     }
     apply(getQuote(sym))
     return sym ? subscribeQuote(sym, apply) : undefined
-  }, [sym, label])
+  }, [sym, label, look])
   return <canvas ref={canvasRef} className="quote-head" style={{ display: 'none', verticalAlign: 'middle' }} />
 })
 

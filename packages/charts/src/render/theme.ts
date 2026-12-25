@@ -37,6 +37,15 @@ export interface ChartTheme {
   palette: readonly string[]
   fontFamily: string
   fontSize: number
+  /** Buying and selling on orders; without them, `up` and `down`. */
+  buy?: string
+  sell?: string
+  /** One colour for the last price, its line and its tag; without it, the direction of the bar. */
+  lastPrice?: string
+  /** Dashes of the grid; solid without them. */
+  gridDash?: readonly number[]
+  /** The level of a baseline series. */
+  baseline?: string
 }
 
 export const darkTheme: ChartTheme = {

@@ -16,6 +16,7 @@ import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
 import { Icon, PanelLink } from './components/common'
 import { LockScreen } from './components/LockScreen'
+import { LookDialog } from './components/LookDialog'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
 import { returnTo } from './dockLayout'
@@ -316,6 +317,7 @@ export function App({ init }: { init: DesktopInit }) {
   const locked = !!lock?.locked
   const [connectionDialog, setConnectionDialog] = useState<'initial' | 'prompt' | 'manual' | 'closed'>('initial')
   const [showAgents, setShowAgents] = useState(false)
+  const [showLooks, setShowLooks] = useState(false)
   const [newDesk, setNewDesk] = useState(false)
   useFirstSymbol(newDesk)
 
@@ -392,11 +394,12 @@ export function App({ init }: { init: DesktopInit }) {
             <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
           </div>
         </div>
-        <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
+        <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} onOpenLook={() => setShowLooks(true)} perf={!!init.perfHud} />
         {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (
           <ServerDialog onPair={() => setConnectionDialog('manual')} onClose={() => setConnectionDialog('closed')} />
         )}
         {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
+        {showLooks && <LookDialog onClose={() => setShowLooks(false)} />}
         <AgentApprovalPrompt />
       </div>
       <LockScreen />

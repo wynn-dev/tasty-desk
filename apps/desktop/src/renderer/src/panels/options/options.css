@@ -259,7 +259,7 @@
   justify-content: space-between;
   gap: 8px;
   line-height: 19px;
-  border-top: 1px solid #1b1b1b;
+  border-top: 1px solid var(--fig-line);
 }
 .sb-figs dt {
   color: var(--muted);

@@ -20,34 +20,30 @@ import {
 } from '@shared/options'
 import type { ChainStrike, LinkColor, Quote } from '@shared/types'
 import {
+  atlasInks,
+  COLOR_CELL,
+  COLOR_IV,
   COLOR_MUTED,
   COLOR_STRONG,
   COLOR_TEXT,
   drawNumericRight,
   getGridTheme,
   GRID_FLASH_MS,
+  headText,
   numericWidth,
   tryGetNumericAtlas,
   type NumericAtlas
 } from '../../components/canvasGrid'
 import { bindCanvasPress } from '../../components/canvasPress'
 import { fmtExact, fmtInt, fmtPrice } from '../../format'
+import { useLook } from '../../look'
 import { getQuote, onQuoteFlush, release, retain, subscribeQuote } from '../../store/quotes'
 import { noRoom } from '../volsurface/plot'
 
-const ROW_H = 22
-const HEAD_SIDE_H = 17
-const HEAD_COL_H = 20
-const HEADER_H = HEAD_SIDE_H + HEAD_COL_H
-const PAD_X = 6
 /** What a wide panel gives the marks and the levels' names on each side of the strikes. */
 const GUTTER_WIDE = 84
-/** Fits between the digits of two neighbouring strikes. */
-const TAG_H = 11
 /** Around the text of spot's tag, both sides together. */
 const SPOT_PAD = 6
-/** Position, order and leg marks: they clear the level names on the lines above and below. */
-const MARK_H = 11
 const MARK_GAP = 2
 /** A mark whose number has no room. */
 const MARK_CHIP_W = 4
@@ -56,7 +52,6 @@ const GUTTER_LEAST = MARK_GAP + 4 * (MARK_CHIP_W + MARK_GAP)
 /** What the gutter keeps where one more column fits for it: the heading names spot then. */
 const GUTTER_LEAN = 36
 /** Middle-aligned digits sit high in a font's box: one pixel down centres them in the row. */
-const TEXT_Y = ROW_H / 2 + 1
 /** Half the height of a digit. */
 const DIGIT_HALF = 5
 
@@ -178,6 +173,7 @@ const count = (v: number | undefined) => {
 
 export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const { strikes, expKey, spotSym, columns, decimals } = props
+  const look = useLook()
   const scrollRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const spacerRef = useRef<HTMLDivElement>(null)
@@ -186,8 +182,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const redraw = useRef<() => void>(() => {})
   /** where the reader last scrolled to sideways; until then the grid keeps the strikes in view */
   const readerLeft = useRef<number | undefined>(undefined)
-  /** only ever wider within one expiration, so that nothing moves back and forth as quotes tick */
-  const sizes = useRef<{ expKey: string; widths: Widths }>({ expKey: '', widths: startWidths() })
+  /** only ever wider within one expiration and look, so that nothing moves back and forth as quotes tick */
+  const sizes = useRef<{ key: string; widths: Widths }>({ key: '', widths: startWidths() })
   /** where the reader is: kept when the strike window moves, dropped with the expiration */
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
   /** Where on the screen the pointer is, while it is over the grid: it stays there when the grid is built anew. */
@@ -204,6 +200,14 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const ctx = canvas.getContext('2d', { alpha: false })
     if (!ctx) return
     const theme = getGridTheme()
+    const { row: ROW_H, padX: PAD_X, padEdge, chainSide: HEAD_SIDE_H, chainHead: HEAD_COL_H } = theme
+    const HEADER_H = HEAD_SIDE_H + HEAD_COL_H
+    /** where a column's text ends; the last one's is clear of the scroll bar */
+    const textEnd = (c: Col) => c.x + c.w - (c.x + c.w >= w ? padEdge : PAD_X)
+    /** Marks beside a strike and the levels' names on the lines above and below it clear each other. */
+    const TAG_H = Math.min(11, Math.floor(ROW_H / 2))
+    const MARK_H = TAG_H
+    const TEXT_Y = ROW_H / 2 + 1
     if (place.current.expKey !== expKey) place.current = { expKey, moved: false, offset: 0 }
 
     const n = strikes.length
@@ -213,7 +217,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const strikeTextW = strikeText.map((s) => ctx.measureText(s).width)
     const widestStrike = Math.ceil(Math.max(...strikeTextW))
 
-    if (sizes.current.expKey !== expKey) sizes.current = { expKey, widths: startWidths() }
+    const sizeKey = `${look} ${expKey}`
+    if (sizes.current.key !== sizeKey) sizes.current = { key: sizeKey, widths: startWidths() }
     const widths = sizes.current.widths
     /** With every digit as wide as a 0: the text can tick without changing its width. */
     const textWidth = (font: string, s: string) => {
@@ -410,44 +415,51 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const drawHeader = () => {
       const { calls, puts, strikeW } = layout
       const strikeX = strikeLeft()
-      ctx.fillStyle = theme.panel
+      ctx.fillStyle = theme.headBg
       ctx.fillRect(0, 0, w, HEADER_H)
-      ctx.fillStyle = theme.panel2
+      if (theme.colLine) {
+        ctx.fillStyle = theme.headLine
+        for (const c of [...calls, ...puts]) ctx.fillRect(c.x + c.w - 1, HEAD_SIDE_H, 1, HEAD_COL_H)
+        ctx.fillRect(0, HEAD_SIDE_H, w, 1)
+      }
+      ctx.fillStyle = theme.strikeHead
       ctx.fillRect(strikeX, 0, strikeW, HEADER_H)
       const sideY = HEAD_SIDE_H / 2 + 1
       // over what is in view of each side
       const side = (name: string, x0: number, x1: number) => {
-        if (x1 - x0 >= textWidth(theme.fontSub, name)) text(name, (x0 + x1) / 2, sideY, theme.fontSub, theme.muted)
+        if (x1 - x0 >= textWidth(theme.fontSub, name)) text(headText(theme, name), (x0 + x1) / 2, sideY, theme.fontSub, theme.headInk)
       }
       side('CALLS', scrollLeft, strikeX)
       side('PUTS', strikeX + strikeW, scrollLeft + panelW)
       const colY = HEAD_SIDE_H + HEAD_COL_H / 2 - 1
-      text('STRIKE', strikeX + strikeW / 2, colY, theme.fontSub, theme.muted)
+      text(headText(theme, 'STRIKE'), strikeX + strikeW / 2, colY, theme.fontSub, theme.headInk)
       for (const c of [...calls, ...puts]) {
-        const x = c.x + c.w - PAD_X
-        if (beside(x - textWidth(theme.fontSub, c.label), x)) text(c.label, x, colY, theme.fontSub, theme.muted, 'right')
+        const label = headText(theme, c.label)
+        const lw = textWidth(theme.fontSub, label)
+        const x = theme.headCenter ? c.x + (c.w + lw) / 2 : textEnd(c)
+        if (beside(x - lw, x)) text(label, x, colY, theme.fontSub, theme.headInk, 'right')
       }
-      ctx.fillStyle = theme.lineStrong
+      ctx.fillStyle = theme.headLine
       ctx.fillRect(0, HEADER_H - 1, w, 1)
       const off = spotOff()
-      if (spotInHead()) text(`${off < 0 ? '▲ ' : off > 0 ? '▼ ' : ''}${spotText}`, strikeX + strikeW / 2, sideY, theme.fontSub, theme.accent)
+      if (spotInHead()) text(`${off < 0 ? '▲ ' : off > 0 ? '▼ ' : ''}${spotText}`, strikeX + strikeW / 2, sideY, theme.fontSub, theme.strikeAtm)
     }
 
     const isItm = (r: number, right: Right) => !!levels && (right === 'call' ? r < levels.spot : r >= levels.spot)
     const legOf = (r: number, right: Right) => live.current.legs?.get((right === 'call' ? 'C' : 'P') + strikes[r].strike) ?? 0
 
     /** Ground of one side of a row (or of one of its cells): moneyness, a leg being built, the pointer. */
-    const drawGround = (r: number, right: Right, x: number, y: number, cw: number) => {
-      ctx.fillStyle = theme.panel
+    const drawGround = (r: number, right: Right, x: number, y: number, cw: number, own = '') => {
+      ctx.fillStyle = own || (r & 1 && theme.zebra) || theme.panel
       ctx.fillRect(x, y, cw, ROW_H - 1)
-      if (isItm(r, right)) {
+      if (!own && isItm(r, right)) {
         ctx.fillStyle = theme.itm
         ctx.fillRect(x, y, cw, ROW_H - 1)
       }
       const leg = legOf(r, right)
       if (leg) {
-        ctx.globalAlpha = 0.09
-        ctx.fillStyle = leg > 0 ? theme.up : theme.down
+        ctx.globalAlpha = theme.legTint
+        ctx.fillStyle = leg > 0 ? theme.buy : theme.sell
         ctx.fillRect(x, y, cw, ROW_H - 1)
         ctx.globalAlpha = 1
       }
@@ -504,12 +516,17 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         const value = cellText(c, q, s.strike)
         const tw = (a && numericWidth(a, value)) ?? textWidth(theme.font, value)
         widen(c.id, tw + 2 * PAD_X)
-        const x = c.x + c.w - PAD_X
+        const x = textEnd(c)
         const txt = above(y) && beside(x - tw, x) ? value : ''
         if (!full && dir === drawnFlash[at] && txt === drawnText[at]) continue
         drawnText[at] = txt
         drawnFlash[at] = dir
-        if (!full) drawGround(r, right, c.x, y, c.w)
+        const own = c.id === 'bid' ? theme.bidBg : c.id === 'ask' ? theme.askBg : ''
+        if (!full || own) drawGround(r, right, c.x, y, c.w, own)
+        if (theme.colLine) {
+          ctx.fillStyle = theme.colLine
+          ctx.fillRect(c.x + c.w - 1, y, 1, ROW_H - 1)
+        }
         if (!txt) continue
         if (dir) {
           ctx.fillStyle = dir > 0 ? theme.upFlash : theme.downFlash
@@ -518,17 +535,17 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         if (c.id === 'oi' && q.openInterest && maxOi > 0) {
           // open interest against the busiest strike of the window, growing out from the strikes
           const bar = Math.round((c.w - 4) * Math.min(1, q.openInterest / maxOi))
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.055)'
+          ctx.fillStyle = theme.oiBar
           ctx.fillRect(right === 'call' ? c.x + c.w - bar : c.x, y + 3, bar, ROW_H - 7)
         }
         if (hoverRow === r && hoverCol === c && priced) {
-          ctx.strokeStyle = c.id === 'bid' ? theme.down : theme.up
+          ctx.strokeStyle = c.id === 'bid' ? theme.sell : theme.buy
           ctx.lineWidth = 1
           ctx.strokeRect(c.x + 0.5, y + 0.5, c.w - 1, ROW_H - 2)
         }
-        const muted = c.group === 'activity' || c.id === 'spread'
-        if (a && drawNumericRight(ctx, a, txt, priced ? COLOR_STRONG : muted ? COLOR_MUTED : COLOR_TEXT, x, y + TEXT_Y)) continue
-        text(txt, x, y + TEXT_Y, theme.font, priced ? theme.textStrong : muted ? theme.muted : theme.text, 'right')
+        const ink = dir && theme.flashInk ? COLOR_CELL : priced ? COLOR_STRONG : c.group === 'activity' || c.id === 'spread' ? COLOR_MUTED : c.id === 'iv' ? COLOR_IV : COLOR_TEXT
+        if (a && drawNumericRight(ctx, a, txt, ink, x, y + TEXT_Y)) continue
+        text(txt, x, y + TEXT_Y, theme.font, atlasInks(theme)[ink], 'right')
       }
     }
 
@@ -537,7 +554,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const out: Mark[] = []
       const mark = live.current.marks.get(right === 'call' ? strikes[r].call : strikes[r].put)
       const leg = legOf(r, right)
-      if (leg) out.push({ label: (leg > 0 ? '+' : '−') + Math.abs(leg), style: 'leg', color: leg > 0 ? theme.up : theme.down })
+      if (leg) out.push({ label: (leg > 0 ? '+' : '−') + Math.abs(leg), style: 'leg', color: leg > 0 ? theme.buy : theme.sell })
       if (!mark) return out
       if (mark.quantity) out.push({ label: (mark.quantity > 0 ? '+' : '−') + fmtInt(Math.abs(mark.quantity)), style: 'position', color: mark.stale ? theme.muted : mark.quantity > 0 ? theme.up : theme.down })
       for (const side of ['buy', 'sell'] as const) {
@@ -547,7 +564,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         out.push({
           label: (side === 'buy' ? 'B' : 'S') + fmtInt(q) + (unconfirmed ? '?' : ''),
           style: 'order',
-          color: unconfirmed ? theme.muted : side === 'buy' ? theme.up : theme.down
+          color: unconfirmed ? theme.muted : side === 'buy' ? theme.buy : theme.sell
         })
       }
       return out
@@ -575,17 +592,23 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         const whole = at + full + MARK_GAP + rest <= gutter
         const mw = whole ? full : chip
         const x0 = right === 'call' ? strikeX + gutter - at - mw : strikeX + layout.strikeW - gutter + at
+        // On a solid strike column a tint or an outline alone would not show.
+        const solid = !!theme.upCell
         if (style === 'order') {
+          if (solid) {
+            ctx.fillStyle = theme.panel
+            ctx.fillRect(x0, y0, mw, MARK_H)
+          }
           ctx.strokeStyle = color
           ctx.lineWidth = 1
           ctx.strokeRect(x0 + 0.5, y0 + 0.5, mw - 1, MARK_H - 1)
         } else {
-          ctx.globalAlpha = style === 'leg' || !whole ? 1 : 0.22
-          ctx.fillStyle = color
+          ctx.globalAlpha = style === 'leg' || !whole || solid ? 1 : 0.22
+          ctx.fillStyle = !solid || style === 'leg' || color === theme.muted ? color : color === theme.up ? theme.upCell : theme.downCell
           ctx.fillRect(x0, y0, mw, MARK_H)
           ctx.globalAlpha = 1
         }
-        if (whole) text(label, x0 + mw / 2, y0 + MARK_H / 2 + 0.5, theme.fontSub, style === 'leg' ? '#0a0a0a' : color)
+        if (whole) text(label, x0 + mw / 2, y0 + MARK_H / 2 + 0.5, theme.fontSub, style === 'leg' ? theme.tagInk : style === 'position' && solid ? theme.cellInk : color)
         at += whole ? full + MARK_GAP : step
       })
     }
@@ -594,14 +617,14 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const { strikeW } = layout
       const strikeX = strikeLeft()
       const s = strikes[r]
-      ctx.fillStyle = theme.panel2
+      ctx.fillStyle = theme.strikeBg
       ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
       // The expected-move band: lighter inside 1σ, a step darker out to 2σ.
       const m = (spot ?? 0) * (live.current.sigma ?? 0)
       if (m > 0) {
         const d = Math.abs(s.strike - spot!)
         if (d <= 2 * m) {
-          ctx.fillStyle = d <= m ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.022)'
+          ctx.fillStyle = d <= m ? theme.band1 : theme.band2
           ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
         }
       }
@@ -609,7 +632,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         ctx.fillStyle = theme.hover
         ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
       }
-      if (above(y)) text(strikeText[r], strikeX + strikeW / 2, y + TEXT_Y, theme.fontBold, levels?.atm === r ? theme.accent : theme.textStrong)
+      if (above(y)) text(strikeText[r], strikeX + strikeW / 2, y + TEXT_Y, theme.fontBold, levels?.atm === r ? theme.strikeAtm : theme.strikeInk)
       drawMarks(r, y, 'call')
       drawMarks(r, y, 'put')
     }
@@ -626,7 +649,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       }
       const s = levels.sigmas.find((x) => x.at === r + 1)
       if (!s) return
-      ctx.fillStyle = theme.muted
+      ctx.fillStyle = theme.level
       const [on, step] = Math.abs(s.sigma) === 1 ? [5, 9] : [2, 6]
       for (let x = 0; x < w; x += step) ctx.fillRect(x, line, on, 1)
     }
@@ -638,7 +661,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const y0 = Math.round(rowY(levels!.spot) - 0.5 - TAG_H / 2)
       ctx.fillStyle = theme.accent
       ctx.fillRect(x, y0, tw, TAG_H)
-      text(spotText, x + tw / 2, y0 + TAG_H / 2 + 0.5, theme.fontSub, '#0a0a0a')
+      text(spotText, x + tw / 2, y0 + TAG_H / 2 + 0.5, theme.fontSub, theme.tagInk)
     }
     /** Names a level on its line, in the gutters: the strikes above and below stay readable. */
     const levelTag = (left: string, right: string, y: number) => {
@@ -648,9 +671,9 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         ctx.font = theme.fontSub
         const tw = nameWidth(ctx, label)
         if (tw > gutter) return
-        ctx.fillStyle = theme.panel2
+        ctx.fillStyle = theme.levelBg
         ctx.fillRect(Math.round(x - tw / 2), y0, tw, TAG_H)
-        text(label, x, y0 + TAG_H / 2 + 0.5, theme.fontSub, theme.text)
+        text(label, x, y0 + TAG_H / 2 + 0.5, theme.fontSub, theme.levelInk)
       }
       put(left, strikeX + gutter / 2)
       if (right) put(right, strikeX + layout.strikeW - gutter / 2)
@@ -699,7 +722,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         ctx.fillStyle = theme.panel
         ctx.fillRect(0, 0, panelW, h)
         noRoom(ctx, panelW, h)
-        look()
+        lookAt()
         return
       }
       const first = firstRow()
@@ -733,7 +756,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       // A text wider than its column so far: once more with room for it, before anyone sees this.
       if (grew) return paint()
       // The pointer may be over something else now: its highlight follows in the same frame.
-      look()
+      lookAt()
       if (anyDirty) paint()
     }
 
@@ -873,7 +896,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
 
     /** Shows what is under the pointer. Runs when the pointer moves and after every paint, as the grid moves too. */
-    const look = () => {
+    const lookAt = () => {
       const at = hit()
       const cell = isPrice(at.col)
       canvas.style.cursor = cell || at.spot || (at.strike && at.r >= 0 && live.current.onStrike) ? 'pointer' : ''
@@ -898,11 +921,11 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
     const onMove = (e: MouseEvent) => {
       pointer.current = { x: e.clientX, y: e.clientY }
-      return look()
+      return lookAt()
     }
     const onLeave = () => {
       pointer.current = null
-      look()
+      lookAt()
     }
     const pick = (e: MouseEvent) => {
       // A scroll event, a new size or a frame may still be on its way. Don't pick through it.
@@ -1015,7 +1038,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       unbind()
       ro.disconnect()
     }
-  }, [strikes, expKey, spotSym, columns, decimals])
+  }, [strikes, expKey, spotSym, columns, decimals, look])
 
   const inDoubt = (symbol: string) => props.marks.get(symbol)?.orders.some((o) => o.unconfirmed)
   const unconfirmed = strikes.some((s) => inDoubt(s.call) || inDoubt(s.put))

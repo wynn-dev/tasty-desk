@@ -31,9 +31,8 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
     return c
   })
   container.appendChild(root)
-  const family = engine.theme.fontFamily
   const ctx = (c: HTMLCanvasElement) => c.getContext('2d', { alpha: true }) as CanvasRenderingContext2D
-  const painters = canvases.map((c) => new CanvasPainter(ctx(c), 1, family))
+  const painters = canvases.map((c) => new CanvasPainter(ctx(c), 1, engine.theme.fontFamily))
   let dpr = window.devicePixelRatio || 1
   let raf = 0
   let destroyed = false
@@ -42,6 +41,7 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
     raf = 0
     if (destroyed) return
     const mask = engine.frame(performance.now() + performance.timeOrigin)
+    for (const p of painters) p.setFontFamily(engine.theme.fontFamily)
     if (mask & LAYER_BACKGROUND) engine.paint(LAYER_BACKGROUND, painters[0]!)
     if (mask & LAYER_MAIN) engine.paint(LAYER_MAIN, painters[1]!)
     if (mask & LAYER_OVERLAY) engine.paint(LAYER_OVERLAY, painters[2]!)

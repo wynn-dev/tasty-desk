@@ -24,6 +24,7 @@ import type {
 } from './types'
 import type { WatchlistEdit, WatchlistsView } from './watchlists'
 import type { CancelItem, CancelTarget } from './cancels'
+import type { Look } from './looks'
 import type { OrderResult } from './results'
 import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
@@ -37,6 +38,7 @@ export const IPC = {
   status: 'status:get',
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
+  lookSet: 'look:set',
   serverStatus: 'server:status',
   serverPair: 'server:pair',
   serverForget: 'server:forget',
@@ -105,6 +107,7 @@ export const EVT = {
   stage: 'link:staged',
   stageTaken: 'link:stagedTaken',
   settings: 'settings:update',
+  look: 'look:update',
   addPanel: 'win:addPanel',
   dockLayout: 'win:dockLayout',
   windowVisible: 'win:visible',
@@ -145,6 +148,8 @@ export interface TastyApi {
   settings(): Promise<Settings>
   /** Local preferences; `readOnly` is forwarded to the server (which may refuse). */
   updateSettings(patch: Partial<Omit<Settings, 'env'>>): Promise<Settings>
+  /** Another look for this computer, in all its windows. */
+  setLook(look: Look): Promise<void>
 
   /** The Tasty Desk server this app is paired with. Brokerage secrets never reach the app. */
   server(): Promise<ServerLinkStatus>
@@ -250,6 +255,7 @@ export interface TastyApi {
   on(evt: 'stage', cb: (p: StagedOrder) => void): () => void
   on(evt: 'stageTaken', cb: (id: string) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
+  on(evt: 'look', cb: (look: Look) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
   /** the dock layout saved for the screens that are back */
   on(evt: 'dockLayout', cb: (layout: unknown) => void): () => void

@@ -22,12 +22,21 @@ export class CanvasPainter implements Painter {
   private dash: readonly number[] = []
 
   readonly ctx: Ctx
-  readonly fontFamily: string
+  private fontFamily: string
 
   constructor(ctx: Ctx, pixelRatio = 1, fontFamily = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif") {
     this.ctx = ctx
     this.pixelRatio = pixelRatio
     this.fontFamily = fontFamily
+  }
+
+  /** Another font: what was set and measured in the old one is of no use. */
+  setFontFamily(family: string): void {
+    if (family === this.fontFamily) return
+    this.fontFamily = family
+    this.fontKey = ''
+    this.fonts.clear()
+    this.widths.clear()
   }
 
   beginFrame(width: number, height: number): void {

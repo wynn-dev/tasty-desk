@@ -4,7 +4,6 @@ import {
   DEFAULT_SYMBOL_STATE,
   isSymbolState,
   mergeSymbolState,
-  darkTheme,
   newId,
   SERIES_TYPES,
   US_EQUITY_SESSION,
@@ -31,9 +30,11 @@ import { Modal } from '../components/Modal'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
+import { lookBox, useLook } from '../look'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
+import { chartThemes } from './chart/chartThemes'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import {
   FAVORITE_INTERVALS,
@@ -226,9 +227,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
-    const panelBg = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim() || '#111111'
     const dom = createDomChart(host, {
-      theme: { ...darkTheme, background: panelBg },
+      theme: chartThemes[lookBox.get()],
       interval,
       symbol: symbol ?? '',
       session: sessionFor(streamer),
@@ -292,6 +292,9 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     // The engine lives as long as the panel; later changes go through the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  const look = useLook()
+  useEffect(() => engine?.setTheme(chartThemes[look]), [engine, look])
 
   // symbol, session, tick size
   useEffect(() => {

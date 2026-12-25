@@ -2,7 +2,7 @@ import { BrowserWindow, screen, shell, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { EVT } from '@shared/ipc'
 import { LOOK_ARG, lookOf } from '@shared/looks'
-import type { PanelSeed, WindowInit } from '@shared/types'
+import type { PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
 import { store, type LayoutProfile, type WindowRecord } from './settings'
 
@@ -164,6 +164,8 @@ export class WindowManager {
         contextIsolation: true,
         nodeIntegration: false,
         spellcheck: false,
+        // the sound of order news also comes before the first click in a window
+        autoplayPolicy: 'no-user-gesture-required',
         additionalArguments: [LOOK_ARG + store.look],
         v8CacheOptions: 'bypassHeatCheck'
       }
@@ -298,6 +300,14 @@ export class WindowManager {
   sendToFocused(channel: string, payload: unknown) {
     const w = BrowserWindow.getFocusedWindow() ?? this.all()[0]
     w?.webContents.send(channel, payload)
+  }
+
+  /** The window to show a panel of this kind in: `from` or else the one in front, unless only another has one. */
+  withPanel(kind: PanelKind, from?: number): BrowserWindow | undefined {
+    const all = [...this.windows.values()]
+    const front = all.find((m) => m.win.webContents.id === from) ?? all.find((m) => m.win.isFocused()) ?? all[0]
+    const has = (m?: Managed) => Object.values((m?.record.layout as { panels?: Record<string, { contentComponent?: string }> } | undefined)?.panels ?? {}).some((p) => p.contentComponent === kind)
+    return (has(front) ? front : (all.find(has) ?? front))?.win
   }
 
   addPanelToFocused(seed: PanelSeed) {

@@ -98,19 +98,30 @@ const verb = (a: LegAction) => `${isBuy(a) ? 'BUY' : 'SELL'}${/to Close/.test(a)
 
 const uniq = (xs: string[]) => [...new Set(xs)]
 
-function legsWords(o: Terms): string {
-  if (!o.legs.length) return '(legs unknown)'
-  if (!o.legs.every(namedLeg)) return o.legs.map((l) => `${l.action ? verb(l.action) : '?'} ${l.quantity || '?'} ${contractOf(l)}`).join(' / ')
-  const units = unitsOf(o.legs.map((l) => l.quantity))
-  const strategy = strategyOf(o.legs.map((l) => ({ instrument: { symbol: l.symbol }, side: isBuy(l.action) ? 'buy' : 'sell', ratio: l.quantity / units })))
-  const closing = o.legs.filter((l) => /to Close/.test(l.action)).length
-  // No short name says it all (a roll opens one leg and closes the other): name every leg.
-  if (!strategy || (closing && closing !== o.legs.length)) return o.legs.map((l) => `${verb(l.action)} ${l.quantity} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
-  const ps = o.legs.map((l) => parseOcc(l.symbol)!)
+/**
+ * Legs that one short name says in full: "SPY 12/19/26 590/600P", a VERTICAL,
+ * sold, 2 of them, to close. Undefined where every leg has to be named.
+ */
+export function spreadOf(legs: readonly OrderLeg[]): { side: 'buy' | 'sell'; closing: boolean; units: number; contract: string; strategy: string } | undefined {
+  if (!legs.length || !legs.every(namedLeg)) return undefined
+  const units = unitsOf(legs.map((l) => l.quantity))
+  const strategy = strategyOf(legs.map((l) => ({ instrument: { symbol: l.symbol }, side: isBuy(l.action) ? 'buy' : 'sell', ratio: l.quantity / units })))
+  const closing = legs.filter((l) => /to Close/.test(l.action)).length
+  // a roll opens one leg and closes the other
+  if (!strategy || (closing && closing !== legs.length)) return undefined
+  const ps = legs.map((l) => parseOcc(l.symbol)!)
   const exps = uniq(ps.map((p) => p.expiration)).sort().map((d) => `${d.slice(5, 7)}/${d.slice(8)}/${d.slice(2, 4)}`).join('-')
   const strikes = uniq(ps.map((p) => p.strike).sort((x, y) => x - y).map(String)).join('/')
   const types = uniq(ps.map((p) => p.type)).join('')
-  return `${strategy.side === 'buy' ? 'BUY' : 'SELL'}${closing ? ' TO CLOSE' : ''} ${units} ${ps[0].root} ${exps} ${strikes}${types} ${strategy.name}`
+  return { side: strategy.side, closing: closing > 0, units, contract: `${ps[0].root} ${exps} ${strikes}${types}`, strategy: strategy.name }
+}
+
+function legsWords(o: Terms): string {
+  if (!o.legs.length) return '(legs unknown)'
+  if (!o.legs.every(namedLeg)) return o.legs.map((l) => `${l.action ? verb(l.action) : '?'} ${l.quantity || '?'} ${contractOf(l)}`).join(' / ')
+  const s = spreadOf(o.legs)
+  if (!s) return o.legs.map((l) => `${verb(l.action)} ${l.quantity} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
+  return `${s.side === 'buy' ? 'BUY' : 'SELL'}${s.closing ? ' TO CLOSE' : ''} ${s.units} ${s.contract} ${s.strategy}`
 }
 
 type Priced = Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger'>

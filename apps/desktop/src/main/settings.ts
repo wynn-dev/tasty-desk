@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { LockSettings } from '@shared/desktop'
 import type { Settings, Watchlist } from '@shared/types'
 import { asLook, type Look } from '@shared/looks'
+import { readBook, type NewsBook } from '@shared/orderNews'
 import { readResults, type OrderResult } from '@shared/results'
 import { readSent, type SentAction } from './uncertain'
 
@@ -45,6 +46,10 @@ interface StateFile {
   /** app lock (Touch ID) preferences for this Mac */
   lock?: LockSettings
   look?: Look
+  /** what was told of the orders of a server, and is still to be clicked */
+  news?: NewsBook
+  /** order news makes no sound */
+  muted?: boolean
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -96,7 +101,9 @@ class Store {
       sent: [...readSent(old).map((a) => ({ ...a, serverId: server.serverId })), ...readSent(parsed.sent)],
       failed: readResults(parsed.failed),
       lock: parsed.lock,
-      look: parsed.look && asLook(parsed.look)
+      look: parsed.look && asLook(parsed.look),
+      news: readBook(parsed.news),
+      muted: parsed.muted === true
     }
   }
 
@@ -117,6 +124,25 @@ class Store {
 
   setLook(look: Look) {
     this.state.look = look
+    this.scheduleSave()
+  }
+
+  get news(): NewsBook | undefined {
+    return this.state.news
+  }
+
+  setNews(news: NewsBook, now: boolean) {
+    this.state.news = news
+    if (now) this.flush()
+    else this.scheduleSave()
+  }
+
+  get muted(): boolean {
+    return !!this.state.muted
+  }
+
+  setMuted(muted: boolean) {
+    this.state.muted = muted
     this.scheduleSave()
   }
 

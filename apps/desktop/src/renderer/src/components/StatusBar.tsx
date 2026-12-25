@@ -1,21 +1,13 @@
 import { memo, useEffect, useState } from 'react'
 import type { ConnState, Env, PerfStats } from '@shared/types'
 import { tasty } from '../api'
-import { fmtTimeET } from '../format'
+import { fmtAsOf, fmtTimeET } from '../format'
 import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus } from '../store/app'
 import { cleanError, Icon } from './common'
+import { NewsSound, OrderNews } from './OrderNews'
 import { OrderResults } from './OrderResults'
 
 const ENV_LABEL: Record<Env | 'unknown', string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE', unknown: 'UNKNOWN' }
-
-const ET_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const ET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' })
-
-/** "14:32 ET", or "Dec 19 14:32 ET" when not today (same zone as the clock). */
-const fmtAsOf = (t: number) => {
-  const day = ET_DAY.format(t)
-  return `${day === ET_DAY.format(Date.now()) ? '' : `${day} `}${ET_TIME.format(t)} ET`
-}
 
 /** Beside OFFLINE. The app also tries by itself, less and less often; this tries now. Not in the first moment of a connect, so a fast start does not flash it. */
 function Reconnect() {
@@ -153,6 +145,7 @@ export function StatusBar({
         </span>
       )}
       <OrderResults />
+      <OrderNews />
       {stats && (
         <span className="muted perf" title={stats.processes.map((p) => `${p.type} ${p.cpu.toFixed(1)}% ${p.memMB.toFixed(0)}MB`).join('\n')}>
           {stats.ticksPerSec} ev/s · {stats.patchesPerSec} p/s · {stats.subscriptions} subs · main {stats.mainCpu.toFixed(1)}% · {stats.totalMemMB.toFixed(0)} MB
@@ -171,6 +164,7 @@ export function StatusBar({
         {agent?.running && <span className="badge on">ON</span>}
         {!agent?.running && agent?.error && <span className="badge warn">!</span>}
       </button>
+      <NewsSound />
       {lock?.settings.enabled !== undefined && (
         <button className="icon lock-btn" title="Lock Tasty Desk (⇧⌘L)" aria-label="Lock Tasty Desk" onClick={() => tasty.lockNow()}>
           <Icon name="lock" />

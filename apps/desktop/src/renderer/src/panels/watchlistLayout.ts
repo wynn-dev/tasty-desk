@@ -1,4 +1,3 @@
-export const PAD_X = 6
 const ACT_W = 24
 const ACT_MIN_W = 14
 /** a long option symbol is cut with "…" rather than pushing the prices out */
@@ -33,8 +32,8 @@ const COLS: { id: Exclude<ColId, 'act'>; label: string; wt: number; from?: numbe
 const DROP: ColId[][] = [['high', 'low'], ['vol'], ['chg'], ['bid', 'ask'], ['pct'], ['last']]
 
 /** Columns for a grid `width`: each one holds its widest text plus a gutter, or is not shown at all. */
-export function layoutCols(width: number, text: TextWidths): ColSpec[] {
-  const min = (id: Exclude<ColId, 'act'>) => Math.ceil(id === 'sym' ? Math.min(text.sym, MAX_SYM_W) : text[id]) + PAD_X * 2
+export function layoutCols(width: number, text: TextWidths, padX = 6): ColSpec[] {
+  const min = (id: Exclude<ColId, 'act'>) => Math.ceil(id === 'sym' ? Math.min(text.sym, MAX_SYM_W) : text[id]) + padX * 2
   const avail = Math.max(0, width - ACT_W)
   let shown = COLS.filter((c) => width > (c.from ?? 0))
   const need = () => shown.reduce((a, c) => a + min(c.id), 0)

@@ -24,6 +24,7 @@ vi.mock('../src/renderer/src/api', () => ({
       const boot = {
         status: { sessionId: 0, server: { state: 'unpaired' }, readOnly: false },
         settings: { readOnly: false },
+        look: 'graphite',
         account: { accounts: [], positions: [], orders: [] },
         lock: { locked: false },
         freshness: { live: false },

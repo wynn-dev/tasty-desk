@@ -1,31 +1,15 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { workingOrders } from '@tasty-desk/core/replaced'
 import type { Freshness, LockState } from '@shared/desktop'
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { OrderResult } from '@shared/results'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
+import { showLook } from '../look'
+import { Box } from './box'
 import { keepUnchanged } from './keep'
 import { resubscribeAll, seedQuotes } from './quotes'
 import { applyUserState } from './userState'
-
-/** Minimal observable value for app-wide state. */
-class Box<T> {
-  private ls = new Set<() => void>()
-  constructor(private v: T) {}
-  get = () => this.v
-  set(v: T) {
-    this.v = v
-    for (const l of this.ls) l()
-  }
-  subscribe = (l: () => void) => {
-    this.ls.add(l)
-    return () => this.ls.delete(l)
-  }
-  use(): T {
-    return useSyncExternalStore(this.subscribe, this.get)
-  }
-}
 
 export const statusBox = new Box<ConnectionStatus | null>(null)
 export const settingsBox = new Box<Settings | null>(null)
@@ -162,6 +146,7 @@ export async function initAppStores() {
   }
   tasty.on('status', afterSnapshot(onStatus))
   tasty.on('settings', afterSnapshot((s) => settingsBox.set(s)))
+  tasty.on('look', afterSnapshot(showLook))
   tasty.on('account', afterSnapshot(putAccount))
   tasty.on('link', afterSnapshot((l) => linkBox.set({ ...l })))
   tasty.on('stage', (o) => {
@@ -195,6 +180,7 @@ export async function initAppStores() {
   serverWasUp = status.server?.state === 'connected'
   statusBox.set(status)
   settingsBox.set(boot.settings)
+  showLook(boot.look)
   accountBox.set(boot.account)
   linkBox.set({ ...boot.link })
   lockBox.set(boot.lock)

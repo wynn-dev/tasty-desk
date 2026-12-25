@@ -1,5 +1,20 @@
 import { contextBridge, ipcRenderer, webFrame, type IpcRendererEvent } from 'electron'
 import { EVT, IPC, SEND, type TastyApi } from '@shared/ipc'
+import { LOOK_ARG } from '@shared/looks'
+
+// The look is on the page before anything is painted. The page has no root element yet when this runs early.
+const look = process.argv.find((a) => a.startsWith(LOOK_ARG))?.slice(LOOK_ARG.length)
+if (look) {
+  const put = () => {
+    if (!document.documentElement) return false
+    document.documentElement.dataset.look = look
+    return true
+  }
+  if (!put()) {
+    const wait = new MutationObserver(() => put() && wait.disconnect())
+    wait.observe(document, { childList: true })
+  }
+}
 
 // The Mac window buttons stay the same size when the page zooms.
 if (process.platform === 'darwin') {
@@ -26,6 +41,7 @@ const events: Record<string, string> = {
   stage: EVT.stage,
   stageTaken: EVT.stageTaken,
   settings: EVT.settings,
+  look: EVT.look,
   addPanel: EVT.addPanel,
   dockLayout: EVT.dockLayout,
   windowVisible: EVT.windowVisible,
@@ -58,6 +74,7 @@ const api: TastyApi = {
   status: () => invoke(IPC.status),
   settings: () => invoke(IPC.settingsGet),
   updateSettings: (p) => invoke(IPC.settingsSet, p),
+  setLook: (look) => invoke(IPC.lookSet, look),
   server: () => invoke(IPC.serverStatus),
   pairServer: (input) => invoke(IPC.serverPair, input),
   forgetServer: () => invoke(IPC.serverForget),

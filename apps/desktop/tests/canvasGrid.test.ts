@@ -13,7 +13,7 @@ for (const scale of [1, 2]) {
       const atlas = getNumericAtlas(dpr, {} as GridTheme)
       const drawImage = vi.fn()
       const target = { drawImage } as unknown as CanvasRenderingContext2D
-      expect(fillText).toHaveBeenCalledTimes(5 * atlas.adv.length)
+      expect(fillText).toHaveBeenCalledTimes(7 * atlas.adv.length)
       for (const [index, [char, x, y]] of fillText.mock.calls.entries()) {
         const row = Math.floor(index / atlas.adv.length)
         drawNumericRight(target, atlas, char, row, 100, 50)

@@ -1,23 +1,29 @@
 import { decimalsOf, ivColor, luminance, type Scale, type Slice } from '@shared/options'
 import { getGridTheme } from '../../components/canvasGrid'
+import { palette } from './palette'
 
 // Drawing helpers shared by the views: ink, text, tags, hatching and the frame
 // of a flat chart. All coordinates are CSS pixels.
 
-const FAMILY = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
-export const FONT = `400 10.5px ${FAMILY}`
-export const FONT_BOLD = `600 10.5px ${FAMILY}`
-export const FONT_TITLE = `500 10px ${FAMILY}`
+/** Fonts of the look, by use. */
+export type Font = 'text' | 'bold' | 'title'
+export const FONT: Font = 'text'
+export const FONT_BOLD: Font = 'bold'
+export const FONT_TITLE: Font = 'title'
+export const setFont = (ctx: CanvasRenderingContext2D, f: Font) => void (ctx.font = palette().font[f])
 
 export function ink() {
   const t = getGridTheme()
-  return { panel: t.panel, panel2: t.panel2, grid: '#1e1e1e', line: t.line, strong: t.lineStrong, text: t.text, bright: t.textStrong, muted: t.muted, accent: t.accent, bone: '#d8d3c8', mid: '#a09b92', dim: '#6f6c67' }
+  return { ...palette(), panel: t.panel, panel2: t.panel2, line: t.line, strong: t.lineStrong, text: t.text, bright: t.textStrong, muted: t.muted, accent: t.pick }
 }
 
+/** "#rrggbb" as numbers 0..255. */
+export const rgbOf = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number]
 export const css = (c: readonly [number, number, number], a = 1) => `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})`
-export const ivCss = (iv: number, s: Scale) => css(ivColor((iv - s.lo) / (s.hi - s.lo)))
+const toned = (iv: number, s: Scale) => ivColor((iv - s.lo) / (s.hi - s.lo), palette().ramp)
+export const ivCss = (iv: number, s: Scale) => css(toned(iv, s))
 /** Text colour on a cell of the ramp. */
-export const inkOn = (iv: number, s: Scale) => (luminance(ivColor((iv - s.lo) / (s.hi - s.lo))) > 0.2 ? '#0d0d0d' : '#ededed')
+export const inkOn = (iv: number, s: Scale) => (luminance(toned(iv, s)) > 0.2 ? '#0d0d0d' : '#ededed')
 
 export const pct = (v: number | undefined | null, d = 1) => (v === undefined || v === null || !Number.isFinite(v) ? '—' : (v * 100).toFixed(d))
 export const signed = (v: number | undefined, d = 1) => (v === undefined ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(d)}`)
@@ -37,7 +43,7 @@ export const expiryText = (s: Pick<Slice, 'date' | 'dte'>) => `${dateText(s.date
 export type Align = 'left' | 'right' | 'center'
 
 export function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, color: string, align: Align = 'left', font = FONT) {
-  ctx.font = font
+  setFont(ctx, font)
   ctx.fillStyle = color
   ctx.textAlign = align
   ctx.textBaseline = 'middle'
@@ -46,7 +52,7 @@ export function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: num
 
 /** Text on a solid plate, kept inside x0..x1. */
 export function tag(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, o: { fg: string; bg: string; border?: string; align?: Align; x0?: number; x1?: number }) {
-  ctx.font = FONT_BOLD
+  setFont(ctx, FONT_BOLD)
   const w = Math.ceil(ctx.measureText(s).width) + 9
   const h = 15
   let l = o.align === 'right' ? x - w : o.align === 'left' ? x : x - w / 2
@@ -128,7 +134,7 @@ export class Labels {
   }
   /** Claim room for text; false when it would touch another label. */
   text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, align: Align = 'center', font = FONT, pad = 3): boolean {
-    ctx.font = font
+    setFont(ctx, font)
     const w = ctx.measureText(s).width
     const l = align === 'right' ? x - w : align === 'left' ? x : x - w / 2
     return this.fits(l - pad, y - 6, l + w + pad, y + 6)
@@ -172,7 +178,7 @@ export function colorBar(ctx: CanvasRenderingContext2D, x: number, y0: number, y
   const c = ink()
   const W = 8
   const g = ctx.createLinearGradient(0, y1, 0, y0)
-  for (let i = 0; i <= 10; i++) g.addColorStop(i / 10, css(ivColor(i / 10)))
+  for (let i = 0; i <= 10; i++) g.addColorStop(i / 10, css(ivColor(i / 10, c.ramp)))
   ctx.fillStyle = g
   ctx.fillRect(x, y0, W, y1 - y0)
   const y = (v: number) => y1 - ((v - s.lo) / (s.hi - s.lo)) * (y1 - y0)

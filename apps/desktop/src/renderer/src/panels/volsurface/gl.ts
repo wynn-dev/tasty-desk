@@ -5,6 +5,7 @@
 
 import { IV_RAMP } from '@shared/options'
 import type { Camera } from './camera'
+import { palette } from './palette'
 
 /** Floats per vertex / instance in the buffers below. */
 export const SHEET_STRIDE = 8 // x y z, nx ny nz, ramp position, CELL
@@ -53,6 +54,8 @@ const SHEET_FS = `#version 300 es
 precision highp float;
 uniform vec3 uRamp[${IV_RAMP.length}];
 uniform float uContours;
+uniform vec3 uDark;
+uniform vec3 uGap;
 uniform float uDpr;
 in vec3 vNormal;
 in float vU;
@@ -69,14 +72,14 @@ void main() {
   vec3 c = ramp(vU) * light * 0.94;
   float f = vU * uContours;
   float d = abs(fract(f - 0.5) - 0.5) / max(fwidth(f), 1e-5);
-  c = mix(c, vec3(0.055), 0.42 * (1.0 - smoothstep(0.5 * uDpr, 1.1 * uDpr, d)));
+  c = mix(c, uDark, 0.42 * (1.0 - smoothstep(0.5 * uDpr, 1.1 * uDpr, d)));
   if (vCell > 0.5) {
     // not quoted (hole): sparse hatch, open in between. stale: dense hatch the other way.
     bool stale = vCell > 1.5;
     float s = stale ? gl_FragCoord.x - gl_FragCoord.y : gl_FragCoord.x + gl_FragCoord.y;
     float gap = (stale ? 4.0 : 7.0) * uDpr;
     float on = mod(s, gap);
-    if (on > (stale ? 2.0 : 1.4) * uDpr) { if (!stale) discard; c = vec3(0.085); }
+    if (on > (stale ? 2.0 : 1.4) * uDpr) { if (!stale) discard; c = uGap; }
     else c *= 0.8;
   }
   color = vec4(c, 1.0);
@@ -153,6 +156,7 @@ void main() {
 const DOT_FS = `#version 300 es
 precision highp float;
 uniform float uDpr;
+uniform vec3 uRim;
 in vec4 vColor;
 in vec2 vAt;
 flat in float vR;
@@ -160,13 +164,13 @@ flat in float vHollow;
 out vec4 color;
 void main() {
   float r = length(vAt);
-  // a dark rim keeps a dot readable on every tone of the sheet
+  // a rim in the tone of the room keeps a dot readable on every tone of the sheet
   float rim = clamp(vR + 1.1 * uDpr + 0.5 - r, 0.0, 1.0);
   float body = clamp(vR + 0.5 - r, 0.0, 1.0);
   if (vHollow > 0.5) body *= clamp(r - (vR - 1.3 * uDpr) + 0.5, 0.0, 1.0);
   float a = max(rim, body) * vColor.a;
   if (a < 0.02) discard;
-  color = vec4(mix(vec3(0.055), vColor.rgb, body) * a, a);
+  color = vec4(mix(uRim, vColor.rgb, body) * a, a);
 }`
 
 interface Pass {
@@ -232,10 +236,10 @@ class Renderer {
 
   private build() {
     return {
-      sheet: this.pass(SHEET_VS, SHEET_FS, SHEET_STRIDE, [3, 3, 1, 1], false, ['uRamp', 'uContours']),
+      sheet: this.pass(SHEET_VS, SHEET_FS, SHEET_STRIDE, [3, 3, 1, 1], false, ['uRamp', 'uContours', 'uDark', 'uGap']),
       lines: this.pass(LINE_VS, LINE_FS, LINE_STRIDE, [3, 3, 4, 3], true, ['uFade']),
       over: this.pass(LINE_VS, LINE_FS, LINE_STRIDE, [3, 3, 4, 3], true, ['uFade']),
-      dots: this.pass(DOT_VS, DOT_FS, DOT_STRIDE, [3, 4, 2], true, [])
+      dots: this.pass(DOT_VS, DOT_FS, DOT_STRIDE, [3, 4, 2], true, ['uRim'])
     }
   }
 
@@ -243,6 +247,7 @@ class Renderer {
   draw(ctx: CanvasRenderingContext2D, scene: Scene, cam: Camera, w: number, h: number): boolean {
     const gl = this.gl
     const p = this.passes
+    const look = palette()
     if (!p || gl.isContextLost()) return false
     const dpr = ctx.canvas.width / w
     const pw = ctx.canvas.width
@@ -280,8 +285,10 @@ class Renderer {
 
     if (scene.sheet.length) {
       use(p.sheet, scene.sheet)
-      gl.uniform3fv(p.sheet.uniforms.uRamp, IV_RAMP.flatMap((c) => c.map((v) => v / 255)))
+      gl.uniform3fv(p.sheet.uniforms.uRamp, look.ramp.flatMap((c) => c.map((v) => v / 255)))
       gl.uniform1f(p.sheet.uniforms.uContours, scene.contours)
+      gl.uniform3f(p.sheet.uniforms.uDark, ...look.dark)
+      gl.uniform3f(p.sheet.uniforms.uGap, ...look.gap)
       gl.drawArrays(gl.TRIANGLES, 0, scene.sheet.length / SHEET_STRIDE)
     }
     gl.depthMask(false)
@@ -303,6 +310,7 @@ class Renderer {
     strokes(p.over, scene.over, true)
     if (scene.dots.length) {
       use(p.dots, scene.dots)
+      gl.uniform3f(p.dots.uniforms.uRim, ...look.rim)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.dots.length / DOT_STRIDE)
     }
     gl.depthMask(true)

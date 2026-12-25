@@ -1,6 +1,6 @@
 import { decimalsOf, ivAtStrike, nearestQuoted, niceScale, skewByExpiry, SURFACE_FLAG, termStructure, timeDomain, timePos, unit, type Slice } from '@shared/options'
 import type { SurfaceModel } from './model'
-import { clear, dateText, dot, FONT, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, noRoom, pct, px, SHORT, signed, strikeText, tag, text, yAxis, type Box } from './plot'
+import { clear, css, dateText, dot, FONT, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, noRoom, pct, px, rgbOf, setFont, SHORT, signed, strikeText, tag, text, yAxis, type Box } from './plot'
 import type { View } from './stage'
 import { badgeE } from './surface3d'
 
@@ -57,16 +57,16 @@ abstract class ByExpiry implements View {
       const on = q.s === sel
       for (const p of bands) {
         if (q.s.state === 'empty') {
-          ctx.fillStyle = hatch(ctx, 'rgba(255, 255, 255, 0.08)', 6)
+          ctx.fillStyle = hatch(ctx, c.veil(0.08), 6)
           ctx.fillRect(q.x - 5, p.y0, 10, p.y1 - p.y0)
-        } else line(ctx, px(q.x), p.y0, px(q.x), p.y1, on ? 'rgba(224, 163, 54, 0.45)' : q.s.key === hover ? '#4a4a4a' : '#1b1b1b')
+        } else line(ctx, px(q.x), p.y0, px(q.x), p.y1, on ? css(rgbOf(c.accent), 0.45) : q.s.key === hover ? c.columnHover : c.column)
       }
       line(ctx, px(q.x), b.y1, px(q.x), b.y1 + 4, on ? c.accent : c.strong)
     }
     const label = (q: { s: Slice; x: number }) => {
       const on = q.s === sel
       const s = this.compact ? `${q.s.dte}d` : dateText(q.s.date, q.s.dte)
-      ctx.font = on ? FONT_BOLD : FONT
+      setFont(ctx, on ? FONT_BOLD : FONT)
       const half = ctx.measureText(s).width / 2
       const x = Math.min(w - half - 4, Math.max(half + 2, q.x))
       if (!taken.text(ctx, s, x, b.y1 + 12, 'center', on ? FONT_BOLD : FONT, 5)) return
@@ -80,7 +80,7 @@ abstract class ByExpiry implements View {
       const u = unit(timePos(e.days), dom)
       if (u > 0 && u < 1) {
         const x = b.x0 + u * (b.x1 - b.x0)
-        for (const p of bands) line(ctx, px(x), p.y0, px(x), p.y1, '#8f8b83', 1, [5, 4])
+        for (const p of bands) line(ctx, px(x), p.y0, px(x), p.y1, c.earningsFaint, 1, [5, 4])
         badgeE(ctx, x, bands[0].y0 - 9)
         if (!this.compact) text(ctx, `${dateText(e.date)}${e.when ? ' ' + e.when : ''}${e.estimated ? ' est.' : ''}`, x + 12, bands[0].y0 - 9, c.muted)
       }
@@ -144,9 +144,9 @@ export class TermView extends ByExpiry {
       ctx.stroke()
       tag(ctx, `${pct(v)}`, X[j].x, y(v) - 17, { fg, bg: ringColor, x0: 2, x1: w - 2 })
     }
-    show(i, '#111111', c.accent)
+    show(i, c.plateInk, c.accent)
     const hi = m.slices.findIndex((s) => s.key === m.hover?.key)
-    if (hi >= 0 && hi !== i) show(hi, '#111111', '#f0f0f0')
+    if (hi >= 0 && hi !== i) show(hi, c.plateInk, c.plate)
     if (row.length && !this.compact) {
       const last = row.reduce((a, r, j) => (r ? j : a), -1)
       if (last >= 0) text(ctx, `K ${strikeText(k!)}`, X[last].x, y(row[last]!.iv) + (row[last]!.iv > (pts[last].iv ?? 0) ? -12 : 13), c.mid, 'right', FONT_BOLD)
@@ -221,7 +221,7 @@ export class SkewView extends ByExpiry {
       })
       if (prev >= 0) text(ctx, name, small ? X[prev].x : X[prev].x + 9, y(get(prev)!) + (small ? dy : 0), color, small ? 'right' : 'left', FONT_BOLD)
     }
-    series((i) => pts[i].atm, '#77736c', [4, 3], short ? '' : 'ATM', 0)
+    series((i) => pts[i].atm, c.faint, [4, 3], short ? '' : 'ATM', 0)
     series((i) => pts[i].call, c.mid, undefined, '25Δ call', 11)
     series((i) => pts[i].put, c.bone, undefined, '25Δ put', -11)
 
@@ -240,7 +240,7 @@ export class SkewView extends ByExpiry {
       const on = s.key === sel
       const y0 = Math.min(z(0), z(v))
       const len = Math.abs(z(v) - z(0))
-      ctx.fillStyle = on ? c.accent : s.key === m.hover?.key ? '#d8d3c8' : '#8c877e'
+      ctx.fillStyle = on ? c.accent : s.key === m.hover?.key ? c.bone : c.bar
       if (pts[i].flag === SURFACE_FLAG.live) ctx.fillRect(x - bar / 2, y0, bar, len)
       else {
         // rests on interpolated or stale points

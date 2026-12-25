@@ -1,6 +1,7 @@
 import { BrowserWindow, screen, shell, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { EVT } from '@shared/ipc'
+import { LOOK_ARG, lookOf } from '@shared/looks'
 import type { PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
 import { store, type LayoutProfile, type WindowRecord } from './settings'
@@ -153,7 +154,7 @@ export class WindowManager {
       minWidth: min.width,
       minHeight: min.height,
       show: false,
-      backgroundColor: '#0a0a0a',
+      backgroundColor: lookOf(store.look).ground,
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: { x: 10, y: 9 },
       title: 'Tasty Desk',
@@ -163,6 +164,7 @@ export class WindowManager {
         contextIsolation: true,
         nodeIntegration: false,
         spellcheck: false,
+        additionalArguments: [LOOK_ARG + store.look],
         v8CacheOptions: 'bypassHeatCheck'
       }
     })

@@ -61,10 +61,12 @@ const Clock = memo(function Clock() {
 export function StatusBar({
   onOpenConnection,
   onOpenAgents,
+  onOpenLook,
   perf
 }: {
   onOpenConnection: () => void
   onOpenAgents: () => void
+  onOpenLook: () => void
   perf: boolean
 }) {
   const status = useStatus()
@@ -157,6 +159,9 @@ export function StatusBar({
         </span>
       )}
       <Clock />
+      <button className="look-btn" onClick={onOpenLook} title="Choose how Tasty Desk looks">
+        Look
+      </button>
       <button
         className={`agents-btn${agent?.running ? ' on' : ''}`}
         onClick={onOpenAgents}

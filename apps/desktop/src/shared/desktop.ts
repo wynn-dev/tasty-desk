@@ -1,6 +1,7 @@
 // Types only the desktop app uses (main <-> renderer). Shared brokerage and
 // protocol types live in @tasty-desk/core and @tasty-desk/protocol.
 import type { UserStateEntry } from '@tasty-desk/protocol'
+import type { Look } from './looks'
 import type { OrderResult } from './results'
 import type { WatchlistsView } from './watchlists'
 import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
@@ -41,6 +42,7 @@ export interface Freshness {
 export interface BootState {
   status: ConnectionStatus
   settings: Settings
+  look: Look
   account: AccountSnapshot
   link: LinkState
   agent: AgentStatus | null

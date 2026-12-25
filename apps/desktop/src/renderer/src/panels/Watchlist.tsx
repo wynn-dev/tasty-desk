@@ -3,6 +3,7 @@ import type { Instrument, Quote, WatchItem } from '@shared/types'
 import { mergeImported, newListError, renamedTo, type WatchlistEdit } from '@shared/watchlists'
 import { tasty } from '../api'
 import {
+  COLOR_CELL,
   COLOR_DOWN,
   COLOR_MUTED,
   COLOR_TEXT,
@@ -10,6 +11,7 @@ import {
   drawNumericRight,
   getGridTheme,
   GRID_FLASH_MS,
+  headText,
   snapH,
   tryGetNumericAtlas,
   type NumericAtlas
@@ -17,13 +19,11 @@ import {
 import { bindCanvasPress } from '../components/canvasPress'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
+import { useLook } from '../look'
 import { setLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
 import { getQuote, onQuoteFlush, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
-import { layoutCols, PAD_X, type ColSpec, type TextWidths } from './watchlistLayout'
-
-const ROW_H = 22
-const HEADER_H = 24
+import { layoutCols, type ColSpec, type TextWidths } from './watchlistLayout'
 
 export interface WatchlistParams extends BaseParams {
   list?: string
@@ -31,6 +31,7 @@ export interface WatchlistParams extends BaseParams {
 
 export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistParams>) {
   const linked = useLinked(params.link)
+  const look = useLook()
   const { lists, locked, problem } = useWatchlists()
   const current = lists.find((l) => l.name === params.list) ?? lists[0]
   const items = current?.items ?? []
@@ -141,6 +142,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     const r = at < 0 ? (down ? 0 : items.length - 1) : Math.min(items.length - 1, Math.max(0, at + (down ? 1 : -1)))
     // The whole row comes into view, below the heading.
     const box = scrollRef.current!
+    const { row: ROW_H, head: HEADER_H } = getGridTheme()
     const top = r * ROW_H
     box.scrollTop = Math.min(top, Math.max(box.scrollTop, top + HEADER_H + ROW_H - box.clientHeight))
     if (r !== at) pickRow(items[r])
@@ -154,6 +156,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     const ctx = canvas.getContext('2d', { alpha: false })
     if (!ctx) return
     const theme = getGridTheme()
+    const { row: ROW_H, head: HEADER_H, padX: PAD_X } = theme
 
     const n = items.length
     // Per-row state: prev values + flash directions/expiries for [last, bid, ask] (3 slots/row)
@@ -252,7 +255,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const px = (slot: number) => chars[slot] * digitW
       // "%" is wider than a digit
       const text: TextWidths = { sym: Math.max(42, ...symW), last: px(1), chg: px(2), pct: px(3) + 5, bid: px(4), ask: px(5), vol: px(6), high: px(7), low: px(8) }
-      cols = layoutCols(width, text)
+      cols = layoutCols(width, text, PAD_X)
       fullDirty = true
     }
 
@@ -266,20 +269,24 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const drawHeader = () => {
-      ctx.fillStyle = theme.panel
+      ctx.fillStyle = theme.headBg
       ctx.fillRect(0, 0, width, HEADER_H)
       ctx.font = theme.fontHead
-      ctx.fillStyle = theme.muted
+      ctx.fillStyle = theme.headInk
       ctx.textBaseline = 'middle'
       const midY = HEADER_H / 2
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i]
         if (!c.label) continue
-        ctx.textAlign = c.align
-        const tx = c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
-        ctx.fillText(c.label, tx, midY)
+        ctx.textAlign = theme.headCenter ? 'center' : c.align
+        const tx = theme.headCenter ? c.x + c.w / 2 : c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
+        ctx.fillText(headText(theme, c.label), tx, midY)
       }
-      ctx.strokeStyle = theme.lineStrong
+      if (theme.colLine) {
+        ctx.fillStyle = theme.headLine
+        for (const c of cols) ctx.fillRect(c.x + c.w - 1, 0, 1, HEADER_H)
+      }
+      ctx.strokeStyle = theme.headLine
       ctx.lineWidth = 1
       ctx.beginPath()
       const by = snapH(HEADER_H, dpr)
@@ -297,16 +304,13 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const full = forceFull || drawnBg[r] !== bgMode
       drawnBg[r] = bgMode
 
+      const ground = isSelected ? theme.selected : (r & 1 && theme.zebra) || theme.panel
       if (full) {
-        ctx.fillStyle = isSelected ? theme.selected : theme.panel
+        ctx.fillStyle = ground
         ctx.fillRect(0, y, width, ROW_H)
         if (isHover && !isSelected) {
           ctx.fillStyle = theme.hover
           ctx.fillRect(0, y, width, ROW_H)
-        }
-        if (isSelected) {
-          ctx.fillStyle = theme.accent
-          ctx.fillRect(0, y, 2, ROW_H)
         }
       }
 
@@ -314,8 +318,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const last = q?.last ?? (q?.bid !== undefined && q?.ask !== undefined ? (q.bid + q.ask) / 2 : undefined)
       const chg = last !== undefined && ref ? last - ref : q?.change
       const pct = chg !== undefined && ref ? chg / ref : undefined
-      const dirColor = chg === undefined || !Number.isFinite(chg) || chg === 0 ? theme.text : chg > 0 ? theme.up : theme.down
-      const dirColorRow = chg === undefined || !Number.isFinite(chg) || chg === 0 ? COLOR_TEXT : chg > 0 ? COLOR_UP : COLOR_DOWN
+      const dir = chg === undefined || !Number.isFinite(chg) ? 0 : Math.sign(chg)
+      const dirColor = dir === 0 ? theme.text : dir > 0 ? theme.up : theme.down
+      const dirColorRow = dir === 0 ? COLOR_TEXT : dir > 0 ? COLOR_UP : COLOR_DOWN
       const base = r * 3
       const cellBase = r * COL_SLOTS
       const midY = y + ROW_H / 2
@@ -347,11 +352,15 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         let bold = false
         let fDir = 0
         let slot = 0
+        /** the cell's own ground, in a look that has one there */
+        let own = ''
         switch (c.id) {
           case 'sym':
             slot = 0
             txt = item.symbol
             bold = true
+            own = theme.symBg && isSelected ? theme.accent : theme.symBg
+            color = theme.symInk
             break
           case 'last':
             slot = 1
@@ -365,21 +374,25 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
             txt = fmtSigned(chg)
             color = dirColor
             colorRow = dirColorRow
+            own = dir > 0 ? theme.upCell : dir < 0 ? theme.downCell : ''
             break
           case 'pct':
             slot = 3
             txt = fmtPct(pct)
             color = dirColor
             colorRow = dirColorRow
+            own = dir > 0 ? theme.upCell : dir < 0 ? theme.downCell : ''
             break
           case 'bid':
             slot = 4
             txt = fmtPrice(q?.bid)
+            own = theme.bidBg
             fDir = flashDir[base + 1]
             break
           case 'ask':
             slot = 5
             txt = fmtPrice(q?.ask)
+            own = theme.askBg
             fDir = flashDir[base + 2]
             break
           case 'vol':
@@ -407,23 +420,36 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           outgrown = true
         }
 
+        if ((own && dir && (slot === 2 || slot === 3)) || (fDir && theme.flashInk)) {
+          color = theme.cellInk
+          colorRow = COLOR_CELL
+        }
+
         const ci = cellBase + slot
-        if (!full && drawnText[ci] === txt && drawnColor[ci] === color && drawnFlash[ci] === fDir) continue
+        if (!full && drawnText[ci] === txt && drawnColor[ci] === own + color && drawnFlash[ci] === fDir) continue
         drawnText[ci] = txt
-        drawnColor[ci] = color
+        drawnColor[ci] = own + color
         drawnFlash[ci] = fDir
 
         if (!full) {
-          ctx.fillStyle = isSelected ? theme.selected : theme.panel
+          ctx.fillStyle = ground
           ctx.fillRect(c.x, y, c.w, ROW_H - 1)
           if (isHover && !isSelected) {
             ctx.fillStyle = theme.hover
             ctx.fillRect(c.x, y, c.w, ROW_H - 1)
           }
         }
+        if (own) {
+          ctx.fillStyle = own
+          ctx.fillRect(c.x, y, c.w, ROW_H - 1)
+        }
         if (fDir !== 0) {
           ctx.fillStyle = fDir > 0 ? theme.upFlash : theme.downFlash
           ctx.fillRect(c.x, y, c.w, ROW_H - 1)
+        }
+        if (theme.colLine) {
+          ctx.fillStyle = theme.colLine
+          ctx.fillRect(c.x + c.w - 1, y, 1, ROW_H - 1)
         }
 
         const tx = c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
@@ -436,6 +462,10 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         ctx.fillText(bold ? fitSymbol(r, c.w - PAD_X - 2) : txt, tx, midY)
       }
 
+      if (full && isSelected) {
+        ctx.fillStyle = theme.accent
+        ctx.fillRect(0, y, 2, ROW_H)
+      }
       if (full) {
         ctx.fillStyle = theme.rowBorder
         ctx.fillRect(0, y + ROW_H - 1, width, 1)
@@ -634,7 +664,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       unbind()
       ro.disconnect()
     }
-  }, [items, params.link, current?.name])
+  }, [items, params.link, current?.name, look])
 
   return (
     <div className="panel wl">
@@ -720,7 +750,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           <div className="grid-sticky">
             <canvas className="grid-canvas" ref={canvasRef} aria-label="Watchlist" />
           </div>
-          <div className="grid-spacer" style={{ height: HEADER_H + items.length * ROW_H }} />
+          <div className="grid-spacer" style={{ height: getGridTheme().head + items.length * getGridTheme().row }} />
         </div>
       )}
     </div>

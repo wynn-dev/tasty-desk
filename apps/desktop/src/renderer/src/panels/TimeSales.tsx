@@ -1,19 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TimeSale } from '@shared/types'
 import { tasty } from '../api'
-import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
+import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtPrice, fmtTimeET } from '../format'
+import { useLook } from '../look'
 import { setLinked, useLinked, useStatus } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
 
 const MAX = 300
-const ROW_H = 19
-const HEADER_H = 24
-const PAD_X = 6
-
-const MONO_FONT = "400 11.5px ui-monospace, 'SF Mono', Menlo, monospace"
 
 let lastSec = -1
 let lastSecStr = ''
@@ -28,6 +24,7 @@ function fmtTimeCached(ms: number): string {
 
 export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & { symbol?: string; streamer?: string }>) {
   const linked = useLinked(params.link)
+  const look = useLook()
   const status = useStatus()
   const symbol = linked?.symbol ?? params.symbol
   const streamer = linked?.streamerSymbol ?? params.streamer
@@ -75,6 +72,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     const ctx = canvas.getContext('2d', { alpha: false })
     if (!ctx) return
     const theme = getGridTheme()
+    const { tapeRow: ROW_H, head: HEADER_H, padX: PAD_X } = theme
 
     let w = 0
     let h = 0
@@ -129,8 +127,12 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         const dir = r.side === 'BUY' ? 1 : r.side === 'SELL' ? -1 : prev ? (r.price > prev.price ? 1 : r.price < prev.price ? -1 : 0) : 0
         const y = HEADER_H + i * ROW_H - scrollTop
         const midY = y + ROW_H / 2
+        if (i & 1 && theme.zebra) {
+          ctx.fillStyle = theme.zebra
+          ctx.fillRect(0, y, w, ROW_H)
+        }
 
-        ctx.font = MONO_FONT
+        ctx.font = theme.fontTape
         ctx.fillStyle = theme.muted
         ctx.textAlign = 'left'
         if (showTime) ctx.fillText(fmtTimeCached(r.time), xTime, midY)
@@ -161,24 +163,33 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         ctx.fillStyle = theme.rowBorder
         ctx.fillRect(0, y + ROW_H - 1, w, 1)
       }
+      if (theme.colLine) {
+        ctx.fillStyle = theme.colLine
+        const end = HEADER_H + n * ROW_H - scrollTop
+        for (const x of [timeW, timeW + priceW, timeW + priceW + sizeW]) if (x) ctx.fillRect(x - 1, HEADER_H, 1, end - HEADER_H)
+      }
       ctx.restore()
 
       // Header
-      ctx.fillStyle = theme.panel
+      ctx.fillStyle = theme.headBg
       ctx.fillRect(0, 0, w, HEADER_H)
+      if (theme.colLine) {
+        ctx.fillStyle = theme.headLine
+        for (const x of [timeW, timeW + priceW, timeW + priceW + sizeW]) if (x) ctx.fillRect(x - 1, 0, 1, HEADER_H)
+      }
       ctx.font = theme.fontHead
-      ctx.fillStyle = theme.muted
+      ctx.fillStyle = theme.headInk
       ctx.textBaseline = 'middle'
       const hm = HEADER_H / 2
       ctx.textAlign = 'left'
-      if (showTime) ctx.fillText('TIME ET', xTime, hm)
+      if (showTime) ctx.fillText(headText(theme, 'TIME ET'), xTime, hm)
       ctx.textAlign = 'right'
-      ctx.fillText('PRICE', xPrice, hm)
-      ctx.fillText('SIZE', xSize, hm)
+      ctx.fillText(headText(theme, 'PRICE'), xPrice, hm)
+      ctx.fillText(headText(theme, 'SIZE'), xSize, hm)
       ctx.textAlign = 'left'
-      if (exW) ctx.fillText('EX', xEx, hm)
+      if (exW) ctx.fillText(headText(theme, 'EX'), xEx, hm)
 
-      ctx.strokeStyle = theme.lineStrong
+      ctx.strokeStyle = theme.headLine
       ctx.lineWidth = 1
       ctx.beginPath()
       const by = snapH(HEADER_H, dpr)
@@ -226,7 +237,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       scrollEl.removeEventListener('scroll', onScroll)
       ro.disconnect()
     }
-  }, [hasRows])
+  }, [hasRows, look])
 
   return (
     <div className="panel">
@@ -246,7 +257,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
           <div className="grid-sticky">
             <canvas className="grid-canvas" ref={canvasRef} aria-label="Time & Sales" />
           </div>
-          <div className="grid-spacer" ref={spacerRef} style={{ height: HEADER_H }} />
+          <div className="grid-spacer" ref={spacerRef} style={{ height: getGridTheme().head }} />
         </div>
       )}
     </div>

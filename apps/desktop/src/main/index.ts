@@ -6,6 +6,7 @@ import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
+import { asLook, lookOf } from '@shared/looks'
 import type {
   AccountSnapshot,
   AgentApproval,
@@ -475,6 +476,14 @@ function broadcast(channel: string, payload: unknown, except?: number) {
   }
 }
 
+/** The look of what the system draws, and of every window. */
+function showLook() {
+  const { id, ground, light } = lookOf(store.look)
+  if (process.platform === 'darwin') nativeTheme.themeSource = light ? 'light' : 'dark'
+  for (const w of windows.all()) w.setBackgroundColor(ground)
+  broadcast(EVT.look, id)
+}
+
 /** Settings as the renderers see them: local preferences plus the server's env and read-only. */
 function settingsView(): Settings {
   const st = link.connectionStatus()
@@ -740,6 +749,7 @@ function bootState(): BootState {
   return {
     status: link.connectionStatus(),
     settings: settingsView(),
+    look: store.look,
     account: shown(),
     link: linkState,
     agent: link.ready ? null : offlineAgentStatus(),
@@ -783,6 +793,11 @@ function registerIpc() {
       pushStatus()
     }
     return settingsView()
+  })
+
+  handle(IPC.lookSet, (_e, look: unknown) => {
+    store.setLook(asLook(look))
+    showLook()
   })
 
   handle(IPC.serverStatus, () => link.status())
@@ -1172,13 +1187,13 @@ function buildMenu() {
 }
 
 app.whenReady().then(async () => {
-  if (process.platform === 'darwin') nativeTheme.themeSource = 'dark'
   // Packaged builds get the icon from the bundle; show it in dev too.
   if (!app.isPackaged && process.platform === 'darwin') {
     const icon = join(import.meta.dirname, '../../../../assets/icon.png')
     if (existsSync(icon)) app.dock?.setIcon(icon)
   }
   windows = new WindowManager()
+  showLook()
   setupLink()
   registerIpc()
   installTestHooks()

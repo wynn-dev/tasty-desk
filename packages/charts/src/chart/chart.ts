@@ -381,6 +381,7 @@ export class ChartEngine {
   // Options
 
   setTheme(theme: ChartTheme): void {
+    if (this.compare?.color === this.theme.palette[0]) this.compare!.color = theme.palette[0]!
     this.theme = theme
     for (const ind of this.indicators) {
       ind.refreshOutputs(theme)
@@ -992,7 +993,7 @@ export class ChartEngine {
     // grid
     p.setStrokeColor(t.grid)
     p.setLineWidth(1)
-    p.setLineDash(SOLID)
+    p.setLineDash(t.gridDash ?? SOLID)
     p.beginPath()
     for (let k = 0; k < nTicks; k++) {
       const x = crispLine(timeTickX[k]!, 1, pr)
@@ -1014,6 +1015,7 @@ export class ChartEngine {
       }
     }
     p.stroke()
+    p.setLineDash(SOLID)
 
     // separators and axis borders
     p.setStrokeColor(t.line)
@@ -1125,7 +1127,7 @@ export class ChartEngine {
           drawArea(p, disp.close, Math.max(0, i0 - 1), Math.min(n - 1, i1 + 1), ts, ms, t.line1, t.areaTop, t.areaBottom, mp.bottom)
           break
         case 'baseline':
-          drawBaseline(p, disp.close, Math.max(0, i0 - 1), Math.min(n - 1, i1 + 1), ts, ms, disp.close[i0]!, t.up, t.down, 'rgba(38,182,124,0.14)', 'rgba(240,68,79,0.14)', 0, plotW)
+          drawBaseline(p, disp.close, Math.max(0, i0 - 1), Math.min(n - 1, i1 + 1), ts, ms, disp.close[i0]!, t.up, t.down, 'rgba(38,182,124,0.14)', 'rgba(240,68,79,0.14)', 0, plotW, t.baseline)
           break
         default:
           drawCandles(p, disp, i0, i1, ts, ms, t.up, t.down)
@@ -1143,7 +1145,7 @@ export class ChartEngine {
       const last = this.series.close[n - 1]!
       const up = n < 2 || last >= this.series.close[n - 2]!
       const y = crispLine(ms.toY(last), 1, p.pixelRatio)
-      p.setStrokeColor(up ? t.up : t.down)
+      p.setStrokeColor(t.lastPrice ?? (up ? t.up : t.down))
       p.setLineWidth(1)
       p.setLineDash(DOTTED)
       p.beginPath()
@@ -1295,12 +1297,16 @@ export class ChartEngine {
   }
 
   private paintOrder(p: Painter, o: OrderLine, overridePrice?: number): void {
-    const t = this.theme
     const price = overridePrice ?? this.pending.get(o.id) ?? o.price
     const y = this.mainScale.toY(price)
-    const color = o.side === 'buy' ? t.up : t.down
+    const color = this.sideColor(o.side)
     this.hLine(p, y, color, SOLID)
     if (overridePrice !== undefined) this.paintOrderLabel(p, o, price, this.paintCross(p, [o], y, this.crossApart(p, [o])), y)
+  }
+
+  private sideColor(side: OrderLine['side']): string {
+    const t = this.theme
+    return side === 'buy' ? (t.buy ?? t.up) : (t.sell ?? t.down)
   }
 
   private orderText(o: OrderLine, price: number): string {
@@ -1317,7 +1323,7 @@ export class ChartEngine {
     // decimals may be cut, and show it; a whole number never is
     const cut = q.includes('.') ? Array.from({ length: q.length - q.indexOf('.') - 2 }, (_, i) => `${q.slice(0, -1 - i)}…${suffix}`) : []
     texts.push(...cut.map((c) => `${side[0]} ${c}`), q + suffix, ...cut, `${side[0]} …`)
-    return this.paintFitting(p, texts, x, y, o.unconfirmed ? this.theme.text : o.side === 'buy' ? this.theme.up : this.theme.down, this.theme.background)
+    return this.paintFitting(p, texts, x, y, o.unconfirmed ? this.theme.text : this.sideColor(o.side), this.theme.background)
   }
 
   /** A label ending at `x` with the first of the texts that is whole there; returns its width, 0 when none is. */
@@ -1388,7 +1394,7 @@ export class ChartEngine {
       // the lines of one order are not two of them: its own label stands for both
       const w = count === 1
         ? this.paintOrderLabel(p, own, this.pending.get(own.id) ?? own.price, end, middle)
-        : this.paintFitting(p, [`${count} orders`, `${count}`], end, middle, side ? (side === 'buy' ? t.up : t.down) : t.labelBackground, side ? t.background : t.textStrong)
+        : this.paintFitting(p, [`${count} orders`, `${count}`], end, middle, side ? this.sideColor(side) : t.labelBackground, side ? t.background : t.textStrong)
       this.orderBoxes.push({ ids: count === 1 ? [own.id] : topmost.map((o) => o.id), x0: end - w, x1: end, y: middle, cancel: false })
       return
     }
@@ -1423,7 +1429,7 @@ export class ChartEngine {
     const at = (l: { id: string; price: number }) =>
       this.drag?.kind === 'order' && this.isDragging(l.id) ? this.drag.price : (this.pending.get(l.id) ?? l.price)
     for (const pos of this.positions) add(pos.price, this.formatPrice(pos.price), pos.stale ? t.text : pos.quantity >= 0 ? t.up : t.down)
-    for (const o of this.orders) add(at(o), this.linePrice(at(o)), o.side === 'buy' ? t.up : t.down)
+    for (const o of this.orders) add(at(o), this.linePrice(at(o)), this.sideColor(o.side))
     for (const a of this.alerts) add(at(a), this.linePrice(at(a)), t.alert)
 
     // the last price, with its countdown, is the one the others make room for
@@ -1440,7 +1446,7 @@ export class ChartEngine {
           y,
           h: showCd ? TAG_H + 12 : TAG_H,
           text: this.formatPrice(last),
-          bg: up ? t.up : t.down,
+          bg: t.lastPrice ?? (up ? t.up : t.down),
           note: showCd ? formatCountdown(remaining) : undefined
         }) - 1
       }

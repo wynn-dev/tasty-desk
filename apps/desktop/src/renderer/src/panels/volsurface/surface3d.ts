@@ -15,17 +15,17 @@ import {
   type SheetNode,
   type SurfaceAxis
 } from '@shared/options'
+import { lookBox } from '../../look'
 import { DEFAULT_POSE, makeCamera, nearCorner, project, turn, zoomBy, type Camera, type Pose, type Vec3 } from './camera'
 import { DOT_STRIDE, GlHold, LINE_STRIDE, SHEET_STRIDE, type Scene } from './gl'
 import type { PointRef, SurfaceModel } from './model'
-import { clear, colorBar, dateText, expiryText, FONT, FONT_BOLD, FONT_TITLE, ink, ivTick, Labels, line, pct, strikeText, tag, text, type Align } from './plot'
+import { clear, colorBar, css, dateText, expiryText, FONT, FONT_BOLD, FONT_TITLE, ink, ivTick, Labels, line, pct, rgbOf, setFont, strikeText, tag, text, type Align, type Font } from './plot'
 import type { Stage, View } from './stage'
 
 const MORPH_MS = 240
 const HALF_Y = 0.46
 /** Between the IV labels and the edge of the box they name. */
 const IV_GAP = 8
-const AMBER: readonly number[] = [0.878, 0.639, 0.212]
 
 const AXIS_TITLE: Record<SurfaceAxis, string> = { strike: 'Strike', moneyness: 'Moneyness', delta: 'Delta' }
 
@@ -153,11 +153,13 @@ export class Surface3D implements View {
       else mix = 1 - (1 - t) ** 3
     }
     const sel = m.selected()
-    const key = [m.dataVersion, axis, mix, aspect, roomy, sel?.slice.key, m.selectedStrike(), m.compare.join()].join('|')
+    const key = [lookBox.get(), m.dataVersion, axis, mix, aspect, roomy, sel?.slice.key, m.selectedStrike(), m.compare.join()].join('|')
     if (this.geo?.key === key) return this.geo
 
     this.half = [Math.min(1.75, Math.max(1.05, aspect * 0.86)), HALF_Y, 1.05]
     const hx = this.half[0]
+    const c3 = ink()
+    const pick = rgbOf(c3.accent).map((v) => v / 255)
     const live = m.slices.filter((s) => s.pts.length)
     const xDomain = axisDomain(axis, live)
     const from = this.morph?.from
@@ -207,14 +209,14 @@ export class Surface3D implements View {
         const at: Vec3 = [px, this.y(p.iv), z]
         if (prev) {
           const solid = isQuoted(p.flag) && isQuoted(prev.flag)
-          const c = on ? AMBER : compared.has(sl.key) ? [0.93, 0.92, 0.89] : bare(prev.strike, p.strike, under) ? [0.4, 0.39, 0.37] : [0.055, 0.055, 0.055]
+          const c = on ? pick : compared.has(sl.key) ? c3.ribCompared : bare(prev.strike, p.strike, under) ? c3.ribBare : c3.dark
           ;(mark ? over : lines).push(...prev.at, ...at, c[0], c[1], c[2], mark ? 1 : 0.85, on ? 2 : mark ? 1.5 : 1.25, solid ? 0 : 0.01 + prev.at[0] * 18 + 1000, solid ? 0 : 0.01 + px * 18 + 1000)
         }
         prev = { at, flag: p.flag, strike: p.strike }
         if (isQuoted(p.flag)) {
           points.push({ ref: { key: sl.key, strike: p.strike }, at })
-          const t = ivColor((p.iv - s.lo) / (s.hi - s.lo)).map((v) => Math.min(1, v / 255 + 0.16))
-          const c = on ? AMBER : t
+          const t = ivColor((p.iv - s.lo) / (s.hi - s.lo), c3.ramp).map((v) => Math.min(1, v / 255 + 0.16))
+          const c = on ? pick : t
           dots.push(...at, c[0], c[1], c[2], 1, (on ? 4.6 : 3) * (roomy ? 1 : 0.7), p.flag === SURFACE_FLAG.stale ? 1 : 0)
         }
       }
@@ -231,7 +233,7 @@ export class Surface3D implements View {
           continue
         }
         const to: Vec3 = [px, this.y(at!.iv), this.z(sl.days, tDomain)]
-        if (prev) over.push(...prev, ...to, AMBER[0], AMBER[1], AMBER[2], 0.95, 1.25, 1000 + prev[2] * 16, 1000 + to[2] * 16)
+        if (prev) over.push(...prev, ...to, pick[0], pick[1], pick[2], 0.95, 1.25, 1000 + prev[2] * 16, 1000 + to[2] * 16)
         prev = to
       }
     }
@@ -299,7 +301,7 @@ export class Surface3D implements View {
     const g = this.build(Math.round((w / Math.max(1, h)) * 20) / 20, roomy)
     if (!g) return
     // however the box is turned, its IV labels fit beside it
-    ctx.font = FONT
+    setFont(ctx, FONT)
     const scale = this.m.scale!
     const ivW = Math.ceil(Math.max(...scale.ticks.map((t) => ctx.measureText(ivTick(t, scale) + '%').width))) + IV_GAP + 4
     const cam = (this.cam = makeCamera(this.pose, this.half, w, h, roomy ? { left: Math.max(52, ivW), right: 84, top: 24, bottom: 24 } : { left: Math.max(38, ivW), right: 38, top: 14, bottom: 22 }))
@@ -339,32 +341,32 @@ export class Surface3D implements View {
       const q = project(cam, b)
       line(ctx, p[0], p[1], q[0], q[1], color, width, dash)
     }
-    poly([[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]], '#0d0d0d')
-    poly([[-hx, -hy, -nz * hz], [hx, -hy, -nz * hz], [hx, hy, -nz * hz], [-hx, hy, -nz * hz]], '#141414')
-    poly([[-nx * hx, -hy, -hz], [-nx * hx, -hy, hz], [-nx * hx, hy, hz], [-nx * hx, hy, -hz]], '#121212')
+    poly([[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]], c.floor)
+    poly([[-hx, -hy, -nz * hz], [hx, -hy, -nz * hz], [hx, hy, -nz * hz], [-hx, hy, -nz * hz]], c.back)
+    poly([[-nx * hx, -hy, -hz], [-nx * hx, -hy, hz], [-nx * hx, hy, hz], [-nx * hx, hy, -hz]], c.side)
     for (const v of s.ticks) {
       const y = this.y(v)
-      seg([-hx, y, -nz * hz], [hx, y, -nz * hz], '#232323')
-      seg([-nx * hx, y, -hz], [-nx * hx, y, hz], '#232323')
+      seg([-hx, y, -nz * hz], [hx, y, -nz * hz], c.wallGrid)
+      seg([-nx * hx, y, -hz], [-nx * hx, y, hz], c.wallGrid)
     }
     if (!turning)
       for (const t of axisTicks(m.axis, g.xDomain, 7)) {
         const x = hx * (2 * unit(t.pos, g.xDomain) - 1)
         const mid = Math.abs(t.pos - (m.axis === 'strike' ? (m.spot ?? NaN) : 0)) < 1e-9
-        seg([x, -hy, -hz], [x, -hy, hz], mid ? '#353535' : '#222222')
-        seg([x, -hy, -nz * hz], [x, hy, -nz * hz], mid ? '#353535' : '#1f1f1f')
+        seg([x, -hy, -hz], [x, -hy, hz], mid ? c.middle : c.floorGrid)
+        seg([x, -hy, -nz * hz], [x, hy, -nz * hz], mid ? c.middle : c.wallLine)
       }
     for (const sl of m.slices) {
       const z = this.z(sl.days, g.tDomain)
       const dash = sl.state === 'empty' ? [2, 4] : undefined
-      seg([-hx, -hy, z], [hx, -hy, z], '#222222', 1, dash)
-      seg([-nx * hx, -hy, z], [-nx * hx, hy, z], '#1f1f1f', 1, dash)
+      seg([-hx, -hy, z], [hx, -hy, z], c.floorGrid, 1, dash)
+      seg([-nx * hx, -hy, z], [-nx * hx, hy, z], c.wallLine, 1, dash)
     }
     const e = m.earnings
     if (e && unit(timePos(e.days), g.tDomain) > 0 && unit(timePos(e.days), g.tDomain) < 1) {
       const z = this.z(e.days, g.tDomain)
-      seg([-hx, -hy, z], [hx, -hy, z], '#77736c', 1, [5, 4])
-      seg([-nx * hx, -hy, z], [-nx * hx, hy, z], '#77736c', 1, [5, 4])
+      seg([-hx, -hy, z], [hx, -hy, z], c.faint, 1, [5, 4])
+      seg([-nx * hx, -hy, z], [-nx * hx, hy, z], c.faint, 1, [5, 4])
     }
     if (turning) return
     // Slices on the walls: the selected smile on the back, the selected strike's term structure on the side.
@@ -413,14 +415,14 @@ export class Surface3D implements View {
     const [nx, nz] = nearCorner(cam)
     const taken = new Labels()
     /** Text just outside an edge: `at` on the edge, `out` a step away from the box. */
-    const label = (s: string, at: Vec3, out: Vec3, gap: number, color: string, font?: string, force = false) => {
+    const label = (s: string, at: Vec3, out: Vec3, gap: number, color: string, font?: Font, force = false) => {
       const p = project(cam, at)
       const q = project(cam, out)
       const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1
       const ux = (q[0] - p[0]) / len
       const uy = (q[1] - p[1]) / len
       const align: Align = Math.abs(ux) < 0.35 ? 'center' : ux > 0 ? 'left' : 'right'
-      ctx.font = font ?? FONT
+      setFont(ctx, font ?? FONT)
       const tw = ctx.measureText(s).width
       let x = p[0] + ux * gap
       if (align === 'left') x = Math.min(x, w - 4 - tw)
@@ -435,7 +437,7 @@ export class Surface3D implements View {
     const edge = (a: Vec3, b: Vec3) => {
       const p = project(cam, a)
       const q = project(cam, b)
-      line(ctx, p[0], p[1], q[0], q[1], '#3f3f3f')
+      line(ctx, p[0], p[1], q[0], q[1], c.edge)
     }
     edge([-hx, -hy, nz * hz], [hx, -hy, nz * hz])
     edge([nx * hx, -hy, -hz], [nx * hx, -hy, hz])
@@ -450,7 +452,7 @@ export class Surface3D implements View {
       edge([v[0] * hx, -hy, v[1] * hz], [v[0] * hx, hy, v[1] * hz])
       // whole or not at all: zoomed in, the box reaches past the panel
       const iv = (name: string, x: number, y: number, color: string, font = FONT) => {
-        ctx.font = font
+        setFont(ctx, font)
         if (x - ctx.measureText(name).width < 2 || x > w - 2 || y < 6 || y > h - 6) return
         if (taken.text(ctx, name, x, y, 'right', font)) text(ctx, name, x, y, color, 'right', font)
       }
@@ -503,7 +505,7 @@ export class Surface3D implements View {
       const [x, y] = project(cam, at)
       ctx.beginPath()
       ctx.arc(x, y, 5.5, 0, Math.PI * 2)
-      ctx.strokeStyle = '#0d0d0d'
+      ctx.strokeStyle = c.halo
       ctx.lineWidth = 4
       ctx.stroke()
       ctx.strokeStyle = color
@@ -527,15 +529,15 @@ export class Surface3D implements View {
     const hover = m.hover && m.at(m.hover)
     const over = m.hover && where(m.hover)
     if (on && sel?.point) {
-      drop(on, 'rgba(224, 163, 54, 0.5)')
+      drop(on, css(rgbOf(c.accent), 0.5))
       const [x, y] = ring(on, c.accent)
       // out of the picture, zoomed in: its tag would be cut
-      if (!over && y > 0 && y < h) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: c.accent, x0: 4, x1: w - 4 })
+      if (!over && y > 0 && y < h) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: c.plateInk, bg: c.accent, x0: 4, x1: w - 4 })
     }
     if (over && hover) {
-      drop(over, 'rgba(255, 255, 255, 0.55)')
+      drop(over, c.veil(0.55))
       const [x, y] = ring(over, c.bright)
-      tag(ctx, `${dateText(hover.slice.date, hover.slice.dte)}  ${strikeText(hover.point.strike)}  ${pct(hover.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: '#f0f0f0', x0: 4, x1: w - 4 })
+      tag(ctx, `${dateText(hover.slice.date, hover.slice.dte)}  ${strikeText(hover.point.strike)}  ${pct(hover.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: c.plateInk, bg: c.plate, x0: 4, x1: w - 4 })
     }
   }
 }

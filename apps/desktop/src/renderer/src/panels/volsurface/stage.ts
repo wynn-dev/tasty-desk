@@ -1,4 +1,5 @@
 import { bindCanvasPress } from '../../components/canvasPress'
+import { lookBox } from '../../look'
 import { windowVisibleBox } from '../../store/app'
 import type { PointRef, SurfaceModel } from './model'
 
@@ -62,6 +63,7 @@ export class Stage {
       () => io.disconnect(),
       () => document.removeEventListener('visibilitychange', onVisible),
       windowVisibleBox.subscribe(onVisible),
+      lookBox.subscribe(() => this.invalidate()),
       model.subscribe(() => this.invalidate())
     )
     this.listen()

@@ -258,8 +258,8 @@ test('what happened is whole in the status bar at every width a desk can have, w
       { made, at: at++ }
     )
 
-  const sweep = async (state: string) => {
-    for (const [said, made] of Object.entries(OUTCOMES)) {
+  const sweep = async (state: string, only = (_said: string) => true) => {
+    for (const [said, made] of Object.entries(OUTCOMES).filter(([said]) => only(said))) {
       await show(made)
       const what = page.locator('.results-bar .outcome')
       await expect(what, state).toHaveText(said)
@@ -282,7 +282,8 @@ test('what happened is whole in the status bar at every width a desk can have, w
                 const need = words.getBoundingClientRect()
                 const whole = el.textContent === ${JSON.stringify(said)} && el.scrollWidth <= el.clientWidth && need.width > 10 && need.height < 20 && at(r.left + 1) && at(r.right - 1)
                 const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn, .badge.warn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
-                return [...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
+                const only = [...document.querySelectorAll('.statusbar > .badge.warn')].filter((b) => ${width} > 800 && !b.checkVisibility())
+                return [...only.map(() => '${width}: no READ-ONLY'), ...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
               })()`))
             )
           }
@@ -293,6 +294,14 @@ test('what happened is whole in the status bar at every width a desk can have, w
       expect.soft(faults, `${said}, ${state}`).toEqual([])
     }
   }
+  /** The other looks have type of other widths: the longest outcomes tell. */
+  const sweepLooks = async (state: string) => {
+    for (const look of ['workstation', 'terminal', 'daylight', 'graphite']) {
+      await page.evaluate((l) => (window as any).tasty.setLook(l), look)
+      await expect(page.locator('html')).toHaveAttribute('data-look', look)
+      if (look !== 'graphite') await sweep(`${state}, ${look}`, (said) => said.length > 24)
+    }
+  }
   await sweep('a calm desk')
 
   // The most the bar can say, in letters 7% wider than here.
@@ -301,10 +310,12 @@ test('what happened is whole in the status bar at every width a desk can have, w
   await expect(page.locator('.statusbar').getByText('READ-ONLY')).toBeAttached()
   await expect(page.locator('.agents-btn .badge.on')).toBeAttached()
   await sweep('a full bar')
+  await sweepLooks('a full bar')
   server.cli(['devices', 'revoke', JSON.parse(server.cli(['devices', 'list', '--json']))[0].id, '--yes'])
   await expect(page.locator('.statusbar').getByText('The server refused this device')).toBeAttached()
   await expect(page.locator('.statusbar').getByRole('button', { name: 'Reconnect' })).toBeAttached()
   await sweep('a full bar, refused')
+  await sweepLooks('a full bar, refused')
 })
 
 test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {

@@ -13,6 +13,8 @@ export interface GridTheme {
   textStrong: string
   muted: string
   accent: string
+  /** what is selected in the volatility views */
+  pick: string
   up: string
   down: string
   upFlash: string
@@ -24,40 +26,141 @@ export interface GridTheme {
   fontBold: string
   fontHead: string
   fontSub: string
+  fontTape: string
+  /** heights and side padding in px: what is drawn and what is clicked both come from these */
+  row: number
+  head: number
+  tapeRow: number
+  chainSide: number
+  chainHead: number
+  padX: number
+  /** right padding of a last column, clear of the scroll bar */
+  padEdge: number
+  headBg: string
+  headInk: string
+  headLine: string
+  /** column names as "BID", else as "Bid" */
+  caps: boolean
+  /** column names over the middle of their column, not over its numbers */
+  headCenter: boolean
+  // Grounds of cells and lines between them; '' where a look has none.
+  zebra: string
+  colLine: string
+  symBg: string
+  symInk: string
+  bidBg: string
+  askBg: string
+  upCell: string
+  downCell: string
+  /** text on `upCell`, `downCell` and, with `flashInk`, on a flash */
+  cellInk: string
+  flashInk: boolean
+  ivInk: string
+  oiBar: string
+  strikeBg: string
+  strikeHead: string
+  strikeInk: string
+  strikeAtm: string
+  /** ground and ink of buying and selling, wherever that is not "up" and "down" */
+  buy: string
+  sell: string
+  legTint: number
+  /** under a position or an order beside a strike, and how much of its colour a position's ground has */
+  markBg: string
+  markTint: number
+  band1: string
+  band2: string
+  level: string
+  levelBg: string
+  levelInk: string
+  tagInk: string
 }
-
-const FONT_FAMILY = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
 
 let cachedTheme: GridTheme | null = null
 
-export function getGridTheme(): GridTheme {
-  if (cachedTheme) return cachedTheme
-  const s = getComputedStyle(document.documentElement)
-  const v = (name: string, fb: string) => s.getPropertyValue(name).trim() || fb
-  cachedTheme = {
-    panel: v('--panel', '#111111'),
-    panel2: v('--panel-2', '#191919'),
-    line: v('--line', '#262626'),
-    lineStrong: v('--line-strong', '#3a3a3a'),
-    rowBorder: '#181818',
-    text: v('--text', '#e4e4e4'),
-    textStrong: v('--text-strong', '#ffffff'),
-    muted: v('--muted', '#8a8a8a'),
-    accent: v('--accent', '#e0a336'),
-    up: v('--up', '#26b67c'),
-    down: v('--down', '#f0444f'),
-    upFlash: v('--up-flash', 'rgba(38, 182, 124, 0.16)'),
-    downFlash: v('--down-flash', 'rgba(240, 68, 79, 0.16)'),
-    itm: v('--itm', 'rgba(255, 255, 255, 0.035)'),
-    hover: v('--hover', 'rgba(255, 255, 255, 0.04)'),
-    selected: v('--selected', '#1f1f1f'),
-    font: `400 12px ${FONT_FAMILY}`,
-    fontBold: `600 12px ${FONT_FAMILY}`,
-    fontHead: `500 11px ${FONT_FAMILY}`,
-    fontSub: `500 10px ${FONT_FAMILY}`
+/** The theme of the look that is on, or of the one `of` is shown in. */
+export function readGridTheme(of: Element): GridTheme {
+  const s = getComputedStyle(of)
+  const v = (name: string) => s.getPropertyValue(name).trim()
+  const n = (name: string) => parseFloat(v(name))
+  const or = (name: string) => (v(name) === 'transparent' ? '' : v(name))
+  const family = v('--grid-family')
+  return {
+    panel: v('--panel'),
+    panel2: v('--panel-2'),
+    line: v('--line'),
+    lineStrong: v('--line-strong'),
+    rowBorder: v('--row-line'),
+    text: v('--text'),
+    textStrong: v('--text-strong'),
+    muted: v('--muted'),
+    accent: v('--accent'),
+    pick: v('--pick'),
+    up: v('--up'),
+    down: v('--down'),
+    upFlash: v('--up-flash'),
+    downFlash: v('--down-flash'),
+    itm: v('--itm'),
+    hover: v('--hover'),
+    selected: v('--selected'),
+    font: `${v('--grid-weight')} ${v('--grid-size')} ${family}`,
+    fontBold: `${v('--grid-bold')} ${v('--grid-size')} ${family}`,
+    fontHead: `${v('--grid-head-weight')} ${v('--grid-head-size')} ${family}`,
+    fontSub: `${v('--grid-head-weight')} ${v('--grid-sub-size')} ${family}`,
+    fontTape: `400 ${v('--tape-size')} ${v('--tape-family')}`,
+    row: n('--grid-row'),
+    head: n('--grid-head'),
+    tapeRow: n('--tape-row'),
+    chainSide: n('--chain-side'),
+    chainHead: n('--chain-head'),
+    padX: n('--grid-pad'),
+    padEdge: n('--grid-edge'),
+    headBg: v('--head-bg'),
+    headInk: v('--head-ink'),
+    headLine: v('--head-line'),
+    caps: v('--caps') === 'uppercase',
+    headCenter: v('--head-align') === 'center',
+    zebra: or('--zebra'),
+    colLine: or('--col-line'),
+    symBg: or('--sym-bg'),
+    symInk: v('--sym-ink'),
+    bidBg: or('--bid-bg'),
+    askBg: or('--ask-bg'),
+    upCell: or('--up-cell'),
+    downCell: or('--down-cell'),
+    cellInk: v('--cell-ink'),
+    flashInk: v('--flash-ink') === 'cell',
+    ivInk: v('--iv-ink'),
+    oiBar: v('--oi-bar'),
+    strikeBg: v('--strike-bg'),
+    strikeHead: v('--strike-head'),
+    strikeInk: v('--strike-ink'),
+    strikeAtm: v('--strike-atm'),
+    buy: v('--buy-ink'),
+    sell: v('--sell-ink'),
+    legTint: n('--leg-tint'),
+    markBg: or('--mark-bg'),
+    markTint: n('--mark-tint'),
+    band1: v('--band-1'),
+    band2: v('--band-2'),
+    level: v('--level'),
+    levelBg: v('--level-bg'),
+    levelInk: v('--level-ink'),
+    tagInk: v('--tag-ink')
   }
-  return cachedTheme
 }
+
+export const getGridTheme = (): GridTheme => (cachedTheme ??= readGridTheme(document.documentElement))
+
+/** The look changed: colours, sizes and the drawn sheets of digits are of the old one. */
+export function resetGridTheme() {
+  cachedTheme = null
+  atlasCache.clear()
+}
+
+const ACRONYM = /^(OI|IV|ITM|P\/L)/
+/** A column's name as the look writes it. */
+export const headText = (theme: GridTheme, label: string) => (theme.caps || ACRONYM.test(label) ? label : label.charAt(0) + label.slice(1).toLowerCase().replace(/ et$/, ' ET'))
 
 export const GRID_FLASH_MS = 260
 
@@ -72,6 +175,10 @@ export const COLOR_STRONG = 1
 export const COLOR_UP = 2
 export const COLOR_DOWN = 3
 export const COLOR_MUTED = 4
+export const COLOR_CELL = 5
+export const COLOR_IV = 6
+/** The inks of those rows, for text the sheet has no glyphs for. */
+export const atlasInks = (t: GridTheme) => [t.text, t.textStrong, t.up, t.down, t.muted, t.cellInk, t.ivInk]
 
 const ATLAS_CHARS = '0123456789.,+-%KMB—'
 const ASCII_LUT = new Int8Array(128).fill(-1)
@@ -107,7 +214,7 @@ export function tryGetNumericAtlas(dpr: number, theme: GridTheme): NumericAtlas 
     atlasWarming.add(dpr)
     setTimeout(() => {
       atlasWarming.delete(dpr)
-      getNumericAtlas(dpr, theme)
+      if (theme === cachedTheme) getNumericAtlas(dpr, theme)
     }, 80)
   }
   return null
@@ -122,7 +229,7 @@ export function getNumericAtlas(dpr: number, theme: GridTheme): NumericAtlas {
   const hit = atlasCache.get(dpr)
   if (hit) return hit
 
-  const colors = [theme.text, theme.textStrong, theme.up, theme.down, theme.muted]
+  const colors = atlasInks(theme)
   const padX = Math.round(2 * dpr) / dpr
   // Draw on the same pixel boundaries drawImage reads, even at fractional zoom.
   const cellPxW = Math.round(16 * dpr)

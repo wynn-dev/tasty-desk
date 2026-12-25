@@ -39,7 +39,7 @@ function Legs({ o }: { o: Order }) {
     return (
       <Fragment key={i}>
         {i > 0 && ' / '}
-        <span className="whole">{l.action ?? '?'}</span> <span className="what"><span className="whole">{`${fmtLeft(o, l)} ${symbol}`}</span>{rest.map((w) => ` ${w}`).join('')}</span>
+        <span className={`whole side-${l.action?.startsWith('Sell') ? 'sell' : l.action?.startsWith('Buy') ? 'buy' : 'none'}`}>{l.action ?? '?'}</span> <span className="what"><span className="whole">{`${fmtLeft(o, l)} ${symbol}`}</span>{rest.map((w) => ` ${w}`).join('')}</span>
       </Fragment>
     )
   })

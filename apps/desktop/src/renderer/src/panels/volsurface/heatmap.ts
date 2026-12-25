@@ -103,7 +103,7 @@ export class HeatmapView implements View {
     })
     for (const t of axisTicks(m.axis, dom, Math.max(2, (b.x1 - b.x0) / 78))) {
       const x = X(t.pos)
-      line(ctx, px(x), b.y0 - 4, px(x), b.y1, '#1d1d1d')
+      line(ctx, px(x), b.y0 - 4, px(x), b.y1, c.tick)
       if (x > b.x0 + 8 && x < b.x1 - 8 && !tagged.some((v) => Math.abs(v - x) < 32)) text(ctx, t.label, x, b.y0 - 13, c.muted, 'center')
     }
 
@@ -124,7 +124,7 @@ export class HeatmapView implements View {
         }
       }
       if (dim) {
-        ctx.fillStyle = hatch(ctx, 'rgba(255, 255, 255, 0.06)', 6)
+        ctx.fillStyle = hatch(ctx, c.veil(0.06), 6)
         ctx.fillRect(b.x0, y0 + gap, b.x1 - b.x0, rowH - gap * 2)
         text(ctx, 'No quotes', (b.x0 + b.x1) / 2, mid, c.dim, 'center')
         return
@@ -156,7 +156,7 @@ export class HeatmapView implements View {
         ctx.fillRect(x, y, cw, ch)
       } else {
         // not a live quote: the tone shows only through a hatch
-        ctx.fillStyle = '#151515'
+        ctx.fillStyle = c.unquoted
         ctx.fillRect(x, y, cw, ch)
         ctx.fillStyle = hatch(ctx, ivCss(q.p.iv, m.scale), q.p.flag === SURFACE_FLAG.stale ? 3 : 6, q.p.flag === SURFACE_FLAG.stale)
         ctx.fillRect(x, y, cw, ch)
@@ -169,8 +169,8 @@ export class HeatmapView implements View {
       const i = m.slices.findIndex((s) => timePos(s.days) > timePos(e.days))
       if (i > 0) {
         const y = b.y0 + i * rowH
-        line(ctx, small ? 0 : 12, y, b.x1, y, '#111111', 4)
-        line(ctx, small ? 0 : 12, y, b.x1, y, '#b5b0a6', 1, [5, 4])
+        line(ctx, small ? 0 : 12, y, b.x1, y, c.panel, 4)
+        line(ctx, small ? 0 : 12, y, b.x1, y, c.earnings, 1, [5, 4])
         badgeE(ctx, small ? 8 : b.x1 - 9, y)
       }
     }
@@ -182,26 +182,26 @@ export class HeatmapView implements View {
       if (x < b.x0 || x > b.x1) continue
       const n = Math.min(6, rowH * 0.2)
       for (const [y0, y1] of [[r.y0, r.y0 + n], [r.y1 - n, r.y1]]) {
-        line(ctx, x, y0, x, y1, '#0d0d0d', 4)
-        line(ctx, x, y0, x, y1, '#f2eee5', 1.5)
+        line(ctx, x, y0, x, y1, c.halo, 4)
+        line(ctx, x, y0, x, y1, c.spot, 1.5)
       }
     }
 
     const box = (key: string, strike: number, color: string, plate: string, label: boolean) => {
       const q = this.cells.find((c) => c.key === key && c.p.strike === strike)
       if (!q) return
-      ctx.strokeStyle = '#0d0d0d'
+      ctx.strokeStyle = c.halo
       ctx.lineWidth = 4
       ctx.strokeRect(q.x0, q.y0 + 0.5, Math.max(2, q.x1 - q.x0), rowH - 1)
       ctx.strokeStyle = color
       ctx.lineWidth = 2
       ctx.strokeRect(q.x0, q.y0 + 0.5, Math.max(2, q.x1 - q.x0), rowH - 1)
       const x = (q.x0 + q.x1) / 2
-      tag(ctx, strikeText(strike), x, b.y0 - 13, { fg: '#111111', bg: plate, x0: 2, x1: w - 2 })
-      if (label && q.x1 - q.x0 < 28) tag(ctx, `${pct(q.p.iv)}%`, x, q.y0 > b.y0 + 18 ? q.y0 - 9 : q.y1 + 9, { fg: '#111111', bg: plate, x0: 2, x1: w - 2 })
+      tag(ctx, strikeText(strike), x, b.y0 - 13, { fg: c.plateInk, bg: plate, x0: 2, x1: w - 2 })
+      if (label && q.x1 - q.x0 < 28) tag(ctx, `${pct(q.p.iv)}%`, x, q.y0 > b.y0 + 18 ? q.y0 - 9 : q.y1 + 9, { fg: c.plateInk, bg: plate, x0: 2, x1: w - 2 })
     }
     if (sel?.point) box(sel.slice.key, sel.point.strike, c.accent, c.accent, !m.hover)
-    if (m.hover) box(m.hover.key, m.hover.strike, c.bright, '#f0f0f0', true)
+    if (m.hover) box(m.hover.key, m.hover.strike, c.bright, c.plate, true)
     if (!small) text(ctx, m.axis === 'strike' ? 'Strike' : m.axis === 'delta' ? 'Delta' : 'Moneyness', 12, b.y0 - 13, c.text, 'left', FONT_TITLE)
   }
 }

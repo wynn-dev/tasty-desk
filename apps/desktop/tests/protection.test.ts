@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentSettings } from '../src/shared/types'
 import type { OrderGrant } from '../src/main/lock'
 import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
-import { setServerReadOnly, updateAgentSettings } from '../src/main/protection'
+import { setServerReadOnly, updateAgentSettings, whileUnlocked } from '../src/main/protection'
 
 const permissions = { 'market:read': true, 'account:read': true, 'orders:read': true, 'orders:preview': true, 'orders:place': false, 'orders:modify': false }
 const base: AgentSettings = {
@@ -69,5 +69,24 @@ describe('loosening the server needs a fresh check (round 3, finding 4)', () => 
     await setServerReadOnly(lock, c, true)
     expect(lock.confirm).not.toHaveBeenCalled()
     expect(calls).toEqual(['server.setReadOnly'])
+  })
+})
+
+describe('pairing with and forgetting a server need the app unlocked', () => {
+  it('does nothing while locked, and passes everything through once unlocked', async () => {
+    let locked = true
+    const lock = {
+      assertUnlocked: () => {
+        if (locked) throw new Error('Tasty Desk is locked. Unlock it first.')
+      }
+    }
+    const pair = vi.fn(async (_e: unknown, input: { link: string }) => `paired ${input.link}`)
+    const guarded = whileUnlocked(lock, pair)
+    expect(() => guarded(null, { link: 'L' })).toThrow(/locked/)
+    expect(pair).not.toHaveBeenCalled()
+    // An app with the lock off, or one that was unlocked (the first pairing too), is not locked.
+    locked = false
+    await expect(guarded(null, { link: 'L' })).resolves.toBe('paired L')
+    expect(pair).toHaveBeenCalledWith(null, { link: 'L' })
   })
 })

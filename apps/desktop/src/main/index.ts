@@ -36,7 +36,8 @@ import { StartupCache } from './cache'
 import { cancelPrompt, cancelTargets, fourAtATime } from './cancels'
 import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant, type Press } from './lock'
 import { DesktopMarket } from './market'
-import { setServerReadOnly, updateAgentSettings } from './protection'
+import { setServerReadOnly, updateAgentSettings, whileUnlocked } from './protection'
+import { debuggerRequested, startupPairingLink } from './release'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
 import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, type SentAction } from './uncertain'
@@ -49,6 +50,12 @@ try {
   enableCompileCache?.()
 } catch {
   /* not fatal */
+}
+
+// A release build is not driven from outside: it quits before it opens a window or its server connection.
+if (debuggerRequested()) {
+  console.error('Tasty Desk does not run with remote debugging.')
+  app.exit(1)
 }
 
 const startup: StartupTimes = { launchedAt: process.getCreationTime?.() ?? Date.now(), marks: {} }
@@ -735,15 +742,15 @@ function registerIpc() {
   })
 
   handle(IPC.serverStatus, () => link.status())
-  handle(IPC.serverPair, (_e, input: PairInput) => link.pair(input ?? {}))
-  handle(IPC.serverForget, () => {
+  handle(IPC.serverPair, whileUnlocked(lock, (_e: IpcMainInvokeEvent, input: PairInput) => link.pair(input ?? {})))
+  handle(IPC.serverForget, whileUnlocked(lock, () => {
     market.detach()
     analytics.detach()
     userState.detach()
     watchlists.detach()
     link.forget()
     return link.status()
-  })
+  }))
   handle(IPC.serverReconnect, async () => {
     await link.reconnect()
     return link.status()
@@ -998,10 +1005,11 @@ function registerIpc() {
 
 /**
  * Provisioning (also used by tests and the benchmark): TASTY_DESK_PAIR=<tastydesk:// link>
- * pairs at startup unless this app is already paired with that server.
+ * pairs at startup unless this app is already paired with that server. A release
+ * build that is paired with any server ignores it.
  */
 async function autoPair() {
-  const linkText = process.env.TASTY_DESK_PAIR
+  const linkText = startupPairingLink(!!store.server)
   if (!linkText) return false
   try {
     const l = parsePairingLink(linkText)

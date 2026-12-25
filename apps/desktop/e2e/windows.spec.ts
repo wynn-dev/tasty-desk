@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { EVT } from '../src/shared/ipc'
 import { expectConnected, launch, panel, type Launched } from './app'
 
@@ -121,6 +122,31 @@ test('View keeps zoom and full screen, with reload and developer tools only in d
   a = await launch()
   await expectConnected(a.page)
   expect(await view()).toEqual(['reload', 'forcereload', 'toggledevtools', ...normal])
+})
+
+test('a window stays on the app’s own page', async () => {
+  a = await launch({ permissions: false })
+  const { page } = a
+  await expect(page.locator('.desk')).toBeVisible()
+  const own = page.url()
+  // What the main process answered to each move the page asked for.
+  await a.app.evaluate(({ BrowserWindow }) => {
+    const moves: [string, boolean][] = ((globalThis as any).__moves = [])
+    BrowserWindow.getAllWindows()[0].webContents.on('will-navigate', (e, url) => moves.push([url, e.defaultPrevented]))
+  })
+  const lastMove = () => a.app.evaluate(() => ((globalThis as any).__moves as [string, boolean][]).at(-1))
+  const other = join(a.home, 'other.html')
+  writeFileSync(other, '<title>Elsewhere</title>')
+  for (const to of [pathToFileURL(other).href, 'http://127.0.0.1:9/']) {
+    await page.evaluate((to) => void (location.href = to), to)
+    await expect.poll(lastMove).toEqual([to, true])
+  }
+  expect(page.url()).toBe(own)
+  expect(await page.evaluate(() => [document.title, typeof window.tasty])).toEqual([expect.stringContaining('Tasty Desk'), 'object'])
+
+  await page.evaluate(() => location.reload())
+  await expect.poll(lastMove).toEqual([own, false])
+  await expect(page.locator('.desk')).toBeVisible()
 })
 
 test('locked windows ignore menu shortcuts and incoming panel commands until Space unlocks', async () => {

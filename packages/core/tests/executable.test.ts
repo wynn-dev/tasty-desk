@@ -31,6 +31,19 @@ describe('guarded market valuation (H6)', () => {
     expect(h.executable('QQQ', 'ask').price).toBeUndefined()
   })
 
+  it('says what arrived when the feed gave no exchange time, for a caller that may settle for that', () => {
+    const { hub: h, quote } = hub('api')
+    quote('QQQ', 100, 100.1, 0)
+    expect(h.executable('QQQ', 'ask')).toMatchObject({ reason: 'no_timestamp', arrived: { price: 100.1 } })
+    expect(h.executable('QQQ', 'bid')).toMatchObject({ reason: 'no_timestamp', arrived: { price: 100 } })
+    // not once it arrived longer ago than the max age, from a crossed book, or with a time in the future
+    expect(h.executable('QQQ', 'bid', 5000, Date.now() + 6000)).toEqual({ reason: 'no_timestamp' })
+    quote('QQQ', 101, 100, 0)
+    expect(h.executable('QQQ', 'bid')).toEqual({ reason: 'no_timestamp' })
+    quote('QQQ', 100, 100.1, Date.now() + 60_000)
+    expect(h.executable('QQQ', 'bid')).toEqual({ reason: 'no_timestamp' })
+  })
+
   it('refuses a crossed book on either side', () => {
     const { hub: h, quote } = hub('api')
     quote('IWM', 101, 100, Date.now())

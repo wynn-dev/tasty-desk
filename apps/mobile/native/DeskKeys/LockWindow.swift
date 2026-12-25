@@ -43,6 +43,12 @@ import UIKit.UIGestureRecognizerSubclass
   func onUse(_ callback: @escaping () -> Void) {
     Use.shared.start(callback)
   }
+
+  /// How long ago, in ms, the last touch began: the first finger down, in any
+  /// window. A sheet tells the page that it was swiped away, never since when.
+  func touchAge() -> Double {
+    (ProcessInfo.processInfo.systemUptime - Use.shared.began) * 1000
+  }
 }
 
 /// Notices touches in every window of the app (sheets, dialogs, popovers) and
@@ -51,6 +57,8 @@ import UIKit.UIGestureRecognizerSubclass
   static let shared = Use()
   private var callback: (() -> Void)?
   private var last = Date.distantPast
+  /// when the last touch began, on the clock of touch events
+  fileprivate(set) var began: TimeInterval = 0
 
   func start(_ callback: @escaping () -> Void) {
     let first = self.callback == nil
@@ -88,7 +96,11 @@ private final class Touches: UIGestureRecognizer {
     delaysTouchesEnded = false
   }
 
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { Use.shared.used() }
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    // not a finger that joins one already down
+    if event.touches(for: self)?.allSatisfy({ $0.phase == .began }) ?? true { Use.shared.began = event.timestamp }
+    Use.shared.used()
+  }
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { Use.shared.used() }
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { end(event) }
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { end(event) }

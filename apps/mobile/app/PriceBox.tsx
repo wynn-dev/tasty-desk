@@ -1,7 +1,7 @@
-// A box for a price: typed in, or set by a button beside it.
+// A box for a price: typed in, or set by a button beside it. It keeps the text
+// as typed, comma too: `parsePrice` has to see it.
 import type { One } from 'one'
 import { useRef } from 'react'
-import { priceText } from '../lib/priceText'
 
 interface Props {
   value: string
@@ -41,7 +41,7 @@ export function PriceBox({ value, onChange, label, testID, disabled, placeholder
       onFocus={() => (editing.current = true)}
       onBlur={() => (editing.current = false)}
       onChange={(e) => {
-        const text = priceText((e.target as HTMLInputElement).value)
+        const text = (e.target as HTMLInputElement).value
         typed.current = text
         onChange(text)
       }}

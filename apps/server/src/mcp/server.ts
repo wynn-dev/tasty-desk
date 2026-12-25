@@ -1,6 +1,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { blankSecrets } from '@tasty-desk/core'
 import type { AgentPermission } from '@tasty-desk/core/types'
 import { gateRequest } from './security'
 import { callTool, listTools, type ToolContext } from './tools'
@@ -89,13 +90,15 @@ export class McpHandler {
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
       await server.connect(transport)
       try {
-        return await transport.handleRequest(req, { parsedBody: body })
+        // A tool's answer can carry tastytrade's own error text: no token it repeats reaches the agent.
+        const res = await transport.handleRequest(req, { parsedBody: body })
+        return new Response(blankSecrets(await res.text()) || null, { status: res.status, headers: res.headers })
       } finally {
         void transport.close()
         void server.close()
       }
     } catch (e) {
-      console.error('[mcp] request failed', e)
+      console.error('[mcp] request failed', blankSecrets(String((e as Error)?.stack ?? e)))
       return plain(500, 'Internal error')
     }
   }

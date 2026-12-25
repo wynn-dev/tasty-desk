@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, jest, spyOn } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -149,6 +149,7 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
     quotes: { executable: () => ({ reason: 'missing' }), snapshotQuotes: async () => new Map() },
     guardTrading: () => {},
     publish: () => {},
+    mayTrade: () => true,
     alarm: () => {},
     audit: () => {}
   })
@@ -458,7 +459,8 @@ describe('S5: a change is never sent over a known fill', () => {
   const done = (o: any, status: string, over: object = {}) => ({ ...o, status, editable: false, cancellable: false, legs: [{ ...o.legs[0], 'remaining-quantity': '0' }], ...over })
 
   it('M11: a change needs the final GET itself and the known version to agree the order can be changed, whatever their updated-at', async () => {
-    const o = rawOrder({ 'updated-at': 200 })
+    const T = Date.now() - 1000 // recent: an order that ended over a day ago is no longer kept
+    const o = rawOrder({ 'updated-at': T + 200 })
     d = await desk([o])
     const me = device()
     const refused = async (answer: any) => {
@@ -471,18 +473,18 @@ describe('S5: a change is never sent over a known fill', () => {
       return r.error
     }
     // the older answer is not what is shown, but it still counts
-    await refused({ ...o, editable: false, 'updated-at': 100 })
-    expect(await refused({ ...o, status: 'Cancel Requested', 'updated-at': 100 })).toMatch(/is now Cancel Requested/)
+    await refused({ ...o, editable: false, 'updated-at': T + 100 })
+    expect(await refused({ ...o, status: 'Cancel Requested', 'updated-at': T + 100 })).toMatch(/is now Cancel Requested/)
     expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Live')
     // and the other way round: the GET says Live, the stream knows better
     const i = await d.engine.preview(me, change(o.id))
-    d.socket().push('Order', { ...o, editable: false, 'updated-at': 300 })
+    d.socket().push('Order', { ...o, editable: false, 'updated-at': T + 300 })
     expect((await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).outcome).toBe('refused')
     expect(d.sent).toEqual([])
     // one that says the order ended is what is shown from then on, older or not
     d.close()
     d = await desk([o])
-    expect(await refused(done(o, 'Cancelled', { 'updated-at': 100 }))).toMatch(/is now Cancelled/)
+    expect(await refused(done(o, 'Cancelled', { 'updated-at': T + 100 }))).toMatch(/is now Cancelled/)
     expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Cancelled')
   })
 
@@ -511,11 +513,12 @@ describe('S5: a change is never sent over a known fill', () => {
   })
 
   it('M11: a cancel is not sent for an order already known to be done', async () => {
-    const o = rawOrder({ 'updated-at': 200 })
+    const T = Date.now() - 1000 // recent: an order that ended over a day ago is no longer kept
+    const o = rawOrder({ 'updated-at': T + 200 })
     d = await desk([o])
     const me = device()
     const i = await d.engine.prepareCancel(me, { accountNumber: 'A1', orderId: String(o.id) })
-    d.socket().push('Order', done(o, 'Filled', { 'updated-at': 300 }))
+    d.socket().push('Order', done(o, 'Filled', { 'updated-at': T + 300 }))
     const r = await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
     expect(r.outcome).toBe('refused')
     expect(r.error).toMatch(/is now Filled.*nothing was sent/)
@@ -532,6 +535,39 @@ describe('S5: a change is never sent over a known fill', () => {
       d.close()
       d = undefined
     }
+  })
+
+  it('an order keeps its Cancel when a report leaves out whether it can be cancelled, until one says no or that it ended', async () => {
+    const o = rawOrder({ status: 'Received' })
+    const at = o['updated-at']
+    d = await desk([o])
+    const listed = () => {
+      const { status, cancellable, editable } = d!.brokerage.snapshot('A1').orders.find((x) => x.id === String(o.id))!
+      return { status, cancellable, editable }
+    }
+    const report = (n: number, over: object) => d!.socket().push('Order', { ...o, status: 'Live', ...over, 'updated-at': at + n })
+    report(1, { cancellable: undefined })
+    expect(listed()).toEqual({ status: 'Live', cancellable: true, editable: true })
+    // A change needs both said, as before. What a send reads is the report itself.
+    report(2, { cancellable: null, editable: undefined })
+    expect(listed()).toEqual({ status: 'Live', cancellable: true, editable: false })
+    expect(d.brokerage.store('A1').recordOf(String(o.id))).toMatchObject({ cancellable: false })
+    report(3, { cancellable: false })
+    expect(listed()).toMatchObject({ status: 'Live', cancellable: false })
+    // Leaving it out does not take that back either, also after a restart.
+    report(4, { cancellable: undefined })
+    expect(listed()).toMatchObject({ cancellable: false })
+    await restart([{ ...o, status: 'Live', cancellable: undefined, 'updated-at': at + 4 }])
+    expect(listed()).toMatchObject({ cancellable: false })
+    report(5, { cancellable: true })
+    expect(listed()).toMatchObject({ cancellable: true })
+    // The no to a cancel's status isn't one to the order that works on, also after a restart.
+    report(6, { status: 'Cancel Requested', cancellable: false })
+    expect(listed()).toMatchObject({ status: 'Cancel Requested', cancellable: false })
+    await restart([{ ...o, status: 'Live', cancellable: undefined, 'updated-at': at + 7 }])
+    expect(listed()).toMatchObject({ status: 'Live', cancellable: true })
+    report(8, { status: 'Cancelled', cancellable: undefined })
+    expect(listed()).toMatchObject({ status: 'Cancelled', cancellable: false })
   })
 
   /** Send an intent whose answer never arrives. */
@@ -1151,18 +1187,28 @@ describe('S4 and S5 together: any interleaving', () => {
     newest = 0
     status?: Status
     /** two versions of the same time disagree: when that was last heard, what the account had then, and the reads asked for since */
-    open?: { since: number; first: Status; reads: Status[] }
+    open?: { since: number; first: Order['status']; reads: Status[] }
     /** the last thing heard: when, and when anything else was heard before it */
     word?: { status: Status; at: number; other: number }
+    /** when the stream last changed the server's record of it */
+    told = 0
     clock = 0
 
-    /** A list leaves the order out: of the reads, only those asked for from now on say how it is. */
-    leftOut() {
-      if (this.open) this.open.since = ++this.clock
+    /**
+     * A complete list, whoever asked for it, leaves the order out: of the reads, only those
+     * asked for from now on say how it is. Unless the stream changed it since the list was asked for.
+     */
+    leftOut(askedAt: number) {
+      if (this.open && this.told <= askedAt) this.open.since = ++this.clock
     }
 
-    hear(v: Version, kept: Status, askedAt?: number) {
-      if (v.at !== undefined && v.at < this.newest) return
+    /** `kept`: the server's record of the order just before */
+    hear(v: Version, kept: Pick<Order, 'status' | 'uncertain'>, askedAt?: number) {
+      if (v.at !== undefined && v.at < this.newest) {
+        // An older answer that contradicts the record puts it in doubt: again only reads asked for from now on count.
+        if (this.open && askedAt !== undefined && v.status !== kept.status && !kept.uncertain) this.open.since = ++this.clock
+        return
+      }
       const other = (this.word?.status === v.status ? this.word.other : this.word?.at) ?? 0
       this.word = { status: v.status, at: ++this.clock, other }
       if (v.at !== undefined && v.at > this.newest) {
@@ -1172,12 +1218,12 @@ describe('S4 and S5 together: any interleaving', () => {
         return
       }
       if (!this.open) {
-        if (this.status !== v.status) this.open = { since: this.clock, first: kept, reads: [] }
+        if (this.status !== v.status) this.open = { since: this.clock, first: kept.status, reads: [] }
         return
       }
       const last = this.open.reads.at(-1)
       if (askedAt === undefined) {
-        if (last !== v.status) this.open = { since: this.clock, first: kept, reads: [] }
+        if (last !== v.status) this.open = { since: this.clock, first: kept.status, reads: [] }
         // A read says how it is only if nothing else was heard since it was asked for.
       } else if (askedAt >= Math.max(this.open.since, other)) {
         const confirmsFirst = last === undefined && v.status === this.open.first
@@ -1198,24 +1244,40 @@ describe('S4 and S5 together: any interleaving', () => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 
-  /** One random run; returns how many changes went out, or throws with what went wrong. */
-  async function run(seed: number) {
+  /**
+   * One random run; returns how many changes went out, or throws with what went wrong.
+   * Time passes only as `took` says (the ms of each step), so the same run always goes the same way.
+   */
+  async function run(seed: number, took: (step: number) => number = () => 1) {
+    jest.useFakeTimers()
+    const chance = spyOn(Math, 'random').mockImplementation(random(-seed)) // how long a reconnect waits
+    try {
+      let done = false
+      const sends = steps(seed, took)
+      sends.then(() => (done = true), () => (done = true))
+      // As in any event loop, all that one timer or answer leads to comes before the next timer.
+      while (!done) {
+        await new Promise((r) => setImmediate(r))
+        jest.advanceTimersToNextTimer()
+      }
+      return await sends
+    } finally {
+      chance.mockRestore()
+      jest.useRealTimers()
+    }
+  }
+
+  async function steps(seed: number, took: (step: number) => number) {
     const rnd = random(seed)
     const pick = <T>(...xs: T[]) => xs[Math.floor(rnd() * xs.length)]
     const o = rawOrder({ status: 'In Flight', 'updated-at': 100 })
     const id = String(o.id)
-    // After a list that leaves the order out, a read asked for earlier may count or not: the last one decides, or two that agree.
     const w = new Witness()
-    const strict = new Witness()
-    const hear = (v: Version, kept: Status, askedAt?: { w: number; strict: number }) => {
-      w.hear(v, kept, askedAt?.w)
-      strict.hear(v, kept, askedAt?.strict)
-    }
-    hear({ status: 'In Flight', at: 100 }, 'In Flight')
+    w.hear({ status: 'In Flight', at: 100 }, { status: 'In Flight' })
     d = await desk([o])
     const { brokerage, engine, transport } = d
     const store = brokerage.store('A1')
-    const kept = () => store.recordOf(id)!.status as Status
+    const kept = () => store.recordOf(id)!
     const me = device()
     const ready: string[] = []
     for (let n = 0; n < 20; n++) ready.push((await engine.preview(me, change(id))).id)
@@ -1236,7 +1298,7 @@ describe('S4 and S5 together: any interleaving', () => {
     const raw = (v: Version) => ({ ...o, status: v.status, 'updated-at': v.at, ...(v.status === 'Cancel Requested' ? { editable: false, cancellable: false } : {}) })
     /** answers on their way, released in any order */
     const out: (() => void)[] = []
-    const settle = () => new Promise((r) => setTimeout(r, 1))
+    const settle = () => new Promise((r) => setTimeout(r, took(step)))
     /** the resync generation at which each answered GET of the order was asked for */
     let freshest = -1
     let sends = 0
@@ -1269,14 +1331,14 @@ describe('S4 and S5 together: any interleaving', () => {
       if (m === 'PUT' && !path.endsWith('/dry-run')) {
         sends++
         trace.push('PUT')
-        if (w.open && strict.open) wrong.push('sent while versions disagree')
+        if (w.open) wrong.push('sent while versions disagree')
         if (freshest !== store.generation) wrong.push('sent on facts older than the last resync')
         if (!store.order(id)) wrong.push('sent for an order that left the list')
         if (answer === 'Cancel Requested') wrong.push('sent although the final GET said Cancel Requested')
         if (store.order(id)?.uncertain) wrong.push('sent for an order in doubt')
       }
       if (!single && !isList) return (request as any)(m, path, ...rest)
-      const asked = { w: w.clock, strict: strict.clock }
+      const asked = w.clock
       // What the store asks for because of a list, it asks before it counts that list.
       if (single && !mine) await Promise.resolve()
       const generation = store.generation
@@ -1285,7 +1347,7 @@ describe('S4 and S5 together: any interleaving', () => {
       const v = rnd() < (isList ? 0.35 : 0.1) ? undefined : version()
       await new Promise<void>((r) => out.push(r))
       trace.push(`${isList ? 'list' : 'read'} ${v ? `${v.status}@${v.at}` : 'nothing'}`)
-      if (v) hear(v, kept(), asked)
+      if (v) w.hear(v, kept(), asked)
       // An order in a list counts as soon as that arrives, like a read of it.
       if (v && generation === store.generation) readStep = Math.max(readStep, askedIn)
       if (single) {
@@ -1294,9 +1356,10 @@ describe('S4 and S5 together: any interleaving', () => {
         if (mine === 'getOrder') answer = v.status
         return { data: raw(v) }
       }
-      // The list of a check by the engine is no resync. One before a send counts for what it leaves out.
+      // One that had left the server's list before is not left out again.
+      if (!v && store.order(id)) w.leftOut(asked)
+      // The list of a check by the engine is no resync.
       if (!mine) list = { at: askedAt, has: !!v }
-      else if (mine === 'readLiveOrders' && !v) strict.leftOut()
       return { data: { items: v ? [raw(v)] : [] } }
     }
     let submitting: Promise<unknown> | undefined
@@ -1317,8 +1380,10 @@ describe('S4 and S5 together: any interleaving', () => {
         if (d.socket().readyState !== 1 || !brokerage.isReady) continue
         trace.push(`stream ${v.status}@${v.at}`)
         if (v.at === undefined || v.at >= w.newest) heardAt = ++clock
-        hear(v, kept())
+        const before = kept().localAt
+        w.hear(v, kept())
         d.socket().push('Order', raw(v))
+        if (kept().localAt !== before) w.told = ++w.clock
       } else if (what < 0.993) {
         trace.push('resync')
         void store.resync().catch(() => {})
@@ -1341,10 +1406,21 @@ describe('S4 and S5 together: any interleaving', () => {
 
   it('nothing is sent while versions disagree, on facts older than the last resync, or for an order that left the list', async () => {
     let sends = 0
-    for (let seed = 1; seed <= 25; seed++) sends += await run(seed)
+    for (let seed = 1; seed <= 25; seed++) {
+      sends += await run(seed)
+      // Again as on a busy computer: some steps take longer, and more timers come between two of them.
+      const late = random(~seed)
+      sends += await run(seed, () => (late() < 0.7 ? 1 : 1 + Math.ceil(late() * 12)))
+    }
     // the runs must also reach the send, or they prove nothing
-    expect(sends).toBeGreaterThan(40)
+    expect(sends).toBeGreaterThan(80)
   }, 240_000)
+
+  it('a read asked for before a resync that left the order out settles nothing', async () => {
+    // The steps that took longer when this failed in CI as "sent while versions disagree": the change was right to go out.
+    const took: Record<number, number> = { 12: 4, 21: 3, 32: 13, 58: 2, 117: 3 }
+    expect(await run(21, (step) => took[step] ?? 1)).toBeGreaterThan(0)
+  }, 60_000)
 
   /** One random run of an order or cancel whose answer never came: what it reports must follow the order. */
   async function follow(seed: number) {
@@ -3322,13 +3398,21 @@ describe('the first start after an upgrade from before the records of orders', (
         expect(d!.sent).toEqual([])
       })
 
-  for (const [id, was, says, by] of [['402', 'Live', 'Live', 0], ['402', 'Live', 'Live', 10], ['402', 'Live', 'Cancelled', 10], ['102', 'Cancel Requested', 'Live', 10]] as const)
+  for (const [id, was, says, by] of [['402', 'Live', 'Live', 0], ['402', 'Live', 'Live', 10], ['402', 'Live', 'Cancelled', 10]] as const)
     it(`an order that it saved as ${was}, and tastytrade says ${says} ${by} ms later: that counts, and a change of it ${says === 'Live' ? 'goes out' : 'is refused'}`, async () => {
       await upgrade([{ ...rawOrder({ id, status: says, ...(says === 'Live' ? {} : { cancellable: false, editable: false }) }), by }])
       expect(d!.brokerage.store('A1').recordOf(id)).toMatchObject({ status: says, orderType: 'Limit', price: 1 })
       expect(await changed(id)).toMatchObject(says === 'Live' ? { outcome: 'accepted' } : { outcome: 'refused', error: expect.stringContaining('is Cancelled') })
       expect(d!.sent).toEqual(says === 'Live' ? [`PUT orders/${id}`] : [])
     })
+
+  it('an order that it saved as Cancel Requested, and tastytrade says Live 10 ms later: that counts, but what came of the cancel is unknown again, and a change waits for that', async () => {
+    await upgrade([{ ...rawOrder({ id: '102' }), by: 10 }])
+    expect(d!.brokerage.store('A1').recordOf('102')).toMatchObject({ status: 'Live', orderType: 'Limit', price: 1 })
+    expect(d!.engine.view('requested')!.outcome).toBe('unknown')
+    expect(await changed('102')).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/^Order 102 has an earlier cancel whose outcome is unknown/) })
+    expect(d!.sent).toEqual([])
+  })
 
   it('orders that tastytrade no longer lists hold back what is sent in their symbol until it says how each ended', async () => {
     await upgrade([], false)
@@ -3414,7 +3498,7 @@ describe('the first start after an upgrade: every place that said something of a
     ...Object.fromEntries(ROLES.map((role) => [`the quantity of an order as ${role}`, (legs: Leg[], updatedAt?: number) => saved(role, { quantity: inAll(legs), updatedAt })])),
     'context.legs of an order we placed': (legs, updatedAt) => saved('order', { status: 'Received', updatedAt }, { legs }),
     'context.legs of a change, for the order in its place': (legs, updatedAt) => saved('replacement', { status: 'Received', updatedAt }, { legs }),
-    'context.original, sent or not': (legs, updatedAt) => (intent) => void intent('i', 'replace', { order: '5000' }, {}, { legs: [], original: { status: 'Live', updatedAt, filled: legs.map(() => 0), remaining: legs.map((l) => l.quantity), legs: bare(legs), material: terms } }, null),
+    'context.original of a change that nobody sent': (legs, updatedAt) => (intent) => void intent('i', 'replace', { order: '5000' }, {}, { legs: [], original: { status: 'Live', updatedAt, filled: legs.map(() => 0), remaining: legs.map((l) => l.quantity), legs: bare(legs), material: terms } }, null, undefined, null),
     'context.listed.orders': (legs, updatedAt) => saved('target', { updatedAt }, { listed: { orders: [{ id: '5000', meaning: { ...terms, line: '', types: legs.map((l) => l.instrumentType), legs: bare(legs) }, filled: [] }], entries: [] } }),
     'context.listed.orders, as it was at first': (legs, updatedAt) => saved('target', { updatedAt }, { listed: { orders: [{ id: '5000', material: { ...terms, legs: bare(legs) }, filled: [] }], entries: [] } })
   }
@@ -3520,7 +3604,7 @@ describe('the first start after an upgrade: every place that said something of a
     ...Object.fromEntries(ROLES.map((role) => [`an order as ${role}`, saved(role, { quantity: 1 })])),
     ...Object.fromEntries(Object.entries(GROUP).map(([place, save]) => [`${place}, of its group`, save()])),
     ...Object.fromEntries(Object.entries(FILLS)),
-    'the order of a change that nobody sent': LEGS['context.original, sent or not']([STOCK])
+    'the order of a change that nobody sent': LEGS['context.original of a change that nobody sent']([STOCK])
   }
   for (const [place, save] of Object.entries(NAMED))
     it(`${place}: no agent changes or cancels it, nor one in its place, also after another restart`, async () => {

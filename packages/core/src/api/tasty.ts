@@ -10,6 +10,7 @@ import type {
   Position,
   Watchlist
 } from '../types'
+import { holdSecret } from '../blank'
 import { parseTickSizes } from '../orders'
 import { mapMarketMetricsResponse } from '../options/metrics'
 import type { MarketMetrics } from '../types'
@@ -60,6 +61,7 @@ export function mapPosition(d: any): Position {
   const unit = d['instrument-type'] === 'Equity' || d['instrument-type'] === 'Cryptocurrency'
   const gain = readNumber(d['realized-day-gain'])
   const effect = d['realized-day-gain-effect']
+  const gainDate = d['realized-day-gain-date'] ?? ''
   return {
     key: `${d['account-number']}|${symbol}`,
     accountNumber: d['account-number'],
@@ -71,6 +73,10 @@ export function mapPosition(d: any): Position {
     closePrice: readNumber(d['close-price']),
     multiplier: multiplier !== undefined && multiplier > 0 ? multiplier : unit ? 1 : undefined,
     realizedDayGain: gain === undefined || gain === 0 ? gain : effect === 'Debit' ? -gain : effect === 'Credit' ? gain : undefined,
+    realizedDayGainDate: gainDate === '' ? undefined : String(gainDate),
+    // Documented as the "cost basis for the unrealized day gain". Inferred from its samples, not documented:
+    // held overnight it is yesterday's close, bought today the price paid, and added to today a blend of the two.
+    dayOpenPrice: readNumber(d['average-daily-market-close-price']),
     createdAt: d['created-at'],
     updatedAt: time(d['updated-at']),
     ...(unread.length ? { [UNREAD]: unread } : {})
@@ -148,6 +154,7 @@ export function mapOrder(order: any): Order {
     underlying: words('underlying-symbol') ?? (text(legs[0]?.symbol) ? legs[0].symbol : ''),
     legs: legs.map((l) => mapLeg(l, type === 'Notional Market', cannot)),
     cancellable: d.cancellable === true,
+    ...(typeof d.cancellable === 'boolean' && { cancelSaid: { can: d.cancellable, status: words('status'), at: time(d['updated-at']) } }),
     editable: d.editable === true,
     complexOrderId: id('complex-order-id'),
     complexOrderTag: words('complex-order-tag'),
@@ -272,6 +279,15 @@ export class TastyApi {
     const r = await this.t.request('GET', `/accounts/${enc(acct)}/positions`)
     if (!Array.isArray(r?.data?.items)) throw new Error('Malformed positions response')
     return mapPositions(r.data.items)
+  }
+
+  /** The positions closed today, for what they realized. Display only: no decision to send may use this read. */
+  async closedPositions(acct: string): Promise<Position[]> {
+    const r = await this.t.request('GET', `/accounts/${enc(acct)}/positions`, { query: { 'include-closed-positions': true } })
+    if (!Array.isArray(r?.data?.items)) throw new Error('Malformed positions response')
+    const closed = (r.data.items as any[]).map(mapPosition).filter((p) => p.quantity === 0)
+    if (closed.some((p) => p.accountNumber !== acct)) throw new Error('positions of another account')
+    return closed
   }
 
   /**
@@ -417,6 +433,7 @@ export class TastyApi {
 
   async quoteToken(): Promise<{ token: string; url: string; level: string }> {
     const r = await this.t.request('GET', '/api-quote-tokens')
+    holdSecret('quote token', r.data.token)
     return { token: r.data.token, url: r.data['dxlink-url'], level: r.data.level }
   }
 

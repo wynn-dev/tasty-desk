@@ -2,6 +2,7 @@ import { BrowserWindow, screen, shell, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { EVT } from '@shared/ipc'
 import type { PanelSeed, WindowInit } from '@shared/types'
+import { devRendererUrl, isOwnPage } from './release'
 import { store, type LayoutProfile, type WindowRecord } from './settings'
 
 const DEFAULT_SEED: PanelSeed[] = [
@@ -234,12 +235,15 @@ export class WindowManager {
       if (/^https?:/.test(url)) void shell.openExternal(url)
       return { action: 'deny' }
     })
+    // The window shows the app's own page and never leaves it.
+    const dev = devRendererUrl()
+    const page = join(import.meta.dirname, '../renderer/index.html')
     win.webContents.on('will-navigate', (e, url) => {
-      if (!url.startsWith(process.env.ELECTRON_RENDERER_URL ?? 'file://')) e.preventDefault()
+      if (!isOwnPage(url, dev ?? page)) e.preventDefault()
     })
 
-    if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
-    else void win.loadFile(join(import.meta.dirname, '../renderer/index.html'))
+    if (dev) void win.loadURL(dev)
+    else void win.loadFile(page)
     return win
   }
 

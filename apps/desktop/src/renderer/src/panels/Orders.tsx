@@ -3,6 +3,7 @@ import { isDone, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText, w
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { contractOf, doubtText, orderListNotice, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
+import { commaRefused, parsePrice, plainText, USE_POINT } from '@tasty-desk/core/typed'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
@@ -13,9 +14,10 @@ import { AskDismiss } from '../components/AskDismiss'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
+import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtFill, fmtLeft, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
-import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings, useStatus } from '../store/app'
+import { linkTo, putIntent, useAccount, useIntents, useLacks, useOffline, useSettings, useStatus, useStop } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
 export interface OrdersParams extends BaseParams {
@@ -72,7 +74,8 @@ function arrange(box: HTMLElement) {
 function useNoChanges(): string | undefined {
   const readOnly = !!useSettings()?.readOnly
   const noModify = useLacks('modify')
-  return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : undefined
+  const offline = useOffline()
+  return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : offline
 }
 
 /**
@@ -98,6 +101,8 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   const [err, setErr] = useState<string | null>(null)
   const [change, setChange] = useState<OrderIntent | null>(null)
   const [busy, setBusy] = useState(false)
+  const offline = useOffline()
+  const stop = useStop(change ? [change.id] : [])
   const shown = withKnownEffect(o, useIntents().values())
   const prices = orderPrices(shown)
   const working = !isDone(o) && !replacedBy
@@ -131,7 +136,8 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   }, [editable, busy])
 
   const startEdit = () => {
-    setPrice(String((isStop ? o.stopTrigger : o.price) ?? ''))
+    const now = isStop ? o.stopTrigger : o.price
+    setPrice(now === undefined ? '' : plainText(now))
     setErr(null)
     setEditing(true)
   }
@@ -146,9 +152,11 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
 
   // Step 1: review the change on the server (a replace intent with its dry-run).
   const reviewChange = async () => {
-    const p = Number(price)
+    const p = parsePrice(price)
     if (busy) return
-    if (!price.trim() || !Number.isFinite(p) || p < 0) return setErr(`Enter a ${priceName}, for example ${fmtExact((isStop ? o.stopTrigger : o.price) ?? 1)}`)
+    if (commaRefused(price)) return setErr(USE_POINT)
+    // only a spread's net price can be zero
+    if (p === undefined || !Number.isFinite(p) || (p === 0 && (isStop || o.legs.length === 1))) return setErr(`Enter a ${priceName}, for example ${fmtExact((isStop ? o.stopTrigger : o.price) ?? 1)}`)
     setErr(null)
     setBusy(true)
     const token = ++reviewToken.current
@@ -219,14 +227,14 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
           change ? (
             <b className="frozen-price">{fmtExact(frozenPrice(change))}</b>
           ) : (
-            <input
+            <NumberField
               className="inline-num"
               autoFocus
               aria-label={`New ${priceName}`}
-              value={price}
+              text={price}
               readOnly={busy}
               aria-busy={busy}
-              onChange={(e) => (setPrice(e.target.value), setErr(null))}
+              onText={(text) => (setPrice(text), setErr(null))}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.repeat) void reviewChange()
                 if (e.key === 'Escape') discard()
@@ -270,8 +278,8 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
           <div className="price-change">
             <span className={err ? 'down' : 'muted'}>{err ?? `New ${priceName}. The order stays as it is until a reviewed change is sent.`}</span>
             <span className="change-actions">
-              <button className="small primary" disabled={busy} onClick={() => void reviewChange()}>
-                {busy ? 'Checking…' : 'Review'}
+              <button className="small primary" disabled={busy || !!offline} title={offline} onClick={() => void reviewChange()}>
+                {busy ? 'Checking…' : offline ? 'Offline' : 'Review'}
               </button>
               <button className="small ghost" onClick={discard}>
                 Discard
@@ -305,11 +313,11 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
               ))}
             </div>
             <span className="inline-confirm">
-              <ActButton className="small primary" disabled={busy} terms={intentTerms(change)} onAct={(terms) => void sendChange(terms)}>
-                Send change{change.env === 'production' ? ' · LIVE' : ''}
+              <ActButton className="small primary" disabled={busy || !!offline} title={offline} terms={intentTerms(change)} onAct={(terms) => void sendChange(terms)}>
+                {stop ? (offline ? 'Nothing sent yet…' : 'Sending…') : offline && !busy ? 'Offline' : `Send change${change.env === 'production' ? ' · LIVE' : ''}`}
               </ActButton>
-              <button className="small ghost" disabled={busy} onClick={discard}>
-                Discard
+              <button className="small ghost" disabled={busy && !stop} onClick={stop ?? discard}>
+                {stop ? 'Stop' : 'Discard'}
               </button>
             </span>
           </div>
@@ -340,6 +348,8 @@ function InFlight({ account }: { account?: string }) {
   /** the unknown order whose Dismiss was pressed */
   const [asking, setAsking] = useState<string>()
   const sending = useRef(false)
+  const offline = useOffline()
+  const stop = useStop(again ? [again.review.id] : [])
   /** `sending` for the dialog; not `busy`, which another row's Recheck clears when it ends */
   const [submitting, setSubmitting] = useState(false)
   const noChanges = useNoChanges()
@@ -453,7 +463,7 @@ function InFlight({ account }: { account?: string }) {
         </AskDismiss>
       )}
       {again && (
-        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} terms={intentTerms(again.review)} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
+        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} offline={offline} onStop={stop} terms={intentTerms(again.review)} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
           {again.review.summary.map((l, n) => (
             <p key={n}>{l}</p>
           ))}

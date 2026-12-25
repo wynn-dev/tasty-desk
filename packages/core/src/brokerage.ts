@@ -76,19 +76,23 @@ function ordersIn(d: any, acct: string, groups = false): Order[] {
 /**
  * The transport, handing over the orders or positions in every answer before
  * the caller gets it. `asking` is called as a request goes out, with whether it
- * only reads; what it returns gets the answer. Dry-runs create no order.
+ * only reads; what it returns gets the answer. Dry-runs create no order. The
+ * read of closed positions is for display only: no decision hears of it.
  */
 function watched(t: Transport, asking: (acct: string, what: string, reads: boolean) => (d: unknown) => void): Transport {
   return {
     request: async (method, path, opts) => {
       const [, acct, what] = /^\/accounts\/([^/]+)\/((?:complex-)?orders|positions)(?!.*\/dry-run$)/.exec(path) ?? []
-      const seen = acct && asking(decodeURIComponent(acct), what, method === 'GET')
+      const seen = acct && !opts?.query?.['include-closed-positions'] && asking(decodeURIComponent(acct), what, method === 'GET')
       const r: any = await t.request(method, path, opts)
       if (seen) seen(r?.data)
       return r
     },
     accessToken: () => t.accessToken(),
     prepareMutation: t.prepareMutation && (() => t.prepareMutation!()),
+    get retryAt() {
+      return t.retryAt
+    },
     close: () => t.close()
   }
 }
@@ -719,7 +723,7 @@ export class Brokerage {
     const r = await this.need(this.api).ordersSince(acct, easternDate())
     if (!r.complete) throw new Error(`Could not load every order for today: ${r.error ?? 'incomplete'}`)
     for (const o of r.orders) store.observeOrder(o, asOf, true)
-    return r.orders.map((o) => store.shown(o))
+    return r.orders.map((o) => store.inList(o))
   }
 
   // ------------------------------------------------------------ orders

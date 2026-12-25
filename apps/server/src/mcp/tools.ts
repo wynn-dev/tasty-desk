@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { canChangeOrder, executedLeg, filledOf, fillsCover, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core'
+import { closedToday, realizedToday } from '@tasty-desk/core/pnl'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import type {
   Account,
@@ -56,8 +57,8 @@ export interface AgentEngine {
   list(accountNumber?: string): OrderIntent[]
   /** server-side row (instrument types, legs) of this agent's intent */
   row(intentId: string): IntentRow | undefined
-  /** net premium in dollars, or why it cannot be valued (stale market quote, mixed units) */
-  premium(intentId: string): { premium: number; exits?: number[] } | { error: string }
+  /** net premium in dollars, or why it cannot be valued (mixed units, or no fresh quote of `quotes`, by streamer symbol) */
+  premium(intentId: string): { premium: number; exits?: number[] } | { error: string; quotes?: string[] }
   /** read-only (or similar) blocks trading right now */
   tradingBlocked(): string | undefined
   /** one owner approval per intent; a retry joins it */
@@ -263,6 +264,16 @@ function checkLimits(ctx: ToolContext, intentId: string): number {
   return v.premium
 }
 
+/**
+ * The same, after fetching the quotes the value lacks: an order that can fill at
+ * the market is valued there, and no app may be streaming its symbol.
+ */
+async function freshLimits(ctx: ToolContext, intentId: string): Promise<number> {
+  const v = ctx.engine().premium(intentId)
+  if ('error' in v && v.quotes) await ctx.quotes(v.quotes, 2000)
+  return checkLimits(ctx, intentId)
+}
+
 const FAILED = new Set(['refused', 'rejected', 'expired', 'denied'])
 
 /** A rejected cancel often means the order just finished: say what is known of it. */
@@ -320,7 +331,7 @@ async function sendIntent(
   if (intent.dispatch !== undefined || intent.review === 'expired' || intent.review === 'denied') return finish(intent)
   const blocked = e.tradingBlocked()
   if (blocked) throw new ToolError(blocked, 'denied')
-  const value = checkLimits(ctx, intent.id)
+  const value = await freshLimits(ctx, intent.id)
   if (ctx.settings().requireApproval && intent.review !== 'approved') {
     const row = e.row(intent.id)!
     const lines = [...intent.summary]
@@ -344,6 +355,8 @@ async function sendIntent(
       )
     )
     if (!ok) throw new ToolError('The owner rejected this action in Tasty Desk (or nobody answered in time).', 'rejected')
+    // The owner took their time: the send below decides on a quote that is fresh again.
+    await freshLimits(ctx, intent.id)
   }
   const res = await e.submit(
     { intentId: intent.id, accountNumber: a.accountNumber, expect: a.expect },
@@ -479,13 +492,14 @@ export const TOOLS: ToolDef[] = [
     name: 'get_balances',
     permission: 'account:read',
     title: 'Get balances',
-    description: 'Net liquidating value, cash and buying power for an account.',
+    description: 'Net liquidating value, cash and buying power for an account. "closedPositionsRealizedToday": what positions closed today realized, which get_positions does not list (null = not known).',
     input: z.object({ accountNumber }),
     readOnly: true,
     async run(ctx, a) {
       agentAccount(ctx, a.accountNumber)
       const snap = ctx.session().snapshot(a.accountNumber)
-      return { accountNumber: a.accountNumber, balances: snap.balances ?? null }
+      const closed = closedToday(snap.closedToday)
+      return { accountNumber: a.accountNumber, balances: snap.balances ?? null, closedPositionsRealizedToday: snap.closedToday && closed.known ? closed.gain : null }
     }
   }),
   tool({
@@ -512,7 +526,7 @@ export const TOOLS: ToolDef[] = [
           mark: m,
           marketValue: m !== undefined && p.multiplier !== undefined ? m * p.quantity * p.multiplier : undefined,
           unrealizedPnl: m !== undefined && p.multiplier !== undefined && p.averageOpenPrice !== undefined ? (m - p.averageOpenPrice) * p.quantity * p.multiplier : undefined,
-          realizedDayGain: p.realizedDayGain,
+          realizedDayGain: realizedToday(p),
           stale: p.stale
         }
       })
@@ -590,7 +604,7 @@ export const TOOLS: ToolDef[] = [
       const intent = await e.preview(a.order ? { accountNumber: a.accountNumber, operation: 'place', order: a.order, closes: a.closes } : { accountNumber: a.accountNumber, operation: 'bracket', bracket: a.bracket as BracketRequest, closes: a.closes })
       let agentLimits: { ok: boolean; netPremium?: number; cap?: number; reason?: string }
       try {
-        agentLimits = { ok: true, netPremium: checkLimits(ctx, intent.id), cap: ctx.settings().maxNotional }
+        agentLimits = { ok: true, netPremium: await freshLimits(ctx, intent.id), cap: ctx.settings().maxNotional }
       } catch (err) {
         agentLimits = { ok: false, reason: (err as Error).message, cap: ctx.settings().maxNotional }
       }
@@ -635,7 +649,7 @@ export const TOOLS: ToolDef[] = [
       const intent = await ctx.engine().preview({ accountNumber: acct, operation: 'replace', orderId, changes })
       let agentLimits: { ok: boolean; netPremium?: number; reason?: string }
       try {
-        agentLimits = { ok: true, netPremium: checkLimits(ctx, intent.id) }
+        agentLimits = { ok: true, netPremium: await freshLimits(ctx, intent.id) }
       } catch (err) {
         agentLimits = { ok: false, reason: (err as Error).message }
       }

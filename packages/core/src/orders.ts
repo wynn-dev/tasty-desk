@@ -111,6 +111,8 @@ export function roundToTick(price: number, tick = 0.01): number {
 
 const OPTION_TYPES = new Set<InstrumentType>(['Equity Option', 'Future Option'])
 const WHOLE_TYPES = new Set<InstrumentType>(['Equity Option', 'Future Option', 'Future'])
+/** Contracts trade whole; shares and coins also in parts. */
+export const needsWhole = (t: InstrumentType) => WHOLE_TYPES.has(t)
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
 
 /** Today's date in US/Eastern as YYYY-MM-DD (tastytrade's trading calendar). */

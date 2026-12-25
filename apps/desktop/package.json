@@ -25,6 +25,7 @@
     "ws": "8.23.1"
   },
   "devDependencies": {
+    "@electron/fuses": "1.8.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
@@ -38,6 +39,7 @@
     "electron-vite": "6.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-test-renderer": "19.3.1",
     "vite": "8.4.1"
   }
 }

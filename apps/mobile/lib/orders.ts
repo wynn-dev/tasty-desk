@@ -20,11 +20,11 @@ import { call, conn, getClient, onServer, signingClient, takeIntents } from './c
 import { account, accountLive, chooseAccount, everyOrder, ordersOf, positionQty } from './data'
 import { brackets, dropBracket, followBracket, judged, listedOf, recorded, saveBrackets } from './brackets'
 import { confirmTrade } from './device'
-import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome } from './intents'
+import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome, stateOf } from './intents'
 import { withGtd } from './gtd'
 import { createOrderFlow, isLostAnswer, type OrderApi, type OrderFlow } from './orderFlow'
 import { pinEffect } from './pricing'
-import { dropSent, isSent, noteNotSent, noteSent, saveSent, sent, sentTo } from './sent'
+import { dropSent, isSent, noteNotSent, noteSent, noteTold, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
 import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
 import { createStore } from './store'
@@ -426,6 +426,7 @@ export const recheck = async (i: OrderIntent) => putFrom(getClient(), await call
 export async function acknowledge(i: OrderIntent): Promise<void> {
   try {
     putFrom(getClient(), await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
+    noteTold(i.id, stateOf(i))
   } catch (e) {
     if (!(e instanceof RpcError) || e.code !== ERR.notFound) throw e
     letGo(i.id)

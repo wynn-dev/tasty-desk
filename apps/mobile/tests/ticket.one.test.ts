@@ -1,5 +1,6 @@
 import { expect, test } from 'one/test'
 import { exists, fixture, scrollTicket, shows, type, until } from './support/app'
+import { confirm } from './support/press'
 import { testServer } from './support/server'
 
 // Review first, then a send that spells out the order and is signed with the trade key.
@@ -32,7 +33,7 @@ test(
     expect(await app.getByTestId('ticket-send').count()).toBe(0)
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed again')
-    await app.getByTestId('ticket-send').tap()
+    await confirm(app, 'ticket-send')
     await until(app, () => shows(app, `Sent · order ${s.intents()[0].orderId}`)(), 'sent')
 
     // the server checked one trade-key signature and sent one order
@@ -77,7 +78,7 @@ test(
     console.log('send button:', JSON.stringify(sendText))
     expect(/BUY 1 JPM · LMT [\d.]+ · DAY · TP 400.00 GTC \/ SL 200.00 GTC · SIM/.test(sendText)).toBe(true)
     // Send is at the end of the review: this tap lands only if both came into view
-    await app.getByTestId('ticket-send').tap()
+    await confirm(app, 'ticket-send')
     await until(app, async () => s.intents()[0]?.dispatch === 'acknowledged', 'bracket sent')
   },
   { targets: ['ios'] }
@@ -131,8 +132,7 @@ test(
     // it asks first: nothing is on until the second tap
     await until(app, exists(app, 'readonly-confirm'), 'the question')
     expect(await app.getByText('READ-ONLY').count()).toBe(0)
-    await app.clock.advance(1000)
-    await app.getByTestId('readonly-confirm').tap()
+    await confirm(app, 'readonly-confirm')
     await until(app, async () => (await app.getByText('READ-ONLY').count()) > 0, 'read-only badge')
     await app.getByText('DONE').tap()
     await app.clock.advance(600)
@@ -144,7 +144,7 @@ test(
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'review passes in read-only')
     expect((await app.getByTestId('ticket-send').text()).includes('Trading disabled')).toBe(true)
-    await app.getByTestId('ticket-send').tap()
+    await confirm(app, 'ticket-send')
     await app.clock.advance(800)
     expect(s.audit(50).filter((a) => a.action === 'orders.submit').length).toBe(before)
 

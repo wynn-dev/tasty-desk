@@ -1,4 +1,5 @@
 // Helpers for driving the app in `one test --target ios`.
+import { spawnSync } from 'node:child_process'
 import { open } from 'one/test'
 
 type App = Awaited<ReturnType<typeof open>>
@@ -69,4 +70,12 @@ export async function refixture(app: App, params: Record<string, string>): Promi
     `refixture ${q}`
   )
   await app.clock.advance(500)
+}
+
+/** Open a link as iOS does from the Camera, a message or a web page: the app is running, and is not started again. */
+export function openLink(url: string): void {
+  const at = process.argv.indexOf('--device')
+  const device = process.env.TD_TEST_DEVICE ?? (at > 0 ? process.argv[at + 1] : undefined) ?? 'booted'
+  const r = spawnSync('xcrun', ['simctl', 'openurl', device, url], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`could not open ${url}: ${r.stderr || r.stdout}`)
 }

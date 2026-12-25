@@ -1,8 +1,9 @@
-import type { Account, AccountSnapshot, Balances, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
+import type { Account, AccountSnapshot, Balances, ClosedGain, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
 import { executedLeg, executedOf, filledOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, sameAction, sameLeg, workingRank, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
+import { newYorkDate, realizedToday } from './pnl'
 import { PROGRESS, UNREAD, unreadOf } from './unread'
 
 /** Keep terminal orders this long, and at most this many. */
@@ -212,11 +213,23 @@ class OrderMemory implements OrderBook {
 export const doubtOf = (o: Order): string | undefined => o.uncertain || (!o.legs.length ? 'legs unknown' : o.legs.some((l) => !l.action || !l.symbol) ? "a leg's action or symbol is not known" : undefined)
 
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
-function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, ...o }: Order): Order {
+function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, cancelSaid: _c, ...o }: Order): Order {
   const uncertain = doubtOf(o)
   if (uncertain) o.uncertain = uncertain
   const status = orderStatus(o) as Order['status']
   return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }
+}
+
+/**
+ * An order in the list that the apps and the agents get. One that has not ended
+ * keeps its Cancel unless tastytrade said that it can't be cancelled: leaving
+ * that out is no such report, and a no to one status (`Cancel Requested`) is none
+ * to the next. What is decided before a send goes by the report itself.
+ */
+function inList(o: Order): Order {
+  const s = shown(o)
+  const no = o.cancelSaid?.can === false && o.cancelSaid.status === o.status
+  return isDone(s) ? s : { ...s, cancellable: !no }
 }
 
 /** Do two versions of an order show the same status and the same fills? */
@@ -358,6 +371,19 @@ export class AccountStore {
   private doubts = new Map<string, Doubt>()
   /** the latest fill heard of in each symbol, and the order it was of */
   private lastFills = new Map<string, { order: string; at: number }>()
+  /**
+   * What closed positions realized, by symbol, for the day's P/L only: nothing
+   * that decides on a send reads it, and it changes nothing of `positions`.
+   * `heard`: markSeq when the stream said it; undefined: it is from a read.
+   */
+  private closed = new Map<string, ClosedGain & { updatedAt?: number; heard?: number }>()
+  /** markSeq when the last good read of them was asked for, and when one may last have been missed */
+  private closedRead = 0
+  private closedMissed = 0
+  private closedDue = false
+  private closedReading = false
+  private closedFails = 0
+  private closedRetry: ReturnType<typeof setTimeout> | undefined
   private nextReread: { at: number; timer: ReturnType<typeof setTimeout> } | undefined
   private rereading = false
   /** reads since the last doubt that did not settle everything */
@@ -462,6 +488,7 @@ export class AccountStore {
       const buffered = this.buffer
       this.buffer = null
       this.install(balances, positions, orders.orders, asOf)
+      void this.readClosed()
       // Conflicts seen before this snapshot was requested are settled by it.
       for (const [k, at] of this.conflicts) if (at <= started) this.conflicts.delete(k)
       // Stream messages that arrived while REST was in flight were applied
@@ -585,11 +612,79 @@ export class AccountStore {
       next.set(p.key, p[UNREAD] ? cannotRead(p, prev) : { ...p, updatedAt: p.updatedAt ?? prev?.updatedAt })
       if (p[UNREAD] && !this.doubts.has(p.symbol)) this.doubtPosition(p.symbol, { by: p.updatedAt })
     }
+    let gone = [...this.positions].some(([key, p]) => p.quantity !== 0 && !next.has(key))
     this.positions = next
     for (const [symbol, d] of this.doubts) {
       if (d.mark > asOf || stays.has(symbol) || next.get(`${this.accountNumber}|${symbol}`)?.[UNREAD] || positionIn(positions, symbol) === undefined) continue
       const at = positions.find((p) => p.symbol === symbol)?.updatedAt
-      if (at === undefined || at >= (d.filledAt ?? 0) || Date.now() - d.heard > POSITION_LAG_MS) this.doubts.delete(symbol)
+      if (at === undefined || at >= (d.filledAt ?? 0) || Date.now() - d.heard > POSITION_LAG_MS) {
+        this.doubts.delete(symbol)
+        // Opened and closed again between two reads, it was never here to be gone.
+        gone ||= !this.quantityOf(symbol)
+      }
+    }
+    if (gone) {
+      this.closedMissed = ++this.markSeq
+      void this.readClosed()
+    }
+  }
+
+  /** Read what the closed positions realized, again until it works. Nothing waits for it. */
+  private async readClosed(): Promise<void> {
+    this.closedDue = true
+    if (this.closedReading || this.disposed) return
+    clearTimeout(this.closedRetry)
+    this.closedReading = true
+    let read = true
+    while (read && this.closedDue && !this.disposed) {
+      this.closedDue = false
+      const asOf = ++this.markSeq
+      try {
+        // Asking before tastytrade's Retry-After is over would only make the account's own reads wait longer.
+        if (Date.now() < (this.api.t.retryAt ?? 0)) throw new Error('Too many requests')
+        const closed = await this.api.closedPositions(this.accountNumber)
+        if (!this.disposed) this.installClosed(closed, asOf)
+      } catch {
+        read = false
+      }
+    }
+    this.closedReading = false
+    if (this.disposed) return
+    if (read) this.closedFails = 0
+    else {
+      if (this.closedRead > this.closedMissed) {
+        this.closedMissed = ++this.markSeq
+        this.emit()
+      }
+      const wait = Math.min(REREAD_MS[0] * 2 ** this.closedFails++, REREAD_MS[1])
+      this.closedRetry = setTimeout(() => void this.readClosed(), Math.max(wait, (this.api.t.retryAt ?? 0) - Date.now()))
+    }
+  }
+
+  private installClosed(positions: Position[], asOf: number) {
+    const before = JSON.stringify(this.closedToday())
+    // The stream may be ahead of the read: what it said stays unless the read is as new.
+    const next = new Map([...this.closed].filter(([, c]) => c.heard && realizedToday(c) !== 0))
+    for (const p of positions) {
+      const said = next.get(p.symbol)
+      if (!said || (said.heard! < asOf && !((p.updatedAt ?? Infinity) < (said.updatedAt ?? 0)))) next.set(p.symbol, this.closedGain(p))
+    }
+    this.closed = next
+    this.closedRead = asOf
+    if (JSON.stringify(this.closedToday()) !== before) this.emit()
+  }
+
+  private closedGain(p: Position, heard?: number) {
+    const realizedDayGainDate = p.realizedDayGainDate ?? newYorkDate(p.updatedAt ?? Date.now())
+    return { symbol: p.symbol, realizedDayGain: p[UNREAD] ? undefined : p.realizedDayGain, realizedDayGainDate, updatedAt: p.updatedAt, heard }
+  }
+
+  /** One that is held again counts in its position. */
+  private closedToday(): AccountSnapshot['closedToday'] {
+    const gains = [...this.closed.values()].filter((c) => realizedToday(c) !== 0 && !this.quantityOf(c.symbol))
+    return {
+      gains: gains.map(({ symbol, realizedDayGain, realizedDayGainDate }) => ({ symbol, realizedDayGain, realizedDayGainDate })),
+      complete: this.closedRead > this.closedMissed
     }
   }
 
@@ -774,7 +869,11 @@ export class AccountStore {
         if (p.quantity === 0) {
           this.tombstones.set(p.key, { at: Date.now(), version: p.updatedAt })
           says(0)
-          return this.positions.delete(p.key)
+          const known = this.closed.get(p.symbol)
+          const newer = !((p.updatedAt ?? Infinity) < (known?.updatedAt ?? 0))
+          if (newer) this.closed.set(p.symbol, this.closedGain(p, ++this.markSeq))
+          void this.readClosed()
+          return this.positions.delete(p.key) || newer
         }
         const t = this.tombstones.get(p.key)
         if (t && Date.now() - t.at <= TOMBSTONE_MS && (p.updatedAt === undefined || t.version === undefined)) {
@@ -902,6 +1001,12 @@ export class AccountStore {
     const early = tied && source === 'rest' && asOf < (this.readAt.get(o.id) ?? 0)
     const take = !prev || clears || (o.status !== prev.status || !short === !wasShort ? verdict === 'take' && !early : !short)
     let merged = take ? o : withFacts(prev, o)
+    // Goes by its own date: a late report can be the last that has it, and one that isn't taken the newest.
+    const was = prev?.cancelSaid
+    const now = o.cancelSaid
+    const newer = !was || (was.at !== undefined && now?.at !== undefined && was.at !== now.at ? now.at > was.at : verdict === 'take' && !early)
+    const cancelSaid = now && !late && newer ? now : was
+    if (merged.cancelSaid !== cancelSaid) merged = { ...merged, cancelSaid }
     const behind = past && source === 'rest' && prev && !isTerminal(prev.status) ? unlike(prev, o) : undefined
     // The report that has the legs stays the record. What a later one says otherwise is named: a cancel's review compares this text.
     const later = prev && !past && !take ? (Object.keys(TERMS) as (keyof typeof TERMS)[]).filter((f) => (o[f] ?? prev[f]) !== prev[f]).map((f) => `, and ${TERMS[f]} is ${o[f]} in the last one`) : []
@@ -967,7 +1072,7 @@ export class AccountStore {
     this.onOrder?.(merged, source)
     if (omitted && clears) this.onList?.(this.known(merged))
     // Heard again and the same: nobody is sent that a second time.
-    return list && (grew || !listed || JSON.stringify(shown(merged)) !== JSON.stringify(shown(listed)))
+    return list && (grew || !listed || JSON.stringify(inList(merged)) !== JSON.stringify(inList(listed)))
   }
 
   /** An order returned by an HTTP call (submit/replace/cancel ack). Never overrides newer stream state. */
@@ -1069,7 +1174,8 @@ export class AccountStore {
       balances: this.balances,
       // One never read yet has nothing to show.
       positions: [...this.positions.values()].filter((p) => p.quantity !== 0).map((p) => (doubts.has(p.symbol) ? { ...p, stale: true } : p)),
-      orders: orders.map((o) => shown(this.known(o))),
+      closedToday: this.closedToday(),
+      orders: orders.map((o) => inList(this.known(o))),
       epoch: this.epoch || undefined,
       seq: this.seq,
       generation: this.generation,
@@ -1132,6 +1238,11 @@ export class AccountStore {
     return shown(this.record(o))
   }
 
+  /** The same, as the list has it. */
+  inList(o: Order): Order {
+    return inList(this.record(o))
+  }
+
   order(id: string): Order | undefined {
     const o = this.orders.get(id)
     return o && this.known(o)
@@ -1186,6 +1297,7 @@ export class AccountStore {
     this.disposed = true
     if (this.emitTimer) clearTimeout(this.emitTimer)
     clearTimeout(this.nextReread?.timer)
+    clearTimeout(this.closedRetry)
   }
 }
 

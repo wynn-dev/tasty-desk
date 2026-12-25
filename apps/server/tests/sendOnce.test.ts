@@ -54,7 +54,7 @@ describe('a mutation is on the wire at most once', () => {
       await t.request('GET', '/warm')
       await t.request('GET', '/warm')
       // Reads share one connection, so there is a pooled socket to go wrong.
-      expect(requests.map((r) => r.socket)).toEqual([1, 1, 1])
+      expect(requests.map((r) => r.socket)).toEqual([1, 2, 2])
 
       const err = await t.request(method, path, { body, prepared: true }).catch((e) => e)
       expect(mutations().map((r) => r.method)).toEqual([method])

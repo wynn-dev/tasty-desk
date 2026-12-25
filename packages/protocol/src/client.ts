@@ -1,5 +1,6 @@
 import { isTerminal } from '@tasty-desk/core/orderStatus'
-import { INTENT_OUTCOMES, type AgentApproval, type ConnectionStatus, type DeviceInfo, type OrderIntent, type QuoteBatch } from '@tasty-desk/core/types'
+import { candleKey } from '@tasty-desk/core/quoteCodec'
+import { INTENT_OUTCOMES, type AgentApproval, type CandleUpdate, type ConnectionStatus, type DeviceInfo, type OrderIntent, type QuoteBatch } from '@tasty-desk/core/types'
 import { decodeFrame } from './binary'
 import { approvalContent, intentContent, tradeConfirmPayload, type ConfirmedContent, type TradeConfirmer } from './confirm'
 import { challengePayload, randomBase64Url, toBase64Url, type DeviceSigner } from './crypto'
@@ -91,7 +92,19 @@ export interface OrderCallOptions {
    * first attempt is the caller's own decision.
    */
   beforeRetry?: () => void
+  /**
+   * Called with a way to give up once an attempt surely came back unsent, and
+   * with nothing when that ends: an attempt was lost and may have been acted
+   * on, or the call is over. It stays while further attempts are under way.
+   * Once given up nothing is tried again: the attempt under way is the last,
+   * and if that one is lost the outcome is unknown (`connection_lost`).
+   */
+  onHeld?: (stop?: () => void) => void
 }
+
+/** Why a send the user gave up while it was held ended. */
+export const STOPPED = 'Stopped. Nothing was sent.'
+const STOPPED_LATE = 'Stopped, but the last try may have gone out before that: its answer was lost. It is never sent again. What became of it is being checked.'
 
 type Events = EventMap & {
   state: { state: ClientState; error?: string; closeCode?: number }
@@ -114,6 +127,26 @@ interface Pending {
 const OPEN = 1
 /** most symbols the server takes in one `market.metrics.sub` */
 const METRICS_BATCH = 100
+/**
+ * How a silent connection is noticed: a ping goes out this often, and any
+ * message counts as an answer. When this many in a row brought nothing, and
+ * the first of them has had 12 s, the connection is dead: 12 to 15 s after the
+ * last message. That leaves room for 3 s round trips, a server waiting 5 s for
+ * its database, and 9 s of one long message (nothing else gets through then).
+ */
+const PING_MS = 3000
+const PINGS_UNHEARD = 4
+/**
+ * Any message can be too long for that on a slow line, and it is asked for
+ * again after each reconnect. So that this ends, a connection dropped for its
+ * silence lets the next one be silent twice as long, up to this many pings
+ * (192 to 195 s). Back to normal after CALM_PINGS answered in a row (30 s: by
+ * then what was asked for on connecting has arrived or timed out).
+ */
+const MAX_PINGS_UNHEARD = 64
+const CALM_PINGS = 10
+/** Its answer can be some megabytes, like a chart's history: these two may take until they time out without a drop. */
+const LONG_ANSWER = 'chain.get'
 
 /**
  * Typed client for a Tasty Desk server, shared by the desktop app and (later)
@@ -135,8 +168,14 @@ export class TastyDeskClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  private lastRx = 0
-  private heartbeatMs = 15_000
+  /** pings sent since the last message arrived */
+  private unheard = 0
+  /** requests with a lower id went out before the first of those pings */
+  private silentFrom = 0
+  /** pings that may go unheard before this connection counts as dead */
+  private allowed = PINGS_UNHEARD
+  /** chart histories asked for on this connection that have not arrived, by candle key */
+  private histories = new Map<string, { id: number; until: number }>()
   private _state: ClientState = 'idle'
   private _error: string | undefined
   private _server: ServerInfo | null = null
@@ -279,13 +318,11 @@ export class TastyDeskClient {
       this.closeSocket(CLOSE.timeout, 'handshake timeout')
       this.onDropped(CLOSE.timeout, 'Timed out connecting to the server')
     }, 30_000)
-    this.lastRx = Date.now()
     ws.onopen = () => {
-      this.lastRx = Date.now()
       this.setState('authenticating')
     }
     ws.onmessage = (ev) => {
-      this.lastRx = Date.now()
+      this.unheard = 0
       if (typeof ev.data === 'string') {
         let msg: ServerMsg
         try {
@@ -364,15 +401,37 @@ export class TastyDeskClient {
 
   private startHeartbeat() {
     this.stopConnectionTimers()
+    this.unheard = 0
+    this.histories.clear()
+    let calm = 0
+    let last = Date.now()
     this.heartbeatTimer = setInterval(() => {
-      if (Date.now() - this.lastRx > this.heartbeatMs * 2.5) {
+      // Late: the device slept or the app was suspended or busy. That was not the server's silence, so check afresh.
+      if (Date.now() - last > PING_MS * 2) this.unheard = 0
+      last = Date.now()
+      calm = this.unheard > 1 ? 0 : calm + 1
+      if (calm >= CALM_PINGS) this.allowed = PINGS_UNHEARD
+      if (this.unheard >= this.allowed && !this.awaitsLongAnswer()) {
+        this.allowed = Math.min(this.unheard * 2, MAX_PINGS_UNHEARD)
         this.opts.log?.('server went quiet; reconnecting')
         this.closeSocket(CLOSE.timeout, 'heartbeat timeout')
         this.onDropped(CLOSE.timeout, 'Server stopped responding')
         return
       }
+      if (this.unheard++ === 0) this.silentFrom = this.nextId
       this.send({ t: 'ping', ts: Date.now() })
-    }, this.heartbeatMs)
+    }, PING_MS)
+  }
+
+  /**
+   * An option chain or a chart's history may be what keeps the line busy (until it times out).
+   * Only one asked for before the silence: the server answers a ping at once,
+   * so on a working line that answer comes ahead of anything asked for later.
+   */
+  private awaitsLongAnswer() {
+    for (const [id, p] of this.pending) if (id < this.silentFrom && p.method === LONG_ANSWER) return true
+    for (const h of this.histories.values()) if (h.id < this.silentFrom && Date.now() < h.until) return true
+    return false
   }
 
   private stopConnectionTimers() {
@@ -392,7 +451,6 @@ export class TastyDeskClient {
         this._device = msg.device
         this._features = Array.isArray(msg.features) ? msg.features : []
         this._status = msg.status
-        this.heartbeatMs = Math.max(1000, msg.heartbeatMs || 15_000)
         this.attempt = 0
         this.startHeartbeat()
         this.setState('ready')
@@ -428,6 +486,7 @@ export class TastyDeskClient {
         if (msg.name === 'status') this._status = msg.data as ConnectionStatus
         if (msg.name === 'device') this._device = msg.data as DeviceInfo
         if (msg.name === 'intent') this.noteIntent(msg.data as OrderIntent)
+        if (msg.name === 'candles' && (msg.data as CandleUpdate).snapshot) this.histories.delete((msg.data as CandleUpdate).key)
         this.emit(msg.name, msg.data as never)
         return
       }
@@ -559,6 +618,8 @@ export class TastyDeskClient {
   /** Resolve when the client is ready again, or reject after `ms`. */
   private whenReady(ms: number): Promise<void> {
     if (this._state === 'ready') return Promise.resolve()
+    // closed since the last attempt: no state is still to come
+    if (this.stopped) return Promise.reject(new RpcError(ERR.connectionLost, 'The connection to the server is gone'))
     return new Promise((resolve, reject) => {
       const off = this.on('state', ({ state }) => {
         if (state === 'ready') {
@@ -592,22 +653,42 @@ export class TastyDeskClient {
   private async submitCall(params: SubmitParams, opts: OrderCallOptions = {}): Promise<OrderIntent> {
     const deadline = Date.now() + (this.opts.orderRetryMs ?? 60_000)
     let maybeSent = false
+    let held = false
+    let gaveUp = false
+    let stop = () => {}
+    const stopping = new Promise<void>((resolve) => {
+      stop = () => {
+        gaveUp = true
+        resolve()
+      }
+    })
+    const hold = (now: boolean) => {
+      if (now === held) return
+      held = now
+      opts.onHeld?.(now ? stop : undefined)
+    }
     for (let attempt = 0; ; attempt++) {
       let calling = false
       try {
         if (attempt > 0) {
-          await this.whenReady(Math.max(0, deadline - Date.now()))
+          await Promise.race([this.whenReady(Math.max(0, deadline - Date.now())), stopping])
+          if (gaveUp) throw new RpcError(ERR.notConnected, STOPPED)
           // Still allowed to act (e.g. the app was not locked meanwhile)? Throws to stop.
           opts.beforeRetry?.()
         }
         calling = true
-        return await this.call('orders.submit', params)
+        const answer = await this.call('orders.submit', params)
+        hold(false)
+        return answer
       } catch (e) {
         const code = e instanceof RpcError ? e.code : ''
         const lost = code === ERR.connectionLost || code === ERR.timeout
         if (lost && calling) maybeSent = true
         const retryable = lost || code === ERR.notConnected
-        if (!retryable || Date.now() >= deadline || this.stopped) {
+        const givenUp = gaveUp && retryable
+        if (givenUp || !retryable || Date.now() >= deadline || this.stopped) {
+          hold(false)
+          if (givenUp) throw maybeSent ? new RpcError(ERR.connectionLost, STOPPED_LATE) : new RpcError(ERR.notConnected, STOPPED)
           if (maybeSent)
             throw new RpcError(
               ERR.connectionLost,
@@ -617,6 +698,7 @@ export class TastyDeskClient {
           if (lost || (retryable && this.state !== 'ready')) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
           throw e
         }
+        hold(!maybeSent)
         this.opts.log?.(`orders.submit: ${code}; retrying with the same id`)
         if (code === ERR.notConnected) await new Promise((r) => setTimeout(r, 250))
       }
@@ -732,7 +814,7 @@ export class TastyDeskClient {
       return
     }
     this.candleSubs.set(key, { symbol, period, fromTime, rth, count: 1 })
-    this.notify('candles.sub', { symbol, period, fromTime, rth })
+    this.askCandles({ symbol, period, fromTime, rth })
   }
 
   /**
@@ -744,7 +826,14 @@ export class TastyDeskClient {
     const cur = this.candleSubs.get(`${symbol}|${period}|${rth}`)
     if (!cur || !(fromTime < cur.fromTime - 60_000)) return
     cur.fromTime = fromTime
-    this.notify('candles.sub', { symbol, period, fromTime, rth, extend: true })
+    this.askCandles({ symbol, period, fromTime, rth, extend: true })
+  }
+
+  /** The history arrives as a `candles` event, not as the answer to a call. */
+  private askCandles(p: Params<'candles.sub'>) {
+    if (this._state !== 'ready') return
+    this.histories.set(candleKey(p.symbol, p.period, p.rth), { id: this.nextId++, until: Date.now() + (this.opts.timeoutMs ?? 30_000) })
+    this.notify('candles.sub', p)
   }
 
   unsubscribeCandles(symbol: string, period: string, rth: boolean) {
@@ -851,7 +940,7 @@ export class TastyDeskClient {
   private replaySubscriptions() {
     // Set-based, batched and acknowledged (a 6,000-symbol replay is 6 requests).
     this.sendBatched('quotes.sub', [...this.quoteSubs.keys()])
-    for (const c of this.candleSubs.values()) this.notify('candles.sub', { symbol: c.symbol, period: c.period, fromTime: c.fromTime, rth: c.rth })
+    for (const c of this.candleSubs.values()) this.askCandles({ symbol: c.symbol, period: c.period, fromTime: c.fromTime, rth: c.rth })
     for (const s of this.tsSubs.keys()) this.notify('ts.sub', { symbol: s })
     this.subMetrics([...this.metricsSubs.keys()])
     for (const s of this.surfaceSubs.keys()) this.subSurface(s)

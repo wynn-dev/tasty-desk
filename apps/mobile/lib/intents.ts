@@ -8,7 +8,7 @@ import { plainWords } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
 import { isFollowed } from './brackets'
-import { dropSent, heardEarlier, isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
+import { dropSent, heardEarlier, isSent, leaveSent, noteTold, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
 
 /** Newest first. */
@@ -111,6 +111,31 @@ const isMine = (i: OrderIntent, deviceId: string | undefined) => (i.principal.ki
 export const unanswered = (sends: SentAction[], known: OrderIntent[], serverId: string | undefined, env: string | undefined) =>
   sentTo(sends, serverId, env).filter((a) => !a.settledAt && sentEarlier(a.id) && !known.some((i) => i.id === a.id))
 
+/** What is known of a send, as far as having seen it goes: another outcome is news again. */
+export const stateOf = (i: OrderIntent) => (i.gone ? 'gone' : i.outcome === 'pending' ? 'pending' : unresolved(i) || i.outcome === 'reviewed' ? 'unknown' : [i.outcome, i.broker?.cancelResult].filter(Boolean).join(' '))
+
+export interface Untold {
+  sent: SentAction
+  /** as this server has it; undefined: it has not said yet */
+  intent?: OrderIntent
+  /** to note once it was closed (`noteTold`) */
+  state: string
+}
+
+/**
+ * The sends of this server that no open screen follows, whose result is not known or was never seen. The same ones
+ * Orders has a notice of, until what is known of them now was closed. `lost`: those the server has no record of.
+ */
+export const untold = (sends: SentAction[], known: OrderIntent[], lost: readonly string[], serverId: string | undefined, env: string | undefined, deviceId: string | undefined): Untold[] =>
+  sentTo(sends, serverId, env).flatMap((a) => {
+    const intent = known.find((i) => i.id === a.id)
+    if (!sentEarlier(a.id) || (intent ? !isOpen(intent, deviceId) : a.settledAt)) return []
+    const state = intent ? stateOf(intent) : a.notSent ? 'refused' : lost.includes(a.id) ? 'gone' : 'unknown'
+    // not heard from the server since the restart, or it is still sending what was closed as unknown: that is no news
+    const old = (!intent && a.told && state !== 'gone') || (a.told === 'unknown' && state === 'pending')
+    return old || a.told === state ? [] : [{ sent: a, intent, state }]
+  })
+
 /** Its result can still change by itself: not known yet, or a cancel tastytrade has only been asked for. */
 const waiting = (i: OrderIntent) => unresolved(i) || i.outcome === 'reviewed' || (i.operation === 'cancel' && i.outcome === 'accepted' && (i.broker?.cancelResult ?? 'requested') === 'requested')
 
@@ -145,6 +170,8 @@ export function sendSeen(id: string, notSent: boolean) {
   const i = intents.get().find((x) => x.id === id)
   const over = i && (failed(i) || (i.outcome === 'accepted' && i.operation !== 'cancel')) && !exceptional(i)
   if (i && i.outcome !== 'reviewed' ? over : notSent) dropSent(id)
+  // it keeps its notice in Orders, but a restart is no reason to say it on every screen again
+  else if (i && !waiting(i)) noteTold(id, stateOf(i))
 }
 
 /** What stays saved, now that this server's intents are `known`. A cancel of this phone's own with a result nobody dismissed is saved again if it was not. */

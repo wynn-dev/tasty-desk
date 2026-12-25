@@ -16,12 +16,12 @@ import { sheetRoom } from '../lib/layout'
 import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
-import { parsePrice } from '../lib/priceText'
+import { commaRefused, parsePrice, USE_POINT } from '../lib/priceText'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
 import { changeHeadline, orderPrice, orderWords, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
-import { stepOf } from '../lib/ticks'
+import { stepOf, tickAt } from '../lib/ticks'
 import { pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
 import { EnvTag } from './bits'
@@ -40,11 +40,11 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const o = live ?? order
   const old = orderPrice(o)
   const [text, setText] = useState(String(price ?? old ?? ''))
-  const next = parsePrice(text) ?? NaN
   const working = useOrders().working.some((x) => x === live)
   // an order does not carry its tick: no stepping until the server has said it
   const inst = order.legs[0] && namedLeg(order.legs[0]) ? order.legs[0] : undefined
   const table = useTicks([inst])
+  const next = parsePrice(text, (p) => inst && tickAt(inst, p, table)) ?? NaN
   const sending = phase.kind === 'sending'
   const shape = useStore(windowShape)
 
@@ -66,6 +66,8 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const shown = canSend(phase) || sending ? phase.intent : undefined
   // From the review on, everything here is what the server stored: this phone's copy of the order can be behind it.
   const stored = shown ?? (phase.kind === 'sent' ? phase.intent : undefined)
+  // until there is a review, what keeps it off comes first
+  const why = (stored ? undefined : gate.previewReason) ?? gate.modifyReason
 
   // with large text the box takes a line of its own, and the steps stand under it, both whole
   const large = useTextScale() > 1.3
@@ -104,13 +106,14 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
                     +{up ? exactPx(up.by) : ''}
                   </button>
                 </div>
+                {commaRefused(text, next) ? <span className="down">{USE_POINT}</span> : null}
               </>
             )}
             {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="down">{plainWords(m)}</span>) : null}
             {'note' in phase && phase.note ? <span className="accent">{plainWords(phase.note)}</span> : null}
             {!working && phase.kind !== 'sent' ? <span className="accent">This order is no longer working.</span> : null}
-            {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
-            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" text={changeHeadline(phase.intent)} /> : null}
+            {why ? <span className="bannerWarn">{why}</span> : null}
+            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" sheets={1} text={changeHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="change-keep">
                 {phase.kind === 'sent' ? 'Close' : shown ? 'Do not change' : `Keep ${exactPx(old)}`}

@@ -1,15 +1,27 @@
-// Prices typed into a field. In many regions the iPhone's number pad types a
-// comma as the decimal sign, so a comma is one: 684,95 is 684.95, never 68495.
-// The field shows the point (`priceText`), so what is read is what is shown.
+// Prices and quantities typed into a field: read by the same rules as on the Mac.
+import { parsePrice as parseTyped, pricePoint } from '@tasty-desk/core/typed'
 
-export const priceText = (typed: string): string => typed.replace(/,/g, '.')
+export { parseWhole as parseQuantity, USE_POINT } from '@tasty-desk/core/typed'
 
-/** Blank is undefined. Text that is not one plain price is NaN, which every check refuses: never a guess. */
-export function parsePrice(typed: string): number | undefined {
-  const s = priceText(typed).trim()
-  if (s === '') return undefined
-  return /^(\d+\.?\d*|\.\d+)$/.test(s) ? Number(s) : NaN
+/** A step of 0.001, 0.0005, 0.125 …: such a price really has three decimals. */
+const thirdDecimal = (step: number) => Math.abs(step * 100 - Math.round(step * 100)) > 1e-9
+/** A whole number of steps, but for the noise of floating point. */
+const onStep = (price: number, step: number) => Math.abs(price - Math.round(price / step) * step) < 1e-9
+
+/**
+ * A price, read as on the Mac: 1,234 can also mean 1234, so it is refused (NaN).
+ * But many regions' number pads have no point, only the comma. So it is the
+ * decimal 1.234 where the instrument's price step (`stepAt`, undefined while not
+ * known) has that many decimals and 1.234 is on it: some futures, and stocks
+ * under a dollar.
+ */
+export function parsePrice(typed: string, stepAt: (price: number) => number | undefined): number | undefined {
+  const v = parseTyped(typed)
+  if (!Number.isNaN(v) || !/^\s*\d*,\d{3}\s*$/.test(typed)) return v
+  const decimal = Number(pricePoint(typed))
+  const step = stepAt(decimal)
+  return step !== undefined && thirdDecimal(step) && onStep(decimal, step) ? decimal : NaN
 }
 
-/** Whole numbers only; anything else is 0, which the ticket refuses. */
-export const parseQuantity = (typed: string): number => (/^\d+$/.test(typed.trim()) ? Number(typed) : 0)
+/** Refused because of its comma. A comma alone is only the start of one. */
+export const commaRefused = (typed: string, price: number | undefined): boolean => Number.isNaN(price) && typed.includes(',') && typed.trim() !== ','

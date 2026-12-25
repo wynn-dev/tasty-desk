@@ -70,6 +70,9 @@ class FakeStore {
   shown(o: Order) {
     return this.recordOf(o.id) ?? o
   }
+  inList(o: Order) {
+    return this.shown(o)
+  }
   lineage(id: string): Map<string, Order | undefined> {
     const o = this.recordOf(id)
     return new Map([[id, o], ...(o?.replacesOrderId ? this.lineage(o.replacesOrderId) : [])])
@@ -242,8 +245,8 @@ export interface Fixture {
   gen: { value: number }
   /** Nothing is known of an order any more, nor saved. */
   forget(id: unknown): void
-  /** a new engine on the same database (a server restart) */
-  restart(): OrderEngine
+  /** a new engine on the same database (a server restart), or on it opened again; that one keeps disk space for cancels */
+  restart(reopened?: Store): OrderEngine
   close(): void
 }
 
@@ -269,10 +272,10 @@ export function fixture(reconcile = { fastMs: 30, slowMs: 200, fastForMs: 5000 }
   const quotes = new Map<string, ExecutableQuote>()
   const gen = { value: 1 }
   const engines: OrderEngine[] = []
-  const make = () => {
+  const make = (reopened?: Store) => {
     const port = watched(broker, (acct, orders) => e.onOrders(acct, orders))
     const e: OrderEngine = new OrderEngine({
-      intents: new IntentStore(store.db),
+      intents: new IntentStore((reopened ?? store).db, reopened?.reserve),
       env: 'mock',
       broker: () => ({ port, gen: gen.value }),
       quotes: { executable: (s, side) => quotes.get(`${s}:${side}`) ?? { reason: 'missing' }, snapshotQuotes: async () => new Map() },
@@ -280,6 +283,7 @@ export function fixture(reconcile = { fastMs: 30, slowMs: 200, fastForMs: 5000 }
         if (readOnly.on) throw new Error('Read-only mode is on.')
       },
       publish: (v) => published.push(v),
+      mayTrade: () => true,
       alarm: (a) => alarms.push(a),
       audit: (r) => audits.push(r),
       reconcile

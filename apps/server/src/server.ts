@@ -2,7 +2,7 @@ import type { Server, ServerWebSocket } from 'bun'
 import { rmSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
-import type { MarketSink } from '@tasty-desk/core'
+import { blankSecrets, type MarketSink } from '@tasty-desk/core'
 import type {
   BracketRequest,
   CandleUpdate,
@@ -60,7 +60,7 @@ import {
 import { METRICS_SYMBOL_RE, MetricsService, type MetricsSubscriber } from './analytics/metrics'
 import { SurfaceService, type SurfaceOptions, type SurfaceSubscriber } from './analytics/surface'
 import { ApprovalBroker, type ApprovalTarget } from './approvals'
-import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
+import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, mayTrade, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
 import { ENV_LABEL, writeSecretFile, type ServerConfig } from './config'
 import type { DeviceRecord, Store } from './db'
 import { INTENT_OUTCOMES, type IntentOutcome, type OptionChain } from '@tasty-desk/core/types'
@@ -75,12 +75,15 @@ import { IntentStore, type IntentRow } from './orders/intents'
 import { OrderEngine, OrderError, plainId, type CancelParams, type EnginePrincipal } from './orders/engine'
 import { RUNTIME_FILE } from './paths'
 import { KeyedRateLimiter } from './ratelimit'
+import { isDiskFull } from './reserve'
 import type { SecretBox } from './secrets'
 import { CREDENTIALS_SECRET, ServerSession } from './session'
 import { loadTls, type TlsInfo } from './tls'
 import { VERSION } from './version'
 
 const AUTH_TIMEOUT_MS = 15_000
+/** The disk is almost full below this. */
+const DISK_LOW = 500 * 1024 * 1024
 /** above this many buffered bytes a connection counts as congested (quotes coalesce) */
 const SOFT_BUFFER = 256 * 1024
 /** hard cap: Bun closes the socket (client reconnects and resubscribes) */
@@ -88,6 +91,14 @@ const HARD_BUFFER = 8 * 1024 * 1024
 const MAX_CONNECTIONS = 256
 /** Mac apps up to 0.2.2 take frames of at most 4 MB; this leaves room for the rest of the answer */
 const OLD_MAC_MAX_STATE = 4 * 1024 * 1024 - 1024
+/**
+ * Connections that have not signed in yet: for each address, and in all. Counted apart from signed-in ones.
+ * For an address it is far more than one person's devices that connect in the same moment (after a restart,
+ * or all behind one router or proxy address): none of those may be closed before it had time to sign in.
+ */
+const MAX_UNSIGNED_PER_ADDRESS = 64
+const MAX_UNSIGNED = 256
+const MAX_REFUSED_ROWS_PER_MINUTE = 120
 const MAX_QUOTE_SUBS_PER_CONN = 20_000
 const MAX_SUB_BATCH = MAX_SUBSCRIPTION_BATCH
 /** removed order methods: answered with a pointer to what took their place */
@@ -191,7 +202,8 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
   }
 
   send(msg: ServerMsg) {
-    this.ws.send(JSON.stringify(msg))
+    // Status and error text can be tastytrade's own words: no token it repeats reaches a device.
+    this.ws.send(blankSecrets(JSON.stringify(msg)))
   }
 
   push<E extends EventName>(name: E, data: EventMap[E]) {
@@ -374,9 +386,14 @@ export class DeskServer {
   private server: Server<SockData> | null = null
   private conns = new Map<number, Conn>()
   private authLimiter: KeyedRateLimiter
+  /** audit rows of refused sign-ins: "rate limited" ones for each address, and all of them together */
+  private limitedRows: KeyedRateLimiter
+  private refusedRows: KeyedRateLimiter
   private orderLimiter: KeyedRateLimiter
   private cancelLimiter: KeyedRateLimiter
   private timers: ReturnType<typeof setInterval>[] = []
+  /** when each device (and the log) was told that the disk is almost full */
+  private toldDisk = new Map<string, number>()
   private devicesRev = 0
   private secretsRev = 0
   private credBlob: string | undefined
@@ -384,12 +401,16 @@ export class DeskServer {
 
   constructor(private opts: DeskServerOptions) {
     const cfg = opts.config
-    this.log = opts.log ?? ((l) => console.log(l))
+    const log = opts.log ?? ((l) => console.log(l))
+    this.log = (l) => log(blankSecrets(l))
     this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly })
     this.approvals = new ApprovalBroker(
       () => [...this.conns.values()].filter((c) => c.device),
-      (req, outcome, deviceId) =>
-        opts.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
+      (req, outcome, deviceId) => {
+        const write = () => opts.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
+        if (req.operation === 'cancel') opts.store.reserve.forCancel(write)
+        else write()
+      }
     )
     this.agents = new AgentService({
       store: opts.store,
@@ -404,11 +425,13 @@ export class DeskServer {
     })
     this.jobs = new JobRunner(() => ({ session: this.session, store: opts.store }))
     this.authLimiter = new KeyedRateLimiter(() => cfg.limits.authPerMinute)
+    this.limitedRows = new KeyedRateLimiter(() => 1)
+    this.refusedRows = new KeyedRateLimiter(() => MAX_REFUSED_ROWS_PER_MINUTE)
     this.orderLimiter = new KeyedRateLimiter(() => cfg.limits.orderActionsPerMinute)
     // Cancels get their own capacity: a flood of placements never blocks getting out.
     this.cancelLimiter = new KeyedRateLimiter(() => cfg.limits.cancelsPerMinute ?? 120)
     this.engine = new OrderEngine({
-      intents: new IntentStore(opts.store.db),
+      intents: new IntentStore(opts.store.db, opts.store.reserve),
       env: this.session.env,
       broker: () => {
         const b = this.session.brokerage
@@ -417,6 +440,7 @@ export class DeskServer {
       quotes: { executable: (s, side, age) => this.session.hub.executable(s, side, age), snapshotQuotes: (s, ms) => this.session.hub.snapshotQuotes(s, ms) },
       guardTrading: () => this.session.guardTrading(),
       publish: (v) => this.broadcast('intent', v),
+      mayTrade: (id) => mayTrade(opts.store.device(id)),
       alarm: (a) => this.raiseAlarm(a),
       audit: (row) => opts.store.audit(row),
       intentTtlMs: cfg.orders?.intentTtlSeconds ? cfg.orders.intentTtlSeconds * 1000 : undefined,
@@ -447,6 +471,26 @@ export class DeskServer {
       orderBook: (acct) => this.engine.orderBook(acct),
       resynced: (acct) => this.engine.onResynced(acct)
     })
+  }
+
+  /** Keep the space for cancels, and say well before the disk is full that it soon will be: to every device, once a day until there is room. */
+  private checkDisk() {
+    const { reserve } = this.opts.store
+    reserve.fill()
+    const free = reserve.free()
+    if (free > 1.2 * DISK_LOW) this.toldDisk.clear()
+    if (free >= DISK_LOW) return
+    const now = Date.now()
+    const due = (who: string) => now - (this.toldDisk.get(who) ?? 0) >= 86_400_000
+    const alarm: ServerAlarm = {
+      level: 'warning',
+      message: `The server's disk is almost full: ${Math.floor(free / 1024 / 1024)} MB left. Free some space on it: once it is full, new orders and changes are refused and only cancels still work.`,
+      time: now
+    }
+    const to = [...this.conns.values()].filter((c) => c.hears('alarm') && due(c.deviceId))
+    for (const c of to) c.push('alarm', alarm)
+    if (due('log')) this.log(`ALARM (${alarm.level}) ${alarm.message}`)
+    for (const who of ['log', ...to.map((c) => c.deviceId)]) if (due(who)) this.toldDisk.set(who, now)
   }
 
   /** Operator alarm: pushed to every device, logged, audited (best effort). */
@@ -604,6 +648,13 @@ export class DeskServer {
     if (cfg.tls) this.tls = loadTls(cfg.tls.cert, cfg.tls.key)
     this.devicesRev = this.opts.store.rev('devices_rev')
     this.secretsRev = this.opts.store.rev('secrets_rev')
+    this.opts.store.onCacheProblem = (kind, line) => this.logSometimes(kind, line)
+    // Now, so a damaged chart cache is replaced (and said) at start and not at the first chart.
+    try {
+      this.opts.store.candles(this.session.env)
+    } catch (e) {
+      this.log(`Could not open the chart cache; charts work without it: ${(e as Error).message}`)
+    }
     this.credBlob = this.opts.store.getSecret(`${CREDENTIALS_SECRET}:${this.session.env}`)
 
     this.server = Bun.serve<SockData>({
@@ -632,6 +683,8 @@ export class DeskServer {
     this.url = this.publicUrl()
     for (const w of this.listen.warnings) this.log(`WARNING: ${w}`)
 
+    this.checkDisk()
+    this.timers.push(setInterval(() => this.checkDisk(), 30_000))
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
@@ -710,7 +763,9 @@ export class DeskServer {
       case WS_PATH: {
         const origin = req.headers.get('origin')
         if (origin && !this.allowedOrigins().includes(origin.toLowerCase())) return new Response('Forbidden origin', { status: 403, headers })
-        if (this.conns.size >= MAX_CONNECTIONS) return new Response('Too many connections', { status: 503, headers })
+        let signedIn = 0
+        for (const c of this.conns.values()) if (c.device) signedIn++
+        if (signedIn >= MAX_CONNECTIONS) return new Response('Too many connections', { status: 503, headers })
         if (server.upgrade(req, { data: { ip } })) return undefined
         return new Response('Expected a WebSocket upgrade', { status: 426, headers })
       }
@@ -731,6 +786,7 @@ export class DeskServer {
     const c = new Conn(ws, ws.data.ip, (id) => this.opts.store.device(id))
     ws.data.conn = c
     this.conns.set(c.connId, c)
+    this.limitUnsigned(c.ip)
     c.authTimer = setTimeout(() => !c.device && c.kick(CLOSE.timeout, 'Authentication timed out'), AUTH_TIMEOUT_MS)
     c.send({
       t: 'hello',
@@ -739,6 +795,22 @@ export class DeskServer {
       server: { id: this.opts.config.serverId, name: this.opts.config.name, version: VERSION },
       nonce: c.nonce
     })
+  }
+
+  /**
+   * Connections that have not signed in are counted apart from signed-in
+   * devices and limited for each address and in all. Over a limit the newest
+   * stays, and the one that has waited longest without starting to sign in is
+   * closed: holding connections open keeps nobody out, a paired device at the
+   * same address included.
+   */
+  private limitUnsigned(ip: string) {
+    const waiting = [...this.conns.values()].filter((c) => !c.device) // oldest first
+    const here = waiting.filter((c) => c.ip === ip)
+    const over = here.length > MAX_UNSIGNED_PER_ADDRESS ? here : waiting.length > MAX_UNSIGNED ? waiting : undefined
+    const oldest = over?.find((c) => !c.authing)
+    if (!oldest) return
+    oldest.kick(CLOSE.timeout, 'Too many connections waiting to sign in')
   }
 
   private onClose(ws: ServerWebSocket<SockData>, _code: number) {
@@ -764,16 +836,18 @@ export class DeskServer {
     } catch {
       return c.kick(CLOSE.badRequest, 'Malformed message')
     }
+    // Valid JSON that is no message (null, a number, a list): nothing below may read a field of it.
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return c.kick(CLOSE.badRequest, 'Malformed message')
     c.lastRx = Date.now()
     if (!c.device) {
       if (msg.t !== 'auth' && msg.t !== 'pair') return c.kick(CLOSE.badRequest, 'Authenticate first')
       if (c.authing) return
-      void this.onAuth(c, msg)
+      void this.onAuth(c, msg).catch((e) => this.failed(c, 'sign-in', e))
       return
     }
     switch (msg.t) {
       case 'req':
-        void this.dispatch(c, msg)
+        void this.dispatch(c, msg).catch((e) => this.failed(c, 'request', e))
         return
       case 'ping':
         c.send({ t: 'pong', ts: msg.ts })
@@ -785,14 +859,56 @@ export class DeskServer {
     }
   }
 
+  /**
+   * An error nobody expected while handling one connection's message ends that
+   * connection, never the server: every other device stays connected. An order
+   * call cut off this way is what a dropped connection is to its app: the
+   * outcome is asked for again by intent id, and the engine's own record of
+   * the send decides it.
+   */
+  private failed(c: Conn, what: string, e: unknown) {
+    this.logSometimes(`failed ${what}`, `${what} failed unexpectedly (${c.ip}): ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`)
+    c.kick(CLOSE.internal, 'Internal error')
+  }
+
+  private lastLogged = new Map<string, number>()
+
+  /** For a line a peer or a full disk could repeat without end: once a minute for each kind. */
+  private logSometimes(kind: string, line: string) {
+    const now = Date.now()
+    if (now - (this.lastLogged.get(kind) ?? -Infinity) < 60_000) return
+    this.lastLogged.set(kind, now)
+    this.log(line)
+  }
+
+  /** A write that only keeps a record (last seen, a refused sign-in): when it fails, the sign-in and the server go on. */
+  private record(what: string, write: () => void) {
+    try {
+      write()
+    } catch (e) {
+      this.logSometimes(`record ${what}`, `Could not record ${what}: ${(e as Error).message}`)
+    }
+  }
+
+  private tooManyAttempts(c: Conn, what: 'auth' | 'pair') {
+    // One row a minute for each address says it; the attempts after it add nothing.
+    if (this.limitedRows.take(c.ip)) this.auditRefused({ actor: 'server', action: `device.${what}`, outcome: 'denied', detail: `rate limited ${c.ip}` })
+    c.kick(CLOSE.rateLimited, 'Too many attempts. Wait a minute and try again.')
+  }
+
+  /** The audit row of a refused sign-in. However many addresses try, a bounded number of rows a minute: a flood must not fill the disk. */
+  private auditRefused(row: Parameters<Store['audit']>[0]) {
+    if (this.refusedRows.take('')) this.record('a refused sign-in', () => this.opts.store.audit(row))
+  }
+
   private async onAuth(c: Conn, msg: AuthMsg | PairMsg) {
     c.authing = true
-    if (!Number.isInteger(msg.protocol) || msg.protocol < MIN_PROTOCOL_VERSION || msg.protocol > PROTOCOL_VERSION)
-      return c.kick(CLOSE.badRequest, `Unsupported protocol version ${msg.protocol}; this server speaks ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`)
-    if (!this.authLimiter.take(c.ip)) {
-      this.opts.store.audit({ actor: 'server', action: `device.${msg.t}`, outcome: 'denied', detail: `rate limited ${c.ip}` })
-      return c.kick(CLOSE.rateLimited, 'Too many attempts. Wait a minute and try again.')
-    }
+    const protocol: unknown = msg.protocol
+    if (typeof protocol !== 'number' || !Number.isInteger(protocol) || protocol < MIN_PROTOCOL_VERSION || protocol > PROTOCOL_VERSION)
+      return c.kick(CLOSE.badRequest, `Unsupported protocol version${typeof protocol === 'number' ? ` ${protocol}` : ''}; this server speaks ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`)
+    // Every pairing attempt counts against its address. A sign-in counts only when it is refused (below):
+    // a paired device with a good key is never kept out by what someone else at its address tried.
+    if (msg.t === 'pair' && !this.authLimiter.take(c.ip)) return this.tooManyAttempts(c, msg.t)
     const ctx = { store: this.opts.store, serverId: this.opts.config.serverId, nonce: c.nonce, tlsFingerprint: this.tls?.fingerprint }
     let out: AuthOutcome
     try {
@@ -802,15 +918,19 @@ export class DeskServer {
         const now = this.opts.store.device(out.device.id)
         out = now && !now.revokedAt ? { ...out, device: now } : { ok: false, code: 'revoked', message: 'This device was revoked on the server. Pair it again.' }
       }
+      // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
+      if (out.ok && isPhone(msg) && !out.device.needsTradeKey) out = { ...out, device: this.opts.store.requireTradeKey(out.device.id) }
     } catch (e) {
-      this.log(`auth error: ${(e as Error).message}`)
+      this.logSometimes('auth error', `auth error: ${(e as Error).message}`)
+      if (isDiskFull(e)) return c.kick(CLOSE.internal, `The server's disk is full. Free some space, then try again${msg.t === 'pair' ? ' with a new pairing code' : ''}.`)
       return c.kick(CLOSE.internal, 'Authentication failed')
     }
     if (c.ws.readyState !== 1) return
     if (!out.ok) {
-      this.opts.store.audit({
+      if (msg.t === 'auth' && !this.authLimiter.take(c.ip)) return this.tooManyAttempts(c, msg.t)
+      this.auditRefused({
         actor: 'server',
-        deviceId: msg.t === 'auth' ? String(msg.deviceId).slice(0, 64) : undefined,
+        deviceId: msg.t === 'auth' && typeof msg.deviceId === 'string' ? msg.deviceId.slice(0, 64) : undefined,
         action: `device.${msg.t}`,
         outcome: 'denied',
         detail: `${out.message} (${c.ip})`
@@ -818,12 +938,14 @@ export class DeskServer {
       return c.kick(out.code === 'revoked' ? CLOSE.revoked : out.code === 'bad_request' ? CLOSE.badRequest : CLOSE.authFailed, out.message)
     }
     if (c.authTimer) clearTimeout(c.authTimer)
-    // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
-    c.device = isPhone(msg) && !out.device.needsTradeKey ? this.opts.store.requireTradeKey(out.device.id) : out.device
+    c.device = out.device
     c.tlsFingerprint = msg.tlsFingerprint
-    this.opts.store.touchDevice(out.device.id, c.ip)
+    const { device } = out
+    this.record('when a device was last seen', () => this.opts.store.touchDevice(device.id, c.ip))
     if (out.paired) {
-      this.opts.store.audit({ actor: 'device', deviceId: out.device.id, action: 'device.paired', args: out.device.name, outcome: 'ok', detail: `permissions ${out.device.permissions.join(',')} from ${c.ip}` })
+      this.record('a pairing', () =>
+        this.opts.store.audit({ actor: 'device', deviceId: device.id, action: 'device.paired', args: device.name, outcome: 'ok', detail: `permissions ${device.permissions.join(',')} from ${c.ip}` })
+      )
       this.log(`Paired device ${out.device.id} "${out.device.name}" (${out.device.permissions.join(', ')})`)
     }
     c.send({
@@ -891,6 +1013,8 @@ export class DeskServer {
         c.device = fresh
         c.push('device', publicDevice(fresh, true))
         this.approvals.update(c)
+        // It may be able to lift the block of these now, or no longer.
+        if (c.hears('intent')) for (const v of this.engine.list({ unresolved: true })) if (v.stillCounts) c.push('intent', v)
       }
     }
     this.devicesRev = rev
@@ -910,11 +1034,12 @@ export class DeskServer {
 
   private async dispatch(c: Conn, msg: RequestMsg) {
     const id = typeof msg.id === 'number' ? msg.id : undefined
-    const method = String(msg.method) as MethodName
     const reply = (ok: boolean, result?: unknown, error?: { code: string; message: string }) => {
       if (id === undefined) return
       c.send(ok ? { t: 'res', id, ok: true, result: result ?? null } : { t: 'res', id, ok: false, error })
     }
+    if (typeof msg.method !== 'string') return reply(false, undefined, { code: ERR.badRequest, message: 'A request names its method as a string' })
+    const method = msg.method as MethodName
     let need = Object.hasOwn(METHOD_PERMISSION, method) ? METHOD_PERMISSION[method] : undefined
     const handler = need ? this.handlers[method] : undefined
     if (!need || !handler) {
@@ -1145,7 +1270,7 @@ export class DeskServer {
     'candles.sub': (c, p) => {
       const period = str(p.period, 'period', 8)
       if (!/^\d*(?:[smhdw]|mo)$/.test(period)) throw new RpcError(ERR.badRequest, 'period must look like 5m, 1h, 1d or 1mo')
-      const from = Number(p.fromTime)
+      const from = typeof p.fromTime === 'number' ? p.fromTime : NaN
       const fromTime = Number.isFinite(from) ? from : Date.now() - 86400_000
       if (p.extend === true) this.session.hub.extendCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
       else this.session.hub.subscribeCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
@@ -1165,7 +1290,7 @@ export class DeskServer {
     },
     'orders.preview': async (c, p) => {
       const accountNumber = str(p.accountNumber, 'accountNumber', 32)
-      const op = p.operation === undefined ? undefined : String(p.operation)
+      const op = p.operation
       if (op !== undefined && op !== 'place' && op !== 'bracket' && op !== 'replace') throw new RpcError(ERR.badRequest, 'operation must be place, bracket or replace')
       const clientRequestId = p.clientRequestId === undefined ? undefined : str(p.clientRequestId, 'clientRequestId', 128)
       const quick = p.submit === true

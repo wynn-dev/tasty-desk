@@ -30,7 +30,7 @@ export interface ServerConfig {
   dataDir: string
   flushIntervalMs: number
   limits: {
-    /** auth and pairing attempts per minute per client IP */
+    /** pairing attempts and refused sign-ins per minute per client address; a sign-in with a paired key is never counted */
     authPerMinute: number
     /** order submits and changes per minute per device */
     orderActionsPerMinute: number
@@ -115,8 +115,17 @@ export function validateConfig(c: ServerConfig): string[] {
   if (c.tls && (typeof c.tls.cert !== 'string' || !c.tls.cert || typeof c.tls.key !== 'string' || !c.tls.key)) errs.push('tls needs both cert and key paths')
   if (typeof c.dataDir !== 'string' || !c.dataDir) errs.push('dataDir must be a non-empty path')
   if (c.publicUrl && !/^https?:\/\//.test(c.publicUrl)) errs.push('publicUrl must start with http:// or https://')
-  if (!(c.limits?.authPerMinute > 0)) errs.push('limits.authPerMinute must be positive')
-  if (!(c.limits?.orderActionsPerMinute > 0)) errs.push('limits.orderActionsPerMinute must be positive')
+  // A limit of 0 refuses everything it counts (every cancel, every sign-in). Text, or a number
+  // too large for JSON, never compares as reached: that switches the limit off.
+  const number = (name: string, v: unknown, min: number) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min) errs.push(`${name} must be a number of at least ${min} (got ${JSON.stringify(v) ?? 'nothing'})`)
+  }
+  number('limits.authPerMinute', c.limits?.authPerMinute, 1)
+  number('limits.orderActionsPerMinute', c.limits?.orderActionsPerMinute, 1)
+  if (c.limits?.cancelsPerMinute != null) number('limits.cancelsPerMinute', c.limits.cancelsPerMinute, 1)
+  // As text, the first made every review fail and the second never found a quote too old.
+  if (c.orders?.intentTtlSeconds != null) number('orders.intentTtlSeconds', c.orders.intentTtlSeconds, 0)
+  if (c.orders?.quoteMaxAgeMs != null) number('orders.quoteMaxAgeMs', c.orders.quoteMaxAgeMs, 0)
   return errs
 }
 

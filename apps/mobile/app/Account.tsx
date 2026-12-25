@@ -51,9 +51,11 @@ function usePositions(ms: number) {
 /** Net liq, day P/L and buying power, as many as the line takes. Day P/L is summed from live marks. */
 export function AccountLine() {
   const a = useStore(account)
-  const { day, stale } = totals(usePositions(500))
+  const live = useStore(accountLive)
+  const { day, stale: old } = totals(usePositions(500), a?.closedToday)
+  const stale = old || (day !== undefined && !live)
   const b = a?.balances
-  const balanceClass = useStore(accountLive) ? '' : 'stale'
+  const balanceClass = live ? '' : 'stale'
   return (
     <div className="drop" style={{ flex: '1 1 0', columnGap: 16 }} data-testid="account-line">
       <KV k="Net liq" v={moneySlot(b?.netLiq)} cls={balanceClass} testID="net-liq" />
@@ -307,7 +309,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
     <div className="col scroll grow" data-testid={testID}>
       {warning ? <div className="banner bannerWarn">{warning}</div> : null}
       <Unresolved />
-      {!gate.canModify && gate.reason && working.length ? <div className="banner bannerWarn">{gate.reason}</div> : null}
+      {gate.modifyReason && working.length ? <div className="banner bannerWarn">{gate.modifyReason}</div> : null}
       <span className="lbl" style={{ padding: '10px 12px 4px' }}>
         Working · {working.length}
       </span>

@@ -5,6 +5,7 @@ import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, Dev
 import type { OrderResult } from '@shared/results'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
+import { keepUnchanged } from './keep'
 import { resubscribeAll, seedQuotes } from './quotes'
 import { applyUserState } from './userState'
 
@@ -42,6 +43,8 @@ export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
 export const resultsBox = new Box<OrderResult[]>([])
 /** results a ticket or a cancel dialog is showing by itself, by id */
 const heldBox = new Box<readonly string[][]>([])
+/** sends that are being tried again and can still be given up, by intent id */
+const waitingBox = new Box<string[]>([])
 /** server alarms the owner has not dismissed */
 export const alarmsBox = new Box<ServerAlarm[]>([])
 
@@ -52,6 +55,8 @@ export function putIntent(i: OrderIntent) {
   m.set(i.id, i)
   intentsBox.set(m)
 }
+
+const putAccount = (a: AccountSnapshot) => accountBox.set(keepUnchanged(accountBox.get(), a))
 
 /** A list that did not change stays the same object, so its panels do not redraw. */
 function putWatchlists(v: WatchlistsView) {
@@ -150,14 +155,14 @@ export async function initAppStores() {
     serverWasUp = up
     if (lastSession && s.sessionId !== lastSession) {
       resubscribeAll()
-      void tasty.accountSnapshot().then((a) => accountBox.set(a))
+      void tasty.accountSnapshot().then(putAccount)
     }
     lastSession = s.sessionId
     statusBox.set(s)
   }
   tasty.on('status', afterSnapshot(onStatus))
   tasty.on('settings', afterSnapshot((s) => settingsBox.set(s)))
-  tasty.on('account', afterSnapshot((a) => accountBox.set(a)))
+  tasty.on('account', afterSnapshot(putAccount))
   tasty.on('link', afterSnapshot((l) => linkBox.set({ ...l })))
   tasty.on('stage', (o) => {
     const taken = [...stageListeners].map((cb) => cb(o)).includes(true)
@@ -172,6 +177,7 @@ export async function initAppStores() {
   tasty.on('agentStatus', afterSnapshot(showAgent))
   tasty.on('intent', (i) => putIntent(i))
   tasty.on('results', afterSnapshot((r) => resultsBox.set(r)))
+  tasty.on('waiting', (ids) => waitingBox.set(ids))
   tasty.on('linkPick', countPick)
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
   tasty.on('lock', afterSnapshot((l) => lockBox.set(l)))
@@ -283,6 +289,18 @@ export function linkTo(color: LinkColor, symbol: string) {
     .resolve(symbol)
     .then((inst) => newest() && setLinked(color, inst))
     .catch(() => {})
+}
+
+/** Why nothing can be sent, changed or cancelled now, when this app has no connection to its server. */
+export function useOffline(): string | undefined {
+  const status = useStatus()
+  return status && status.server?.state !== 'connected' ? 'Offline: not connected to the server' : undefined
+}
+
+/** Gives these sends up, while one of them is tried again after surely coming back unsent. Only while offline is it certain that nothing is out. */
+export function useStop(ids: string[]): (() => void) | undefined {
+  const waiting = waitingBox.use()
+  return ids.some((id) => waiting.includes(id)) ? () => void tasty.stopSends(ids) : undefined
 }
 
 /** Connected, and the server did not grant this device `p`. Only says so: the server is what refuses. */

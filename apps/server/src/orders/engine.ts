@@ -24,8 +24,9 @@ import type {
   TimeInForce
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
+import { isDiskFull } from '../reserve'
 import { bracketRole, bracketsOver, closingLegs, effectOf, effectWords, isOpeningEffect, isPlain, mayHaveFilled, mayOpen, mayWork, opensInstead, otherCloses, reservedBy, taken, type OtherClose } from './effects'
-import { CANCEL_AGAIN, IntentStore, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
+import { CANCEL_AGAIN, IntentStore, isUnresolved, isWorking, outcomeOf, stillCounts, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
 import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
@@ -189,6 +190,8 @@ export interface EngineOptions {
   /** throws when trading is blocked (read-only, locked or not) */
   guardTrading(): void
   publish(v: OrderIntent): void
+  /** could this device send an order itself right now? */
+  mayTrade(deviceId: string): boolean
   alarm(a: Omit<ServerAlarm, 'time'>): void
   audit(row: AuditRow): void
   /** reviewed intents expire after this (default 120 s) */
@@ -346,6 +349,12 @@ function alreadyCancelling(sent: IntentRow): string {
   return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} is already being cancelled: ${state} (intent ${sent.id}). This request was not sent.${way}`
 }
 
+/** Why a change is not sent: an earlier change or cancel of the same order is not settled. */
+function alreadyActedOn(sent: IntentRow): string {
+  const state = sent.dispatch === 'dispatching' ? 'that is still being sent' : 'whose outcome is unknown and is still being checked'
+  return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} has an earlier ${sent.operation === 'cancel' ? 'cancel' : 'change'} ${state} (intent ${sent.id}). This change was not sent. Review it again once that is settled. If it stays that way, cancel the order instead, here or at tastytrade.`
+}
+
 /** The intent is exactly the operation, account and target the caller asked for, or nothing is sent. */
 function checkExpected(i: OrderIntent, account: string, e: NonNullable<SubmitParams['expect']>) {
   const bad =
@@ -436,10 +445,34 @@ export class OrderEngine {
 
   private safeAudit(row: AuditRow) {
     try {
-      this.opts.audit(row)
+      this.intents.saving(row.action === 'orders.cancel' ? 'cancel' : 'place', () => this.opts.audit(row))
     } catch (e) {
       this.opts.alarm({ level: 'warning', message: `Could not write the audit log: ${(e as Error).message}` })
     }
+  }
+
+  /** Save what must be on disk before anything goes out. On a full disk that works for cancels only; anything else is refused in words. */
+  private saving<T>(op: IntentOperation, fn: () => T): T {
+    try {
+      return this.intents.saving(op, fn)
+    } catch (e) {
+      throw isDiskFull(e) ? this.diskFull(op) : e
+    }
+  }
+
+  private diskFull(op: IntentOperation) {
+    const why = "The server's disk is full"
+    return new OrderError(
+      'internal',
+      op === 'cancel'
+        ? `${why}, and so is the space it keeps for cancels: nothing was sent. Cancel at tastytrade, or free some space on the server and try again.`
+        : `${why}: nothing was sent, since every order is saved there first. Free some space on the server and try again.${this.intents.reserve?.held ? ' Cancels still work.' : ''}`
+    )
+  }
+
+  /** Nothing but a cancel may use the space kept for cancels: refused until all of it is kept again. */
+  private needDisk(op: IntentOperation) {
+    if (op !== 'cancel' && this.intents.reserve?.fill() === false) throw this.diskFull(op)
   }
 
   private auditActor(p: IntentPrincipal): Pick<AuditRow, 'actor' | 'deviceId'> {
@@ -500,6 +533,7 @@ export class OrderEngine {
       const existing = this.existingRequest(p, params.clientRequestId, fingerprint)
       if (existing) return this.toView(existing)
     }
+    this.needDisk(operation)
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
     const id = crypto.randomUUID()
@@ -670,7 +704,7 @@ export class OrderEngine {
   /** Insert a new intent; if a concurrent call stored the same key first, validate and return that one. */
   private insertOrJoin(p: EnginePrincipal, row: IntentRow): IntentRow {
     try {
-      this.intents.insert(row)
+      this.saving(row.operation, () => this.intents.insert(row))
       return row
     } catch (e) {
       if (row.clientRequestId && /UNIQUE/i.test((e as Error).message)) {
@@ -776,7 +810,21 @@ export class OrderEngine {
   }
 
   private toView(r: IntentRow): OrderIntent {
-    return toView(r, this.intents.cancelsAgain(r, Date.now() - this.ttl))
+    return this.counted(r, toView(r, this.intents.cancelsAgain(r, Date.now() - this.ttl)))
+  }
+
+  /** The view of an intent, saying whether it still counts as a close. Never throws: the broker's answer is shown with it. */
+  private counted(r: IntentRow, v: OrderIntent): OrderIntent {
+    if (!stillCounts(r)) return v
+    // Whoever may trade now is still to acknowledge it: what they hid before they could lifts nothing.
+    const mayTrade = (by: string) => {
+      try {
+        return this.opts.mayTrade(by)
+      } catch {
+        return true // shown once too often rather than hidden
+      }
+    }
+    return { ...v, stillCounts: true, acknowledgements: v.acknowledgements?.filter((a) => !mayTrade(a.by)) }
   }
 
   /**
@@ -833,7 +881,7 @@ export class OrderEngine {
             return false
           }
           const approval: IntentApproval = { approvalId: r.approvalId ?? '', deviceId: r.deviceId, tradeKey: r.tradeKey, at: Date.now() }
-          return this.intents.setReview(row.id, ['reviewed'], 'approved', { approval }) || this.intents.get(row.id)?.review === 'approved'
+          return this.saving(row.operation, () => this.intents.setReview(row.id, ['reviewed'], 'approved', { approval })) || this.intents.get(row.id)?.review === 'approved'
         })
         .finally(() => this.approving.delete(row.id))
       this.approving.set(row.id, p)
@@ -903,9 +951,10 @@ export class OrderEngine {
     let claimed: boolean
     let held = undefined as string | undefined
     let refusal: Error | undefined
-    let passed: string[] = []
+    let passed: string[] | undefined
+    this.needDisk(fresh.operation)
     try {
-      claimed = this.intents.claim(fresh.id, () => {
+      const authorize = () => {
         // Getting the write lock can take seconds: whatever changed meanwhile counts.
         try {
           const go = this.decide(p, row.id, facts, hooks)
@@ -915,7 +964,14 @@ export class OrderEngine {
           refusal = e as Error
           return false
         }
+        if (fresh.operation === 'replace') {
+          const before = this.unsettledBefore(port, fresh)
+          held = before && alreadyActedOn(before)
+          return !held
+        }
         if (fresh.operation !== 'cancel') return true
+        // Saving it failed on a full disk and is tried again (`saving`), still in the same turn: these were settled.
+        if (passed) return true
         // One DELETE per target (M1): whoever claims first sends it.
         const ids = fresh.context.components ?? []
         const sent = this.intents.sentCancels(fresh, Date.now() - this.ttl)
@@ -924,8 +980,10 @@ export class OrderEngine {
         // What the recheck showed of these orders is used up, for every cancel about them: yet another needs its own.
         passed = this.reconciler.cancelling(fresh.account, ids)
         return true
-      })
+      }
+      claimed = this.saving(fresh.operation, () => this.intents.claim(fresh.id, authorize))
     } catch (e) {
+      if (e instanceof OrderError) throw e
       this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }
@@ -942,7 +1000,7 @@ export class OrderEngine {
       sending = Promise.resolve({ kind: 'unknown', reason: (e as Error).message })
     }
     this.publishSafely(fresh.id)
-    for (const id of passed) this.publishSafely(id)
+    for (const id of passed ?? []) this.publishSafely(id)
     let res: TransmitResult
     try {
       res = await sending
@@ -1176,7 +1234,7 @@ export class OrderEngine {
   /** What else closes the position a leg closes. For the change of an order (`changed`) that is only what brackets hold, other than its own. */
   private otherCloses(port: BrokerPort, account: string, leg: Parameters<typeof otherCloses>[0], brackets: Brackets, changed?: string): OtherClose[] {
     const store = port.store(account)
-    const sends = [...this.intents.inFlight(this.opts.env, account).filter((r) => r.dispatch !== 'unknown' || !r.ackAt), ...this.intents.accepted(this.opts.env, account)]
+    const sends = [...this.intents.inFlight(this.opts.env, account).filter((r) => r.dispatch !== 'unknown' || stillCounts(r)), ...this.intents.accepted(this.opts.env, account)]
     const own = changed && store.groupIdOf(changed)
     const reserved = (id: string) => {
       if (id === own) return 0
@@ -1261,6 +1319,14 @@ export class OrderEngine {
         }
     }
     return [...ids]
+  }
+
+  /** A change or cancel, sent and not settled, of the order this change is for, of one that took its place or whose place it took, or of the whole group of any of them. */
+  private unsettledBefore(port: BrokerPort, r: IntentRow): IntentRow | undefined {
+    const ids = this.tiedTo(port, r.account, undefined, r.targetOrderId)
+    return this.intents
+      .touching(r.env, r.account, this.recordsOf(port, r.account, ids))
+      .find((x) => (x.operation === 'cancel' || x.operation === 'replace') && (x.targetComplexId || ids.includes(x.targetOrderId!)) && isUnresolved(x))
   }
 
   /**
@@ -1473,7 +1539,7 @@ export class OrderEngine {
   }
 
   private refuseRow(row: IntentRow, p: EnginePrincipal, message: string): OrderIntent {
-    this.intents.refuse(row.id, message)
+    this.saving(row.operation, () => this.intents.refuse(row.id, message))
     this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${row.operation === 'cancel' ? 'cancel' : 'submit'}`, args: row.id, outcome: 'denied', detail: message })
     return this.publishById(row.id) ?? this.toView(row)
   }
@@ -1620,7 +1686,8 @@ export class OrderEngine {
     } catch (e) {
       this.opts.log?.(`could not raise the alarm of ${r.id}: ${(e as Error).message}`)
     }
-    const view: OrderIntent = { ...toView({ ...r, dispatch, broker, error }), dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
+    const answered = { ...r, dispatch, broker, error }
+    const view: OrderIntent = { ...this.counted(answered, toView(answered)), dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
     const outcome = view.outcome
     // Everything below is bookkeeping after the broker answered: none of it
     // may turn the broker's answer into an error for the caller (M2).
@@ -1735,7 +1802,7 @@ export class OrderEngine {
   acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
-    this.intents.acknowledge(id, by, seen, outcome)
+    this.intents.acknowledge(id, by, seen, outcome, this.opts.mayTrade(by))
     return this.publishById(id)!
   }
 
@@ -1743,12 +1810,23 @@ export class OrderEngine {
 
   /**
    * Net premium of an intent in dollars: |net price per unit| × units ×
-   * multiplier. Market orders need a fresh executable side (ask to buy, bid
-   * to sell); otherwise this refuses. This is a premium cap, not a risk
-   * bound: it does not bound short-option or stop/market execution risk.
+   * multiplier, at the price the order can fill at. That is the price written
+   * on it (its limit, a stop's trigger) or, when the market is already past
+   * that price, the market's: each buy at a fresh ask, each sell at a fresh bid.
+   * - A market order fills at the market.
+   * - A sell limit below the bid brings the bid, and a buy stop whose trigger is
+   *   below the ask costs the ask.
+   * - A spread fills at the market when its limit is at or through it.
+   * - A buy with a limit never costs more than that limit, and a sell stop only
+   *   triggers once the market is at or below its trigger: neither needs a quote.
+   * - A short bracket's stop-loss buys: it costs the ask when its trigger is
+   *   below it, whatever the entry brought.
+   * Without the fresh quote it needs this refuses, and names the symbols to
+   * fetch (`quotes`). This is a premium cap, not a risk bound: it does not
+   * bound short-option risk, or what a stop or market order fills at later.
    * `exits` is the same value for each exit order of a bracket.
    */
-  premium(intentId: string): { premium: number; price: number; units: number; multiplier: number; exits?: number[] } | { error: string } {
+  premium(intentId: string): { premium: number; price: number; units: number; multiplier: number; exits?: number[] } | { error: string; quotes?: string[] } {
     const r = this.intents.get(intentId)
     if (!r) return { error: 'No such intent' }
     if (r.operation === 'cancel') return { premium: 0, price: 0, units: 0, multiplier: 0 }
@@ -1759,29 +1837,58 @@ export class OrderEngine {
     if ('error' in m) return m
     const body = r.operation === 'bracket' ? (r.request?.['trigger-order'] as Record<string, unknown>) : r.request
     const type = String(body?.['order-type'] ?? r.context.orderType)
-    let price: number | undefined
-    if (type === 'Limit') price = Number(body?.price)
-    else if (type === 'Stop Limit') price = Math.max(Number(body?.price), Number(body?.['stop-trigger']))
-    else if (type === 'Stop') price = Number(body?.['stop-trigger'])
-    else if (type === 'Market') {
-      if (legs.length !== 1) return { error: 'Market orders must be single-leg' }
-      const action = legs[0].action as OrderRequest['legs'][number]['action']
-      const buy = isBuy(action)
-      const q = this.opts.quotes.executable(legs[0].streamerSymbol, buy ? 'ask' : 'bid', this.quoteMaxAge)
-      if (q.price === undefined) return { error: `No fresh ${buy ? 'ask' : 'bid'} for ${legs[0].symbol} (${q.reason}${q.ageMs !== undefined ? `, ${Math.round(q.ageMs / 1000)} s old` : ''}); a market order cannot be valued` }
-      price = signedNet([{ action, quantity: legs[0].quantity }], [q.price])?.magnitude
+    if (type === 'Market' && legs.length !== 1) return { error: 'Market orders must be single-leg' }
+    const [limit, trigger] = [Number(body?.price), Number(body?.['stop-trigger'])]
+    let price = type === 'Limit' ? limit : type === 'Stop Limit' ? Math.max(limit, trigger) : type === 'Stop' ? trigger : type === 'Market' ? 0 : undefined
+    const actions = legs.map((l) => ({ action: l.action as OrderRequest['legs'][number]['action'], quantity: l.quantity }))
+    const buy = isBuy(actions[0].action)
+    if (type === 'Market' || legs.length > 1 || (type === 'Limit' && !buy) || (type === 'Stop' && buy)) {
+      const quoted: number[] = []
+      for (const [i, leg] of legs.entries()) {
+        const q = this.marketSide(leg, isBuy(actions[i].action) ? 'ask' : 'bid', type === 'Market' ? undefined : 'this order')
+        if ('error' in q) return { ...q, quotes: legs.map((l) => l.streamerSymbol) }
+        quoted.push(q.price)
+      }
+      const market = signedNet(actions, quoted)
+      // A limit short of the market waits for it, and fills at the limit.
+      const waits = type === 'Limit' && market !== undefined && market.net > (body?.['price-effect'] === 'Credit' ? -limit : limit) + 1e-9
+      if (!waits) price = market && price !== undefined ? Math.max(price, market.magnitude) : undefined
     }
     if (price === undefined || !Number.isFinite(price)) return { error: 'Cannot determine a price for this order, so its value cannot be checked' }
     const value = { premium: premiumDollars(price, u.units, m.multiplier), price, units: u.units, multiplier: m.multiplier }
     if (r.operation !== 'bracket') return value
     // Exits close the entry's symbol, so its multiplier holds for them too.
-    const exits = ((r.request?.orders ?? []) as Record<string, unknown>[]).map((x) => {
-      const units = spreadUnits(((x.legs ?? []) as { quantity: unknown }[]).map((l) => ({ quantity: Number(l.quantity) })))
-      const at = x['order-type'] === 'Limit' ? Number(x.price) : x['order-type'] === 'Stop' ? Number(x['stop-trigger']) : NaN
-      return 'error' in units ? NaN : premiumDollars(at, units.units, m.multiplier)
-    })
+    const exits: number[] = []
+    for (const x of (r.request?.orders ?? []) as Record<string, unknown>[]) {
+      const xl = (x.legs ?? []) as { quantity: unknown; action?: unknown }[]
+      const units = spreadUnits(xl.map((l) => ({ quantity: Number(l.quantity) })))
+      let at = x['order-type'] === 'Limit' ? Number(x.price) : x['order-type'] === 'Stop' ? Number(x['stop-trigger']) : NaN
+      // A short entry's stop-loss buys: with its trigger below the ask it costs the ask as soon as the entry fills.
+      if (x['order-type'] === 'Stop' && String(xl[0]?.action).startsWith('Buy')) {
+        const q = this.marketSide(legs[0], 'ask', "this bracket's stop-loss")
+        if ('error' in q) return { ...q, quotes: [legs[0].streamerSymbol] }
+        at = Math.max(at, q.price)
+      }
+      exits.push('error' in units ? NaN : premiumDollars(at, units.units, m.multiplier))
+    }
     if (!exits.length || !exits.every(Number.isFinite)) return { error: 'Cannot determine a price for every exit of this bracket, so its value cannot be checked' }
     return { ...value, exits }
+  }
+
+  /**
+   * The side of the market an order would trade at, for `premium`. A market
+   * order has no other price, so it takes the guarded quote only. Any other has
+   * a price written on it and only needs to know whether the market is past it:
+   * when the feed gives its quotes no exchange time, the side as it arrived on
+   * this connection within the max age counts for those. `priced` names such
+   * an order in the refusal; without it this is a market order.
+   */
+  private marketSide(leg: { symbol: string; streamerSymbol: string }, side: 'bid' | 'ask', priced?: string): { price: number } | { error: string } {
+    const q = this.opts.quotes.executable(leg.streamerSymbol, side, this.quoteMaxAge)
+    const price = q.price ?? (priced ? q.arrived?.price : undefined)
+    if (price !== undefined) return { price }
+    const why = `${q.reason}${q.ageMs !== undefined ? `, ${Math.round(q.ageMs / 1000)} s old` : ''}`
+    return { error: `No fresh ${side} for ${leg.symbol} (${why}); ${priced ? `${priced} can fill at the market, so without that price it cannot be valued. Try again while the market quotes it` : 'a market order cannot be valued'}` }
   }
 
   /** Why trading is blocked right now (read-only), for an early answer; dispatch re-checks anyway. */

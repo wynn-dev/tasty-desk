@@ -1,12 +1,14 @@
 import { Database } from 'bun:sqlite'
-import { chmodSync, existsSync } from 'node:fs'
+import { chmodSync, existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { blankSecrets } from '@tasty-desk/core'
 import type { AgentAuditEntry, Candle, DeviceInfo, DevicePermission } from '@tasty-desk/core/types'
 import type { UserStateEntry } from '@tasty-desk/protocol'
 import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
 import { ensureDir } from './config'
 import { IntentStore } from './orders/intents'
 import { DB_FILE } from './paths'
+import { DiskReserve } from './reserve'
 
 // All server state lives in one SQLite file (WAL mode, so the CLI and a
 // running server can share it). The server polls `meta.devices_rev` and
@@ -90,6 +92,7 @@ CREATE TABLE IF NOT EXISTS intents (
   request_fingerprint TEXT,
   acks TEXT,
   working_ids TEXT,
+  released_at INTEGER,
   UNIQUE (principal_kind, principal_id, client_request_id)
 );
 CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
@@ -153,9 +156,14 @@ export class CandleCache {
   constructor(path: string) {
     const fresh = !existsSync(path)
     this.db = new Database(path, { create: true })
-    if (fresh) chmodSync(path, 0o600)
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
-    this.db.exec(CANDLE_SCHEMA)
+    try {
+      if (fresh) chmodSync(path, 0o600)
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
+      this.db.exec(CANDLE_SCHEMA)
+    } catch (e) {
+      this.db.close()
+      throw e
+    }
   }
 
   close() {
@@ -196,6 +204,9 @@ export class CandleCache {
     return (this.db.query('SELECT from_time FROM coverage WHERE key = ?').get(key) as { from_time: number } | null)?.from_time
   }
 }
+
+/** SQLite says the file itself is broken (not full, locked or read-only). */
+const damaged = (e: unknown) => /^SQLITE_(CORRUPT|NOTADB)/.test(String((e as { code?: unknown } | null)?.code))
 
 export interface AuditRow {
   actor: 'device' | 'agent' | 'cli' | 'server'
@@ -254,11 +265,13 @@ type World = 'live' | 'simulator'
 
 export class Store {
   readonly db: Database
+  readonly reserve: DiskReserve
   private candleCaches = new Map<string, CandleCache>()
 
   /** `world`: who opens it, when it must be allowed to (see `refuseOther`) before anything in it changes. */
   constructor(readonly dataDir: string, world?: World) {
     ensureDir(dataDir)
+    this.reserve = new DiskReserve(dataDir)
     const path = join(dataDir, DB_FILE)
     const fresh = !existsSync(path)
     this.db = new Database(path, { create: true })
@@ -268,8 +281,12 @@ export class Store {
     // candle cache lives in its own files.
     // The simulator's store is made by whichever command comes first, `start`
     // and `pair` at once too: wait for each other, and add columns one by one.
-    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
     try {
+      this.db.exec('PRAGMA busy_timeout = 5000')
+      this.useWal()
+      // secure_delete: a deleted row (a login removed by `tdsrv logout`) is
+      // overwritten with zeros in the file, not just unlinked.
+      this.db.exec('PRAGMA synchronous = FULL; PRAGMA secure_delete = ON')
       this.exclusive(() => {
         const empty = !this.db.query('SELECT 1 FROM sqlite_master LIMIT 1').get()
         if (world && !empty) this.refuseOther(world)
@@ -288,6 +305,18 @@ export class Store {
     this.db.exec('DROP TABLE IF EXISTS candles')
   }
 
+  /** Switch to WAL. While another process sets the new file up, SQLite can refuse this at once: busy_timeout doesn't cover it. */
+  private useWal() {
+    const deadline = performance.now() + 5000
+    for (;;)
+      try {
+        return this.db.exec('PRAGMA journal_mode = WAL')
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'SQLITE_BUSY' || performance.now() >= deadline) throw e
+        Bun.sleepSync(10)
+      }
+  }
+
   /** Additive column migrations for databases created by older versions. */
   private migrate() {
     const cols = (table: string) => new Set((this.db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name))
@@ -298,6 +327,9 @@ export class Store {
     if (!intents.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
     // An unknown cancel: the orders the last complete recheck showed working (JSON list), less those that anything since says otherwise of.
     if (!intents.has('working_ids')) this.db.exec('ALTER TABLE intents ADD COLUMN working_ids TEXT')
+    // When a device that could trade right then stopped an unknown order from counting as a close. Older servers let any
+    // device do that, in ack_by and ack_at, which don't say what it could do: nothing reads those any more.
+    if (!intents.has('released_at')) this.db.exec('ALTER TABLE intents ADD COLUMN released_at INTEGER')
     // The biometric trade key a device signs its order actions with (NULL: it has none, e.g. the desktop).
     const devices = cols('devices')
     if (!devices.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')
@@ -323,12 +355,74 @@ export class Store {
     this.db.close()
   }
 
-  /** The candle cache for one data source: 'production', 'sandbox' or 'simulator'. */
+  /**
+   * The candle cache for one data source: 'production', 'sandbox' or 'simulator'.
+   * A file SQLite cannot read is set aside and a new one started: it holds
+   * only bars that can be fetched again.
+   */
   candles(source: 'production' | 'sandbox' | 'simulator' | 'mock'): CandleCache {
     const name = source === 'mock' ? 'simulator' : source
     let c = this.candleCaches.get(name)
-    if (!c) this.candleCaches.set(name, (c = new CandleCache(join(this.dataDir, `candles-${name}.db`))))
+    if (c) return c
+    const path = join(this.dataDir, `candles-${name}.db`)
+    try {
+      c = new CandleCache(path)
+    } catch (e) {
+      if (!damaged(e)) throw e
+      c = this.rebuildCandles(name, e)
+    }
+    this.candleCaches.set(name, c)
     return c
+  }
+
+  /** Where a problem with a cache is reported (the server's log). `kind` is the same for lines that can repeat. */
+  onCacheProblem: (kind: string, line: string) => void = () => {}
+
+  private rebuildCandles(name: string, why: unknown): CandleCache {
+    const path = join(this.dataDir, `candles-${name}.db`)
+    this.candleCaches.get(name)?.close()
+    this.candleCaches.delete(name)
+    // One copy is kept, for whoever wants to know what happened to it.
+    renameSync(path, `${path}.damaged`)
+    for (const side of ['-wal', '-shm']) rmSync(path + side, { force: true })
+    this.onCacheProblem(`candles rebuilt ${name}`, `The chart cache ${path} was damaged (${(why as Error).message}). It was moved to ${path}.damaged and a new one started; daily bars are fetched again.`)
+    const c = new CandleCache(path)
+    this.candleCaches.set(name, c)
+    return c
+  }
+
+  /**
+   * Keep daily bars for later. Only a cache: a full disk or a damaged file
+   * costs these bars, never the caller (the stream that delivered them).
+   */
+  keepCandles(source: Parameters<Store['candles']>[0], key: string, candles: Parameters<CandleCache['save']>[1], fromTime?: number) {
+    const name = source === 'mock' ? 'simulator' : source
+    try {
+      try {
+        this.candles(source).save(key, candles, fromTime)
+      } catch (e) {
+        if (!damaged(e)) throw e
+        this.rebuildCandles(name, e).save(key, candles, fromTime)
+      }
+    } catch (e) {
+      this.onCacheProblem(`candles ${name}`, `Could not save daily bars to the chart cache: ${(e as Error).message}`)
+    }
+  }
+
+  /** Daily bars kept earlier. A cache that cannot be read has none: the caller fetches them. */
+  keptCandles(source: Parameters<Store['candles']>[0], key: string, fromTime: number): ReturnType<CandleCache['load']> {
+    const name = source === 'mock' ? 'simulator' : source
+    try {
+      return this.candles(source).load(key, fromTime)
+    } catch (e) {
+      try {
+        if (damaged(e)) this.rebuildCandles(name, e)
+        else this.onCacheProblem(`candles read ${name}`, `Could not read daily bars from the chart cache: ${(e as Error).message}`)
+      } catch (again) {
+        this.onCacheProblem(`candles read ${name}`, `Could not replace the damaged chart cache: ${(again as Error).message}`)
+      }
+      return []
+    }
   }
 
   // ------------------------------------------------------------ meta / kv
@@ -437,9 +531,37 @@ export class Store {
     this.bump('secrets_rev')
   }
 
+  /** The slots that hold a secret whose name starts with `prefix`. */
+  secretNames(prefix: string): string[] {
+    return (this.db.query('SELECT name FROM secrets ORDER BY name').all() as { name: string }[]).map((r) => r.name).filter((n) => n.startsWith(prefix))
+  }
+
   deleteSecret(name: string) {
     this.db.query('DELETE FROM secrets WHERE name = ?').run(name)
     this.bump('secrets_rev')
+  }
+
+  /**
+   * Makes what was deleted unreadable in the files too. `secure_delete` has
+   * zeroed the rows deleted by this version; the rebuild drops the free space,
+   * which may hold a login deleted by a version before it, and the checkpoint
+   * moves all of that into the database file and empties the write-ahead log,
+   * which held a copy. False when it could not finish: the disk is full, or
+   * another connection kept reading.
+   */
+  eraseDeleted(): boolean {
+    let done = true
+    try {
+      this.db.exec('PRAGMA temp_store = MEMORY; VACUUM;')
+    } catch {
+      done = false
+    }
+    try {
+      const r = this.db.query('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number } | null
+      return done && !r?.busy
+    } catch {
+      return false
+    }
   }
 
   // ------------------------------------------------------------ pairing codes
@@ -535,7 +657,8 @@ export class Store {
 
   /** From now on this device trades only with a trade key. There is no way back but pairing again. */
   requireTradeKey(id: string): DeviceRecord {
-    this.db.query('UPDATE devices SET needs_trade_key = 1 WHERE id = ?').run(id)
+    // Part of signing in, and only a device that is signed in can cancel.
+    this.reserve.forCancel(() => this.db.query('UPDATE devices SET needs_trade_key = 1 WHERE id = ?').run(id))
     return this.device(id)!
   }
 
@@ -548,7 +671,7 @@ export class Store {
   audit(row: AuditRow) {
     this.db
       .query('INSERT INTO audit (time, actor, device_id, action, permission, args, outcome, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(new Date().toISOString(), row.actor, row.deviceId ?? null, row.action, row.permission ?? null, row.args ?? null, row.outcome, row.detail?.slice(0, 500) ?? null)
+      .run(new Date().toISOString(), row.actor, row.deviceId ?? null, row.action, row.permission ?? null, row.args != null ? blankSecrets(row.args) : null, row.outcome, row.detail != null ? blankSecrets(row.detail).slice(0, 500) : null)
   }
 
   recentAudit(actor: AuditRow['actor'] | undefined, limit = 20): (AgentAuditEntry & { actor: string; deviceId?: string })[] {

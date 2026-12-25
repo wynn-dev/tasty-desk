@@ -55,6 +55,9 @@ export const powerToSend = (operation: IntentOperation): OrderPower => (operatio
 /** The permission a device still needs for this, if any. The one rule for allowing it, and for whether a grant hands it on. */
 export const lacks = (held: readonly DevicePermission[], power: OrderPower): DevicePermission | undefined => ORDER_POWERS[power].find((p) => !hasPermission(held, p))
 
+/** Could this device send an order itself right now? A phone signs each with its trade key, so not without one. */
+export const mayTrade = (d: DeviceRecord | undefined): boolean => !!d && !d.revokedAt && !lacks(d.permissions, 'place') && (!d.needsTradeKey || !!d.tradeKeyPublic)
+
 /** Could a device do anything with orders after this change that it could not do before? */
 export const gainsPower = (before: readonly DevicePermission[], after: readonly DevicePermission[]) =>
   (Object.keys(ORDER_POWERS) as OrderPower[]).some((p) => lacks(before, p) && !lacks(after, p))
@@ -90,11 +93,14 @@ function tlsMismatch(ctx: AuthContext, reported?: string): boolean {
   return !sameFingerprint(reported, ctx.tlsFingerprint)
 }
 
+/** A field a client may leave out, as it comes off the wire: text or nothing. */
+const optionalString = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string'
+
 /** Apps show this as it is. It goes in the close frame, so at most 123 bytes. */
 export const REMOVED_BY_UPGRADE = "Server upgraded: it can't tell old live pairings from simulator ones. Pair this device again: run tdsrv pair on the server."
 
 export async function authenticate(ctx: AuthContext, msg: AuthMsg): Promise<AuthOutcome> {
-  if (typeof msg.deviceId !== 'string' || typeof msg.signature !== 'string')
+  if (typeof msg.deviceId !== 'string' || typeof msg.signature !== 'string' || !optionalString(msg.tlsFingerprint))
     return { ok: false, code: 'bad_request', message: 'Malformed auth message' }
   const device = ctx.store.device(msg.deviceId)
   if (!device) return { ok: false, code: 'auth_failed', message: ctx.store.removedDevices()?.includes(msg.deviceId) ? REMOVED_BY_UPGRADE : 'Unknown device. Pair it again.' }
@@ -118,9 +124,9 @@ export async function authenticate(ctx: AuthContext, msg: AuthMsg): Promise<Auth
 }
 
 export async function pair(ctx: AuthContext, msg: PairMsg, maxFailures = 20): Promise<AuthOutcome> {
-  if (typeof msg.code !== 'string' || typeof msg.publicKey !== 'string' || typeof msg.signature !== 'string')
+  if (typeof msg.code !== 'string' || typeof msg.publicKey !== 'string' || typeof msg.signature !== 'string' || !optionalString(msg.tlsFingerprint) || !optionalString(msg.name))
     return { ok: false, code: 'bad_request', message: 'Malformed pair message' }
-  const name = String(msg.name ?? '').trim().slice(0, 64) || 'Unnamed device'
+  const name = (msg.name ?? '').trim().slice(0, 64) || 'Unnamed device'
   if (!(await isValidPublicKey(msg.publicKey))) return { ok: false, code: 'bad_request', message: 'Invalid device public key' }
   if (tlsMismatch(ctx, msg.tlsFingerprint)) return { ok: false, code: 'auth_failed', message: 'TLS certificate mismatch' }
   let sig: Uint8Array

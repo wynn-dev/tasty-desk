@@ -1,7 +1,8 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { noLegReports, legReports } from '../../../packages/core/tests/orderReports'
-import { mapOrder, mapPosition } from '@tasty-desk/core'
+import { Brokerage, mapOrder, mapPosition } from '@tasty-desk/core'
+import { newYorkDate } from '@tasty-desk/core/pnl'
 import type { AgentAuditEntry, AgentSettings, Order, OrderIntent, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
 import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
@@ -9,7 +10,7 @@ import { callTool, listTools, type AgentEngine, type ApprovalAsk, type ToolConte
 import { McpHandler } from '../src/mcp/server'
 import type { EnginePrincipal } from '../src/orders/engine'
 import type { IntentRow } from '../src/orders/intents'
-import { device, fixture, type Fixture } from './fakeBroker'
+import { device, fixture, rawOrder, type Fixture } from './fakeBroker'
 
 const vi = { fn: mock }
 
@@ -247,6 +248,21 @@ describe('tool permissions', () => {
     expect(complete).toMatchObject({ averageOpenPrice: 100, unrealizedPnl: -5 })
   })
 
+  it('counts only what was realized today, and gives that of closed positions with the balances', async () => {
+    const { ctx } = toolContext()
+    const stock = { 'account-number': 'A1', symbol: 'AMD', 'instrument-type': 'Equity', quantity: '10', 'quantity-direction': 'Long', 'realized-day-gain': '25', 'realized-day-gain-effect': 'Credit' }
+    const today = newYorkDate(Date.now())
+    const positions = ['2020-01-02', today].map((date) => mapPosition({ ...stock, 'realized-day-gain-date': date }))
+    const snapshot = ctx.session().snapshot('A1')
+    const gains = [{ symbol: 'MSFT', realizedDayGain: 40, realizedDayGainDate: today }]
+    const tell = (complete: boolean) => (ctx.session().snapshot = () => ({ ...snapshot, positions, closedToday: { gains, complete } }))
+    tell(true)
+    expect(json(await callTool(ctx, 'get_positions', { accountNumber: 'A1' })).map((p: any) => [p.symbol, p.realizedDayGain])).toEqual([['AMD', 0], ['AMD', 25]])
+    expect(json(await callTool(ctx, 'get_balances', { accountNumber: 'A1' })).closedPositionsRealizedToday).toBe(40)
+    tell(false)
+    expect(json(await callTool(ctx, 'get_balances', { accountNumber: 'A1' })).closedPositionsRealizedToday).toBeNull()
+  })
+
   it('get_positions keeps the mark but omits value and P&L without a contract size', async () => {
     const { ctx } = toolContext()
     const call = { 'account-number': 'A1', symbol: 'SPY   270115C00670000', 'instrument-type': 'Equity Option', quantity: '2', 'quantity-direction': 'Long', 'average-open-price': '100' }
@@ -347,6 +363,21 @@ describe('tool permissions', () => {
       const orders = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1', status }))
       expect(orders).toMatchObject([{ id: '1', status: 'Not known whether it still works · change #2 unconfirmed', cancellable: true }, { id: '2', status: 'Status unknown, unconfirmed' }])
     }
+  })
+
+  it('says the same of a working order in both lists when its last report leaves out whether it can be cancelled', async () => {
+    const { ctx } = toolContext()
+    const report: Record<string, unknown> = rawOrder({ cancellable: undefined })
+    const b = new Brokerage({ env: 'mock', transport: { request: async () => ({ data: { items: [report] } }), accessToken: async () => '', close() {} }, streamerUrl: '', onStatus() {}, onAccount() {} } as any)
+    const store = (b as any).newStore('A1')
+    Object.assign(b, { ready: true, store: () => store })
+    ctx.session().todayOrders = () => b.todayOrders('A1')
+    ctx.session().snapshot = () => store.snapshot()
+    for (const [cancellable, can] of [[undefined, true], [false, false], [undefined, false], [true, true]]) {
+      Object.assign(report, { cancellable, 'updated-at': (report['updated-at'] as number) + 1 })
+      for (const status of ['today', 'working']) expect(json(await callTool(ctx, 'get_orders', { accountNumber: 'A1', status }))).toMatchObject([{ status: 'Live', cancellable: can }])
+    }
+    store.dispose()
   })
 
   for (const ended of ['Live', 'Filled', 'Cancelled'] as const)

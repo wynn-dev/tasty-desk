@@ -127,6 +127,8 @@ for arch in arm64 x64; do
   [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$version" ]] || fail 'App version mismatch.'
   [[ $(plutil -extract CFBundleDisplayName raw "$plist") == 'Tasty Desk' ]] || fail 'App name mismatch.'
   [[ $(lipo -archs "$app/Contents/MacOS/Tasty Desk") == "${arch/x64/x86_64}" ]] || fail 'App architecture mismatch.'
+  # Read back from the built app: it must refuse to run as Node, with Node's debugger or from changed code.
+  node scripts/check-fuses.mjs "$app" || fail "Wrong Electron fuses in the $arch app."
   codesign --verify --deep --strict "$app"
   xcrun stapler validate "$app"
   spctl --assess --type execute -vv "$app"

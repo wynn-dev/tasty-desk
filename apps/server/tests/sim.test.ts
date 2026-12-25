@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it, setSystemTime } from 'bun:test'
 import { buildOcc, SymbolResolver, TastyApi } from '@tasty-desk/core'
 import { nextFridays } from '../src/sim/market'
 import { MockTransport } from '../src/sim/transport'
@@ -41,6 +41,16 @@ describe('simulator order matching', () => {
     })
     match()
     expect(order(s.data.order.id).status).toBe('Filled')
+  })
+
+  it('an order changed to Market does not fill while fills are paused', async () => {
+    const legs = [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', action: 'Buy to Open' }]
+    const r = await sim.request('POST', `/accounts/${A}/orders`, { body: { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1.00', 'price-effect': 'Debit', legs } })
+    const changed = await sim.request('PUT', `/accounts/${A}/orders/${r.data.order.id}`, { body: { 'order-type': 'Market', 'time-in-force': 'Day' } })
+    await Bun.sleep(400)
+    expect(order(changed.data.id).status).toBe('Live')
+    match()
+    expect(order(changed.data.id).status).toBe('Filled')
   })
 
   it('prices a ratio spread per gcd unit', async () => {
@@ -150,4 +160,59 @@ describe('simulator option underlyings', () => {
     sim.fillNow(r.data.order.id)
     expect((await api.positions(A)).find((p) => p.symbol === symbol)?.underlying).toBe(underlying)
   })
+})
+
+it('reports what the closes of a position made today, and the closed position where it is asked for', async () => {
+  const acct = '5WT00002'
+  const api = new TastyApi(sim)
+  const trade = async (action: string, quantity: number) => {
+    const { data } = await sim.request('POST', `/accounts/${acct}/orders`, { body: { 'order-type': 'Market', 'time-in-force': 'Day', legs: [{ 'instrument-type': 'Equity', symbol: 'MSFT', quantity, action }] } })
+    sim.fillNow(data.order.id)
+    return Number(order(data.order.id).legs[0].fills[0]['fill-price'])
+  }
+  // Other tests trade in this account too.
+  const held = async () => (await api.positions(acct)).filter((p) => p.symbol === 'MSFT')
+  let gain = ((await trade('Sell to Close', 10)) - 410) * 10
+  expect(gain).not.toBe(0)
+  expect(await held()).toMatchObject([{ quantity: 30, realizedDayGain: expect.closeTo(gain, 4) }])
+  expect(await api.closedPositions(acct)).toEqual([])
+  gain += ((await trade('Sell to Close', 30)) - 410) * 30
+  expect(await held()).toEqual([])
+  expect(await api.closedPositions(acct)).toMatchObject([{ symbol: 'MSFT', quantity: 0, realizedDayGain: expect.closeTo(gain, 4) }])
+  // Held again, it counts in the position alone.
+  await trade('Buy to Open', 1)
+  expect(await held()).toMatchObject([{ quantity: 1, realizedDayGain: expect.closeTo(gain, 4) }])
+  expect(await api.closedPositions(acct)).toEqual([])
+})
+
+it.each([
+  ['long', 'Buy to Open', 'Sell to Close', '5WT00002', 'MSFT', 40, 1],
+  ['short', 'Sell to Open', 'Buy to Close', '5WT00001', 'SPY', 50, -1]
+] as const)('measures the day of a %s position added to today from the last close and what was added', async (_, add, reduce, acct, symbol, held, sign) => {
+  const own = new MockTransport()
+  const api = new TastyApi(own)
+  const trade = async (action: string, quantity: number) => {
+    const { data } = await own.request('POST', `/accounts/${acct}/orders`, { body: { 'order-type': 'Market', 'time-in-force': 'Day', legs: [{ 'instrument-type': 'Equity', symbol, quantity, action }] } })
+    own.fillNow(data.order.id)
+    return Number(own.allOrders().find((o) => o.id === data.order.id).legs[0].fills[0]['fill-price'])
+  }
+  const position = async () => (await api.positions(acct)).find((p) => p.symbol === symbol)!
+  try {
+    setSystemTime(new Date('2026-12-22T18:00:00Z'))
+    await own.start()
+    own.matching = false
+    setSystemTime(new Date('2026-12-23T18:00:00Z'))
+    const close = (await position()).closePrice!
+    const from = (held * close + 10 * (await trade(add, 10))) / (held + 10)
+    expect(from).not.toBe(close)
+    expect((await position()).dayOpenPrice).toBeCloseTo(from, 4)
+    // Selling a part leaves what the rest is measured from.
+    let gain = ((await trade(reduce, 20)) - from) * 20 * sign
+    expect(await position()).toMatchObject({ dayOpenPrice: expect.closeTo(from, 4), realizedDayGain: expect.closeTo(gain, 3) })
+    gain += ((await trade(reduce, held - 10)) - from) * (held - 10) * sign
+    expect(await api.closedPositions(acct)).toMatchObject([{ symbol, realizedDayGain: expect.closeTo(gain, 3) }])
+  } finally {
+    setSystemTime()
+    own.close()
+  }
 })

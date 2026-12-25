@@ -24,7 +24,7 @@ vi.mock('../src/renderer/src/api', () => ({
       const boot = {
         status: { sessionId: 0, server: { state: 'unpaired' }, readOnly: false },
         settings: { readOnly: false },
-        account: { accounts: [] },
+        account: { accounts: [], positions: [], orders: [] },
         lock: { locked: false },
         freshness: { live: false },
         quotes: [],
@@ -33,7 +33,7 @@ vi.mock('../src/renderer/src/api', () => ({
       // Main pushes these after taking the snapshot but before its reply reaches the window.
       events.emit('status', { sessionId: 1, server: { state: 'connected' }, readOnly: true })
       events.emit('settings', { readOnly: true })
-      events.emit('account', { accountNumber: 'sim' })
+      events.emit('account', { accountNumber: 'sim', positions: [], orders: [] })
       events.emit('freshness', { live: true })
       events.emit('userState', { key: 'drawing', deleted: true })
       events.emit('lock', { locked: false })

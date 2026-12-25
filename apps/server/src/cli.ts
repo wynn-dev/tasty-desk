@@ -3,24 +3,25 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join, resolve } from 'node:path'
-import { HttpTransport } from '@tasty-desk/core'
+import { blankSecrets, HttpTransport } from '@tasty-desk/core'
 import type { DevicePermission } from '@tasty-desk/core/types'
 import { DEFAULT_DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
 import { formatFingerprint, formatPairingLink } from '@tasty-desk/protocol'
-import { createPairingCode, parsePermissionList } from './auth'
+import { createPairingCode, lacks, parsePermissionList } from './auth'
 import { DEFAULT_PORT, defaultConfig, ensureDir, ENV_LABEL, loadConfig, saveConfig, serverFor, toCoreEnv, type ServerConfig, type ServerEnv } from './config'
 import { Store } from './db'
 import { runDoctor } from './doctor'
 import { checkListen } from './listen'
-import { refuseUnlockedServer } from './lock'
+import { lockDataDir, refuseUnlockedServer } from './lock'
 import { agentTokenBlob, agentTokenMayBeKnownTo, newAgentToken } from './mcp/token'
-import { CONFIG_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
+import { CONFIG_FILE, DB_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
 import { ask, confirm, isInteractive } from './prompt'
 import { terminalQr } from './qr'
+import { DiskReserve } from './reserve'
 import { createMasterKey, loadMasterKey } from './secrets'
 import { DeskServer } from './server'
 import { installService, planService, readManifest, uninstallService, type ServiceManifest, type ServiceSpec } from './service'
-import { CREDENTIALS_SECRET, loadCredentials, saveCredentials } from './session'
+import { CREDENTIALS_SECRET, loadCredentials, saveCredentials, unreadableLogin } from './session'
 import { loadTls } from './tls'
 import { RELEASES_URL, VERSION } from './version'
 
@@ -127,8 +128,9 @@ function configDirOf(a: Args) {
   return resolve(flag(a, 'config') ?? defaultConfigDir())
 }
 
-const out = (s = '') => process.stdout.write(`${s}\n`)
-const err = (s: string) => process.stderr.write(`${s}\n`)
+// Everything a command prints goes through these two: an error from tastytrade can repeat a token.
+const out = (s = '') => process.stdout.write(`${blankSecrets(s)}\n`)
+const err = (s: string) => process.stderr.write(`${blankSecrets(s)}\n`)
 
 // ------------------------------------------------------------------ help
 
@@ -143,7 +145,7 @@ Setup
                        --trust-proxy  --name NAME  --read-only | --no-read-only  --data DIR  --yes  --force
   login                store tastytrade client secret + refresh token (encrypted)
                        --secret-file F --refresh-file F (or prompt / stdin)  --no-verify
-  logout               delete stored tastytrade credentials
+  logout               delete every stored tastytrade login, from the database file too
 
 Run
   start                run in the foreground
@@ -155,8 +157,10 @@ Run
 Devices
   pair                 make a one-time pairing code (and QR)
                        --permissions read,preview,trade,modify,admin  --ttl MIN  --name LABEL  --url URL  --json  --no-qr
+                       trade brings modify, so that the device can cancel what it sends
   devices list         --json
-  devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all)
+  devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all);
+                               trade brings modify, so that the device can cancel what it sends
   devices deny ID PERM...      remove permissions
   devices revoke ID            revoke now (live connections drop at once)
                                --regenerate-agent-token  also replace the agent (MCP) token it may know
@@ -199,6 +203,8 @@ const pairAgain = (a: Args) =>
 function openStore(a: Args, cfg: ServerConfig) {
   const world = cfg.env === 'simulator' ? 'simulator' : 'live'
   let store: Store
+  // Taking the lock and giving it back throws when a server runs on this folder already.
+  if (a._[0] === 'start') new DiskReserve(cfg.dataDir).makeRoomToOpen(() => lockDataDir(cfg.dataDir)())
   try {
     store = new Store(cfg.dataDir, world)
   } catch (e) {
@@ -409,7 +415,8 @@ async function cmdLogin(a: Args) {
       out('ok')
     } catch (e) {
       out('failed')
-      throw new Error(`tastytrade refused these credentials: ${(e as Error).message}. Nothing was saved.`)
+      // The cause is what tastytrade said; the message itself is about a stored login.
+      throw new Error(`tastytrade refused these credentials: ${(((e as Error).cause ?? e) as Error).message}. Nothing was saved.`)
     }
   }
   const store = openStore(a, { ...cfg, env })
@@ -422,17 +429,49 @@ async function cmdLogin(a: Args) {
   out(`Saved encrypted credentials for ${env}.${runtimeInfo(cfg) ? ' The running server reconnects with them now.' : ''}`)
 }
 
+/**
+ * Removes every tastytrade login this config's server has stored. They are
+ * all in the live data folder, whatever `env` is set now: the simulator has none.
+ */
 async function cmdLogout(a: Args) {
-  const cfg = serverOf(a)
-  const env = toCoreEnv(cfg.env)
-  const store = openStore(a, cfg)
-  try {
-    store.deleteSecret(`${CREDENTIALS_SECRET}:${env}`)
-    store.audit({ actor: 'cli', action: 'logout', args: env, outcome: 'ok' })
-  } finally {
-    store.close()
+  const cfg = loadConfig(configDirOf(a))
+  const dir = cfg.dataDir
+  const prefix = `${CREDENTIALS_SECRET}:`
+  const simulator = has(a, 'simulator')
+  let stored: string[] = []
+  let erased = true
+  if (existsSync(join(dir, DB_FILE))) {
+    let store: Store
+    try {
+      store = new Store(dir)
+    } catch (e) {
+      throw new Error(`Cannot open database in ${dir}: ${(e as Error).message}`)
+    }
+    try {
+      stored = store.secretNames(prefix)
+      if (!simulator) {
+        for (const name of stored) store.deleteSecret(name)
+        erased = store.eraseDeleted()
+        store.audit({ actor: 'cli', action: 'logout', args: stored.map((n) => n.slice(prefix.length)).join(',') || 'none', outcome: 'ok' })
+      }
+    } finally {
+      store.close()
+    }
   }
-  out(`Deleted stored credentials for ${env}.`)
+  const envs = stored.map((n) => n.slice(prefix.length)).join(' and ')
+  if (simulator) {
+    out('The simulator has no tastytrade login: nothing was removed.')
+    if (stored.length) out(`The login for ${envs} is still stored in ${dir}. To remove it: tdsrv logout${configFlag(a)}`)
+    return
+  }
+  if (stored.length) {
+    out(`Removed the stored tastytrade login for ${envs} from ${dir}.`)
+    out('To stop this login working anywhere, also delete its grant on my.tastytrade.com (Manage → My Profile → API → OAuth Applications).')
+  } else out(`No tastytrade login was stored in ${dir}: nothing was removed.`)
+  if (!erased) {
+    err(`An older copy may still be readable in ${join(dir, DB_FILE)} or ${DB_FILE}-wal: the cleanup could not finish (disk full, or the database was busy). Run tdsrv logout${configFlag(a)} again.`)
+    process.exitCode = 1
+  }
 }
 
 /**
@@ -455,7 +494,7 @@ async function cmdStart(a: Args) {
   const configDir = configDirOf(a)
   const cfg = serverOf(a)
   const forceReadOnly = process.env.TASTY_FORCE_READONLY === '1' || has(a, 'read-only')
-  const { box } = loadMasterKey(configDir)
+  const { box, source } = loadMasterKey(configDir)
   const store = openStore(a, cfg)
   const portFlag = flag(a, 'port')
   const server = new DeskServer({
@@ -477,6 +516,8 @@ async function cmdStart(a: Args) {
   }
   out(`Tasty Desk server ${VERSION}`)
   out(`  environment  ${label(cfg)}${server.session.readOnlyLocked ? ' (read-only, locked)' : server.session.readOnly ? ' (read-only)' : ''}`)
+  const unreadable = unreadableLogin(store, box, toCoreEnv(cfg.env), source)
+  if (unreadable) out(`  credentials  ${unreadable}`)
   out(`  listening    ${server.url}`)
   if (server.tls) out(`  tls          ${server.tls.selfSigned ? 'self-signed' : 'CA-signed'}, SHA-256 ${formatFingerprint(server.tls.fingerprint)}`)
   out(`  data         ${cfg.dataDir}`)
@@ -502,9 +543,24 @@ async function cmdStart(a: Args) {
   await new Promise(() => {})
 }
 
+/** What an owner gives a device: one that may send orders can also cancel them. */
+const ableToCancel = (p: DevicePermission[]): DevicePermission[] => (p.includes('trade') ? parsePermissionList([...p, 'modify']) : p)
+
+/** What a device can do with orders now, and what it still needs `preview` for. */
+function ordersNote(d: { id: string; name: string; permissions: DevicePermission[] }, cfg: ServerConfig, a: Args) {
+  const words = { place: 'place', replace: 'change', cancel: 'cancel' }
+  const say = (is: (missing?: DevicePermission) => boolean) =>
+    (['place', 'replace', 'cancel'] as const).filter((p) => is(lacks(d.permissions, p))).map((p) => words[p]).join(', ').replace(/, (\w+)$/, ' and $1')
+  const needs = say((missing) => missing === 'preview')
+  return (
+    `Note: ${d.name} can now ${say((missing) => !missing)} orders${cfg.env === 'production' ? ' with real money' : ''}.` +
+    (needs ? ` To ${needs} them it also needs preview: tdsrv devices grant ${d.id} preview${has(a, 'simulator') ? ' --simulator' : ''}${configFlag(a)}` : '')
+  )
+}
+
 async function cmdPair(a: Args) {
   const cfg = serverOf(a)
-  const perms: DevicePermission[] = flag(a, 'permissions') ? parsePermissionList(flag(a, 'permissions')!) : DEFAULT_DEVICE_PERMISSIONS
+  const perms: DevicePermission[] = flag(a, 'permissions') ? ableToCancel(parsePermissionList(flag(a, 'permissions')!)) : DEFAULT_DEVICE_PERMISSIONS
   const ttlMin = Number(flag(a, 'ttl') ?? cfg.pairingTtlMinutes)
   if (!(ttlMin > 0 && ttlMin <= 60)) throw new UsageError('--ttl must be 1-60 minutes')
   const store = openStore(a, cfg)
@@ -609,7 +665,8 @@ async function cmdDevices(a: Args) {
     }
     if (sub === 'grant' || sub === 'deny') {
       if (d.revokedAt) throw new Error(`${d.id} is revoked; pair it again instead.`)
-      const perms = parsePermissionList(a._.slice(3))
+      const named = parsePermissionList(a._.slice(3))
+      const perms = sub === 'grant' ? ableToCancel(named) : named
       if (!perms.length) throw new UsageError('Name at least one permission: read, preview, trade, modify, admin (or all)')
       const next = has(a, 'replace')
         ? perms
@@ -619,7 +676,7 @@ async function cmdDevices(a: Args) {
       const out2 = store.setPermissions(d.id, parsePermissionList(next))
       store.audit({ actor: 'cli', action: `devices.${sub}`, args: `${d.id} ${perms.join(',')}`, outcome: 'ok' })
       if (sub === 'grant' && perms.some((p) => p === 'trade' || p === 'modify'))
-        out(`Note: ${d.name} can now ${perms.includes('trade') ? 'place' : 'change and cancel'} orders${cfg.env === 'production' ? ' with real money' : ''}.`)
+        out(ordersNote(out2, cfg, a))
       return out(`${out2.id} now has: ${out2.permissions.join(', ') || 'nothing'}`)
     }
     throw new UsageError(`Unknown: tdsrv devices ${sub}`)

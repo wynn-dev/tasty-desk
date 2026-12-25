@@ -8,6 +8,7 @@ import { REMOVED_BY_UPGRADE } from '../src/auth'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
 import { DB_FILE, LOCK_FILE, RUNTIME_FILE } from '../src/paths'
+import { limitBuy } from './fakeBroker'
 import { makeSigner, newClient, waitFor } from './helpers'
 
 // Real server processes, as an owner starts them. The live ones have no
@@ -458,6 +459,70 @@ describe('simulator data and live data never share a store', () => {
   }, 60_000)
 })
 
+describe('whoever may trade can also cancel', () => {
+  const permissions = async (id: string) => JSON.parse((await ok('devices', 'list', '--json', SIM)).out).find((d: { id: string }) => d.id === id).permissions
+
+  it('a device given `trade` alone cancels the order it sent, and the command says what it gave', async () => {
+    await init()
+    await start(SIM)
+    const link = JSON.parse((await ok('pair', '--json', SIM)).out) as { url: string; code: string }
+    const signer = await makeSigner()
+    const client = newClient(link.url, signer)
+    clients.push(client)
+    const { id } = await client.pair(link.code, 'Phone')
+    expect(await permissions(id)).toEqual(['read', 'preview'])
+
+    const said = (await ok('devices', 'grant', id, 'trade', SIM)).out
+    expect(said).toContain('Phone can now place, change and cancel orders')
+    expect(said).toContain('now has: read, preview, trade, modify')
+    await waitFor(async () => (await client.call('status')).api === 'connected', 10_000, 'the simulator')
+    const accountNumber = '5WT00001'
+    const review = await client.call('orders.preview', { accountNumber, clientRequestId: 'buy', order: limitBuy() } as never)
+    const sent = await client.call('orders.submit', { intentId: review.id, accountNumber })
+    expect(sent.outcome).toBe('accepted')
+    const cancel = await client.call('orders.prepareCancel', { accountNumber, orderId: sent.broker!.orderId!, clientRequestId: 'cancel' })
+    expect((await client.call('orders.submit', { intentId: cancel.id, accountNumber })).outcome).toBe('accepted')
+  }, 60_000)
+
+  it('the command says what the device can do, not what it was given, and what it still needs', async () => {
+    await init()
+    await start(SIM)
+    const { id } = await owner(SIM)
+    const preview = `it also needs preview: tdsrv devices grant ${id} preview --simulator`
+    await ok('devices', 'grant', id, '--replace', 'read', SIM)
+    const trade = (await ok('devices', 'grant', id, 'trade', SIM)).out
+    expect(trade).toContain('can now cancel orders.')
+    expect(trade).toContain(`To place and change them ${preview}`)
+    expect(await permissions(id)).toEqual(['read', 'trade', 'modify'])
+    await ok('devices', 'deny', id, 'trade', SIM)
+    expect((await ok('devices', 'grant', id, 'modify', SIM)).out).toContain(`can now cancel orders. To change them ${preview}`)
+    await ok('devices', 'grant', id, 'preview', SIM)
+    const all = (await ok('devices', 'grant', id, 'trade', SIM)).out
+    expect(all).toContain('can now place, change and cancel orders.')
+    expect(all).not.toContain('also needs')
+  }, 60_000)
+
+  it('no other permission brings one, and what was given is taken away one by one', async () => {
+    await init()
+    await start(SIM)
+    const { id } = await owner(SIM)
+    const after = async (...args: string[]) => {
+      await ok('devices', args[0]!, id, ...args.slice(1), SIM)
+      return permissions(id)
+    }
+    expect(await after('grant', '--replace', 'read', 'preview')).toEqual(['read', 'preview'])
+    expect(await after('grant', 'admin')).toEqual(['read', 'preview', 'admin'])
+    expect(await after('grant', 'trade')).toEqual(['read', 'preview', 'trade', 'modify', 'admin'])
+    // without trade it can still cancel what is open
+    expect(await after('deny', 'trade')).toEqual(['read', 'preview', 'modify', 'admin'])
+    await after('grant', 'trade')
+    expect(await after('deny', 'modify')).toEqual(['read', 'preview', 'trade', 'admin'])
+    // it holds trade alone: a grant of something else does not widen that
+    expect(await after('grant', 'preview')).toEqual(['read', 'preview', 'trade', 'admin'])
+    expect(JSON.parse((await ok('pair', '--json', '--permissions', 'read,preview,trade', SIM)).out).permissions).toEqual(['read', 'preview', 'trade', 'modify'])
+  }, 60_000)
+})
+
 describe('one running server per data folder', () => {
   /** A cancel the running server sent and has no answer to yet. */
   const underWay = () => {
@@ -562,6 +627,19 @@ describe('one running server per data folder', () => {
       await up[0].end()
       expect((await start(...which)).url).toBeDefined()
     }, 60_000)
+
+  it('waits for another process that is setting up the new database, and does not say it is locked', async () => {
+    const other = Bun.spawn(
+      [process.execPath, '-e', "const d = new (require('bun:sqlite').Database)(process.argv[1], { create: true }); d.exec('BEGIN IMMEDIATE'); console.log('held'); await Bun.sleep(300); d.close()", join(root, DB_FILE)],
+      { env, stdout: 'pipe', stderr: 'inherit', stdin: 'ignore' }
+    )
+    const { value } = await other.stdout.getReader().read()
+    expect(new TextDecoder().decode(value)).toContain('held')
+    const s = new Store(root, 'simulator')
+    expect(s.db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
+    s.close()
+    expect(await other.exited).toBe(0)
+  }, 20_000)
 
   it('a start that fails leaves the folder free', async () => {
     await init()

@@ -403,35 +403,6 @@ export function cleanError(e: unknown): string {
   return m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
-export function useVirtualRange(el: HTMLElement | null, count: number, rowHeight: number, overscan = 3): [number, number] {
-  const [range, setRange] = useState<[number, number]>(() => [0, Math.min(count, 40)])
-  useEffect(() => {
-    if (!el) return
-    let raf: number | null = null
-    const compute = () => {
-      raf = null
-      const top = el.scrollTop
-      const h = el.clientHeight
-      const start = Math.max(0, Math.floor(top / rowHeight) - overscan)
-      const end = Math.min(count, Math.ceil((top + h) / rowHeight) + overscan)
-      setRange((prev) => (prev[0] === start && prev[1] === end ? prev : [start, end]))
-    }
-    compute()
-    const onScroll = () => {
-      if (raf === null) raf = requestAnimationFrame(compute)
-    }
-    el.addEventListener('scroll', onScroll, { passive: true })
-    const ro = new ResizeObserver(compute)
-    ro.observe(el)
-    return () => {
-      el.removeEventListener('scroll', onScroll)
-      ro.disconnect()
-      if (raf !== null) cancelAnimationFrame(raf)
-    }
-  }, [el, count, rowHeight, overscan])
-  return [Math.min(range[0], count), Math.min(range[1], count)]
-}
-
 export function Seg<T extends string>({ value, options, onChange }: { value: T; options: { v: T; label: string }[]; onChange: (v: T) => void }) {
   return (
     <div className="seg">

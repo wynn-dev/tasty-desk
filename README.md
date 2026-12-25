@@ -76,6 +76,8 @@ The simulator never shares anything with your live server. It keeps its own devi
 
 One server runs per data folder. A second `tdsrv start` stops with a message that names the one already running.
 
+The server keeps 8 MB of the disk for itself in `disk-reserve` in the data folder, so that cancels can still be saved and sent when the disk is full. New orders and changes are refused until there is room again. Both apps warn below 500 MB. Don't delete the file: it is all that keeps cancels working then. On a disk with snapshots, such as a Mac with local Time Machine snapshots, the space it gives up may not come free: if a cancel is refused because the disk is full, cancel the order in tastytrade's own app.
+
 **Devices stay paired when upgrading from 0.2.0 or 0.2.1.**
 
 *Only for older folders shared by the simulator and live server*, stop the old server before starting the new version, then [pair each device again](#pair-a-device) with its own server. The old data doesn't say which devices and agents were allowed only in the simulator, so the first time the folder is used for live, its devices, pairing codes, agent token and agent settings are removed. Your orders, tastytrade login, watchlists, drawings and the read-only switch stay; check read-only once, as it may have been changed in the simulator. The server's start output and the app say this too. The simulator starts with an empty folder.
@@ -183,11 +185,11 @@ It prints a QR code, a one-time code like `7KQ2M-9XD4P` (10 minutes, single use)
 
 The app makes a P-256 key pair, keeps the private key encrypted with the macOS keychain, and registers the public key with the code. After that it authenticates every connection by signing a fresh challenge from the server.
 
-On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair…` and pairs at once) or paste the link. The device key lives in the Secure Enclave. A second, biometric trade key is registered with one Face ID / Touch ID prompt. The server accepts an order, change or cancel from an iPhone only when that key signed it, and refuses them all until it is set up. The same goes for giving an agent or a device more trading power. If you delete the iPhone app and install it again, pair it again: it is then a new device with new keys, so revoke the old one.
+On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair…`: the app shows the server's address and name, and pairs when you tap **Pair**) or paste the link. A link opened while the iPhone is paired changes nothing, and is not kept: unpair in Settings first. The device key lives in the Secure Enclave. A second, biometric trade key is registered with one Face ID / Touch ID prompt. The server accepts an order, change or cancel from an iPhone only when that key signed it, and refuses them all until it is set up. The same goes for giving an agent or a device more trading power. If you delete the iPhone app and install it again, pair it again: it is then a new device with new keys, so revoke the old one.
 
 ```bash
 tdsrv devices list
-tdsrv devices grant dev_8f3a… trade modify     # add permissions (applies to live connections at once)
+tdsrv devices grant dev_8f3a… trade            # add permissions (applies to live connections at once); trade brings modify
 tdsrv devices deny dev_8f3a… trade
 tdsrv devices revoke dev_8f3a…                  # its connections drop within half a second
 tdsrv devices trade-key-reset dev_8f3a…         # forget an iPhone's Face ID / Touch ID trade key; it cannot trade until it sets up a new one
@@ -205,7 +207,7 @@ Permissions:
 | `modify` | change and cancel orders, approve agent changes and cancels |
 | `admin` | manage devices, agent (MCP) settings and token, turn read-only off |
 
-New devices get `read` and `preview`. `admin` does not imply `trade`.
+New devices get `read` and `preview`. `admin` does not imply `trade`. Giving a device `trade` with `tdsrv pair` or `tdsrv devices grant` also gives it `modify`, so it can cancel what it sends. A device that was given `trade` alone before keeps exactly that until you grant it `modify`; the iPhone app says so in Orders and Settings, with the command.
 
 ## Install the desktop app
 
@@ -271,7 +273,7 @@ The token is stored encrypted on the server. The app's window only shows its las
 | Permission | Tools | Default |
 | --- | --- | --- |
 | Market data | `search_symbols`, `get_quotes` (up to 50), `get_option_chain` | on |
-| Account | `get_accounts`, `get_balances`, `get_positions` (with marks) | on |
+| Account | `get_accounts`, `get_balances` (with what positions closed today realized), `get_positions` (with marks) | on |
 | Orders | `get_orders` (working / today), `get_intent`, `list_intents` | on |
 | Preview orders | `preview_order` (dry run; returns an `intentId`; nothing is sent) | on |
 | Place orders | `place_order {intentId, accountNumber}` (single, multi-leg, bracket) | **off** |
@@ -284,9 +286,9 @@ The token is stored encrypted on the server. The app's window only shows its las
 **Guards for agent orders:**
 
 - **Approval:** each agent order, change and cancel pops up on your connected devices that hold `trade` (orders) or `modify` (changes, cancels), with the exact reviewed request, account and environment. The approval is bound to that intent. The first answer wins. No device online, no answer within 60 seconds, or every asked device disconnecting means **rejected**. Right before sending, the server checks again that the approving device still exists and holds the permission. On by default.
-- **Net premium cap** (was "max order value"): refused above this amount ($1,000 by default): |net price per spread unit| × units (gcd of leg quantities) × multiplier, with one shared pricing model. Market orders are valued at a fresh ask (buys) or bid (sells) from the live feed, at review and again after approval; a stale or missing quote means no order. A bracket's exits are each held to the cap too, at their limit or stop price. Legs with different multipliers are refused. **This is not a risk limit**: it does not bound the risk of short options, or what stop and market orders fill at.
+- **Net premium cap** (was "max order value"): refused above this amount ($1,000 by default): |net price per spread unit| × units (gcd of leg quantities) × multiplier, with one shared pricing model. An order is valued at the price on it, or at the market's when it can fill there right away: a market order, a sell limit below the bid, a buy stop whose trigger is below the ask, and a spread whose limit is at or through the market are valued at a fresh ask (buys) and bid (sells) from the live feed, at review and again after approval. For these a stale or missing quote means no order, so outside market hours an agent cannot send them. A buy at a limit is valued at its limit and a sell stop at its trigger, without a quote. The approval shows this value. A bracket's exits are each held to the cap too, at their limit or stop price; the stop-loss of a short entry buys, so it is valued at the ask when its trigger is below it. If the feed gives a quote no exchange time, it counts for these orders while it arrived no more than 5 s ago; a market order still needs the exchange time. Legs with different multipliers are refused. **This is not a risk limit**: it does not bound the risk of short options, or what a stop or market order fills at later.
 - **Instrument types:** only the types you tick (equities by default), for orders, changes and cancels. An order whose type is unknown is left alone.
-- **Rate limit:** at most 10 agent order actions per minute (you can change it): orders, changes and cancels together. Your own actions do not count.
+- **Rate limit:** at most 10 agent order actions per minute (you can change it): orders, changes and cancels together. Requests for your approval are held to the same number per minute, and at most 3 can be waiting for you at once; an agent that asks for more is refused at once and told why. Your own actions do not count.
 - **Read-only** blocks agents too. Agent orders go through the same order engine as yours (frozen request, at-most-once dispatch, reconciliation). Intents are bound to the agent token: after **Regenerate**, older intents cannot be sent.
 - Every tool call is audited (time, tool, arguments, outcome; never the token). The last 20 show in the dialog.
 
@@ -296,7 +298,7 @@ The token is stored encrypted on the server. The app's window only shows its las
 tdsrv init        create config, data dir and master key   --env --host --port --tls-cert --tls-key
                   --allow-private-http --public-url --trust-proxy --name --read-only | --no-read-only --data --yes --force
 tdsrv login       store tastytrade credentials (encrypted)   --secret-file --refresh-file --no-verify
-tdsrv logout      delete them
+tdsrv logout      delete every stored login, from the database file too (then delete the grant on my.tastytrade.com)
 tdsrv start       run in the foreground                       --simulator --read-only --insecure
                   --allow-private-http --host --port
 tdsrv service     install [--system --user-name U --dry-run] | uninstall | start | stop | restart | status | logs

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { UNREAD } from '@tasty-desk/core'
 import type { Order } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
-import { IntentStore } from '../src/orders/intents'
+import { IntentStore, stillCounts } from '../src/orders/intents'
 import { DB_FILE, SIMULATOR_DIR } from '../src/paths'
 import { cancelOrder, pairClient, startServer, waitFor } from './helpers'
 import { oldDatabase } from './oldDatabase'
@@ -98,6 +98,30 @@ describe('upgrading a database', () => {
       const [row] = new IntentStore(s.db).list('mock', { unresolved: true })
       expect(row).toMatchObject({ id: 'i-unknown', account: 'A1', dispatch: 'unknown', externalId: 'td-i-unknown', request: { price: '1.0' } })
     })
+  })
+
+  it('from before only a device that may trade lifted the block of an unknown order: every one counts again until such a device dismisses it now', () => {
+    const at = 1700
+    const acks = JSON.stringify([{ by: 'dev_desk', at }])
+    const unknown = (id: string) =>
+      `INSERT INTO intents (id, env, account, operation, principal_kind, principal_id, view, brokerage_gen, review, dispatch, created_at, expires_at, updated_at, ack_by, ack_at, acks)
+       VALUES ('${id}', 'mock', 'A1', 'place', 'device', 'dev_desk', '{}', 1, 'reviewed', 'unknown', 1, 2, 3, 'dev_desk', ${at}, '${acks}');`
+    old(DEVICES, INTENTS, A0C39B2, unknown('a'), unknown('b'))
+    const counting = (s: Store) => new IntentStore(s.db).list('mock').filter(stillCounts).map((r) => r.id).sort()
+    const before = ['a', 'b', 'i-unknown']
+    open((s) => {
+      expect(counting(s)).toEqual(before)
+      // who dismissed it is kept: on a device that may not trade it stays hidden
+      expect(new IntentStore(s.db).get('a')?.acks).toEqual([{ by: 'dev_desk', at }])
+      // An older server that still runs on the upgraded file writes what it always did.
+      s.db.query("UPDATE intents SET ack_by = 'dev_desk', ack_at = ?, acks = ? WHERE id = 'i-unknown'").run(at, acks)
+    })
+    open((s) => {
+      expect(counting(s)).toEqual(before)
+      new IntentStore(s.db).acknowledge('a', 'dev_desk', 0, 'unknown', true)
+      new IntentStore(s.db).acknowledge('b', 'dev_desk', 0, 'unknown', false)
+    })
+    open((s) => expect(counting(s)).toEqual(['b', 'i-unknown']))
   })
 
   // Servers from before the count hand out #1000 and #50 in every run, and leave no count behind.

@@ -5,8 +5,8 @@ import { usePositionTotals } from '../store/positionTotals'
 /** Title-bar account summary, like the account line on a TWS desk. */
 export function AccountStrip() {
   const status = useStatus()
-  const { balances, positions, selected } = useAccount()
-  const { day, open, waiting } = usePositionTotals(positions, 1000)
+  const { balances, positions, closedToday, selected } = useAccount()
+  const { day, open, waiting } = usePositionTotals(positions, closedToday, 1000)
   if (!status) return <div className="titlebar" />
   const env = status.env === 'production' ? 'LIVE' : status.env === 'sandbox' ? 'SANDBOX' : status.env === 'mock' ? 'SIMULATOR' : 'UNKNOWN'
   const items: [string, string, string?, string?][] = balances

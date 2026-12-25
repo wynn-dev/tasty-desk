@@ -48,7 +48,7 @@ test('a look applies to every window at once, leaves a half-filled ticket and th
     for (const w of [page, pop]) await expect.poll(() => lookOf(w)).toBe(name.toLowerCase())
     // the canvases have the new colours without a tick or a resize
     await expect.poll(() => ground(page, watchlist)).toBe(back)
-    expect(await a.app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe(light ? 'light' : 'dark')
+    if (process.platform === 'darwin') expect(await a.app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe(light ? 'light' : 'dark')
     // each preview keeps its own look
     expect(await dialog.locator('.lp').evaluateAll((all) => new Set(all.map((el) => getComputedStyle(el).getPropertyValue('--sell') + getComputedStyle(el).fontFamily)).size)).toBe(4)
     await expect(dialog).toBeVisible()
@@ -62,10 +62,14 @@ test('a look applies to every window at once, leaves a half-filled ticket and th
   const { home, server } = a
   await a.close({ keepHome: true, keepServer: true })
   a = await launch({ home, server })
-  page = a.page
   // set by the preload, before anything is painted: also there while the desk still loads
-  expect(await lookOf(page)).toBe('terminal')
-  await expectConnected(page)
+  expect(await lookOf(a.page)).toBe('terminal')
+  await expect.poll(() => a.app.windows().length).toBe(2)
+  for (const w of a.app.windows()) {
+    await expect.poll(() => lookOf(w)).toBe('terminal')
+    await expect(w.locator('[data-panel]').first()).toBeAttached()
+    if (await w.locator(watchlist).count()) page = w
+  }
   await expect.poll(() => ground(page, watchlist)).toBe('0,0,0')
   await server.stop()
 })

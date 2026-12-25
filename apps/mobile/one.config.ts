@@ -9,7 +9,7 @@ export default {
   app: {
     name: 'Tasty Desk',
     scheme: 'tastydesk',
-    version: '0.2.3',
+    version: '0.2.5',
     icon: { source: './assets/icon.png', backgroundColor: '#0e0e0e' },
   },
   nativeCompiler: {

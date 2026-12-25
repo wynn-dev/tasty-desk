@@ -849,6 +849,11 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       scrollTop = scrollEl.scrollTop
     }
 
+    /** The reader has a place here: the grid no longer follows the money. */
+    const stay = () => {
+      const r = firstRow()
+      place.current = { expKey, moved: true, topStrike: strikes[r]?.strike, offset: scrollTop - r * ROW_H }
+    }
     const onScroll = () => {
       // Whatever the grid did itself is in `scrolledTo` already.
       if (Math.abs(scrollEl.scrollLeft - scrolledTo) >= 1) {
@@ -863,9 +868,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       if (Math.abs(scrollEl.scrollTop - scrollTop) < 1) return
       const was = firstRow()
       scrollTop = scrollEl.scrollTop
-      const r = firstRow()
-      place.current = { expKey, moved: true, topStrike: strikes[r]?.strike, offset: scrollTop - r * ROW_H }
-      if (r === was) return
+      stay()
+      if (firstRow() === was) return
       fullDirty = true
       schedule()
     }
@@ -973,6 +977,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         keyAt.current = { row: Math.max(0, Math.min(rowsShown() - 1, to)), side: Math.max(-1, Math.min(1, side + right)) }
       }
       showKey()
+      stay()
       pointer.current = keyPoint()
       lookAt()
       schedule()
@@ -990,6 +995,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       if (!roomy || (!keyAt.current && pointer)) return
       if (!keyAt.current) startKeys()
       showKey()
+      stay() // the mark is a place on the screen: it would be on another strike
       return keyPoint()
     })
     const pick = (e: MouseEvent) => {

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { QF_ASK, QF_BID } from '../src/shared/ipc'
 import { clickOption, confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, type Launched } from './app'
 
 // The right-click menus. No item sends, changes or cancels anything: it fills the
@@ -435,6 +436,30 @@ test('a print goes into the ticket at the exact price its menu names, and is one
   await expect(menu(page)).toContainText('222 at')
   await item(page, 'Buy at 123.4567 in ticket').click()
   await expect(panel(page, 'ticket').getByLabel('Limit price')).toHaveValue('123.4567')
+})
+
+test('the strike marked by keyboard stays marked while its menu is open and the price moves away', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Option Chain')
+  await page.mouse.move(2, 2)
+  const grid = panel(page, 'chain').locator('canvas.grid-canvas')
+  await expect.poll(() => grid.evaluate((el: any) => el.__grid?.still() && el.__grid.levels().spot > 0)).toBe(true)
+  await a.server.stop()
+  const scroll = panel(page, 'chain').locator('.grid-scroll')
+  const title = menu(page).locator('.ctx-title b')
+  await scroll.focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Shift+F10')
+  const named = await title.innerText()
+  const spot = () => grid.evaluate((el: any) => el.__grid.levels().price as number)
+  const far = (await spot()) + 30
+  await a.app.evaluate(({ BrowserWindow }, q) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:quotes', q), { defs: [[99_999, 'SPY']], ts: Date.now(), data: [99_999, QF_BID | QF_ASK, far, far] })
+  await expect.poll(spot).toBe(far)
+  await page.waitForTimeout(200)
+  await page.keyboard.press('Escape')
+  await expect(scroll).toBeFocused()
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toHaveText(named)
 })
 
 test('by keyboard alone: the chart, a contract, a print and a row of the account have their menus', async () => {

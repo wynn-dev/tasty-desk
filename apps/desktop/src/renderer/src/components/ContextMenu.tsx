@@ -227,9 +227,9 @@ window.addEventListener(
 // The browser would open one more menu when the key goes up.
 window.addEventListener('keyup', (e) => e.key === 'ContextMenu' && e.preventDefault(), true)
 const onPointer = (e: PointerEvent) => {
+  // not what the browser reports because something moved under the pointer; a real move can come with that one's movement, 0
+  if (e.type === 'pointerdown' || e.clientX !== lastPointer.x || e.clientY !== lastPointer.y) tabbed = false
   lastPointer = { x: e.clientX, y: e.clientY }
-  // not what the browser reports because something moved under the pointer
-  if (e.type === 'pointerdown' || e.movementX || e.movementY) tabbed = false
 }
 window.addEventListener('pointermove', onPointer, { capture: true, passive: true })
 window.addEventListener('pointerdown', onPointer, { capture: true, passive: true })

@@ -849,7 +849,7 @@ table.grid {
 .grid tr.dim {
   opacity: var(--dim);
 }
-/* an order of the symbol the linked panels show; the line between two panels covers the first pixel */
+/* an order or a position of the symbol the linked panels show; the line between two panels covers the first pixel */
 .grid:not(.stacked) tr.linked > td:first-child {
   box-shadow: inset 3px 0 0 var(--accent);
 }
@@ -858,16 +858,16 @@ table.grid {
   scrollbar-gutter: stable;
 }
 /* the row the arrow keys are on: its cells draw the frame, as the buttons lie over the row's own */
-.orders-list:focus {
+:is(.orders-list, .positions-list):focus {
   outline: none;
 }
-.orders-list:focus-visible .grid:not(.stacked) tr.current > td {
+:is(.orders-list, .positions-list):focus-visible .grid:not(.stacked) tr.current > td {
   box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
 }
-.orders-list:focus-visible .grid:not(.stacked) tr.current > td:first-child {
+:is(.orders-list, .positions-list):focus-visible .grid:not(.stacked) tr.current > td:first-child {
   box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
 }
-.orders-list:focus-visible .grid:not(.stacked) tr.current > td:last-child {
+:is(.orders-list, .positions-list):focus-visible .grid:not(.stacked) tr.current > td:last-child {
   box-shadow: inset -1px 0 0 var(--accent), inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
 }
 .grid .num {
@@ -918,8 +918,8 @@ table.grid {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* An order that can no longer be cancelled: the room of its button stays. */
-.grid.orders td.actions button.was {
+/* An order that can no longer be cancelled, a position that is closed: the room of its button stays. */
+.grid td.actions button.was {
   visibility: hidden;
 }
 .grid.positions {
@@ -928,6 +928,14 @@ table.grid {
 .grid.positions td.actions button {
   width: calc(var(--close-w) - 12px);
   padding-inline: 0;
+}
+.grid.positions .gone {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--muted);
 }
 /* A column that is partly under the symbol or Close (useSideways): one rule for each that can be chosen. */
 .grid.positions th.under,
@@ -946,6 +954,7 @@ table.grid {
 .grid.positions[data-under~='14'] td:nth-child(14),
 .grid.positions[data-under~='15'] td:nth-child(15) {
   visibility: hidden;
+  color: transparent !important; /* what hides it on an underlying's line */
 }
 /* More columns than fit: the symbol stays as Close does. */
 .grid.positions[data-pinned] :is(th, td.sym):first-child {
@@ -961,12 +970,71 @@ table.grid {
 .grid.positions:where([data-pinned]) tr:is(:hover, .menu-open) td.sym {
   background: linear-gradient(var(--hover), var(--hover)), var(--panel);
 }
-.grid.positions[data-pinned][data-scrolled] tbody td.sym {
+.grid.positions[data-pinned][data-scrolled] tbody tr:not(.linked, .current) td:first-child {
   box-shadow: 7px 0 6px -5px var(--shadow-edge);
 }
-.grid.positions[data-pinned] .group-row span {
+/* a heading under Close or the symbol cannot be pressed there; Tab goes to it, which scrolls it clear of both */
+.grid.positions th.under button {
+  visibility: visible;
+  opacity: 0;
+  pointer-events: none;
+}
+/*
+ * An underlying with several positions, and what they add up to: a line of its own ground, without the colour
+ * a look fills a cell with. A cell that is hidden takes its part of that ground with it, so here only the words go.
+ */
+.grid.positions tr.group-row {
+  --ground: linear-gradient(var(--group), var(--group)), var(--panel);
+  background: var(--ground);
+  cursor: pointer;
+}
+.grid.positions tr.group-row:hover {
+  --ground: linear-gradient(var(--hover), var(--hover)), linear-gradient(var(--group), var(--group)), var(--panel);
+}
+.grid.positions[data-under] tr.group-row td {
+  visibility: visible;
+}
+.grid.positions tr.group-row td {
+  background: none;
+  font-size: inherit;
+}
+.grid.positions tr.group-row td:not(.up, .down, .muted) {
+  color: var(--text);
+}
+.grid.positions tr.group-row td.up {
+  color: var(--up);
+}
+.grid.positions tr.group-row td.down {
+  color: var(--down);
+}
+.grid.positions tr.group-row td.actions,
+.grid.positions[data-pinned] tr.group-row td:first-child {
+  background: var(--ground);
+}
+.grid.positions[data-pinned] tr.group-row td:first-child {
   position: sticky;
-  left: 6px;
+  left: 0;
+}
+/* its positions stand under its name, so that the next one alone does not look like one of them */
+.grid.positions tr:is(.leg, .widths) td.sym {
+  padding-left: calc(var(--cell-in, 6px) + 12px);
+}
+.grid.positions .fold {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.grid.positions .fold svg {
+  flex: none;
+  color: var(--muted);
+}
+.grid.positions .fold .many {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 11px;
 }
 @container (max-width: 180px) {
   .grid.positions {
@@ -2361,19 +2429,44 @@ td.status-routed,
 td.status-contingent {
   color: var(--text-strong);
 }
-/* the toolbar of Positions is as high as its words, with or without a button beside them */
-@container not (max-width: 300px) {
-  .totals + .col-picker {
-    margin-block: -2px;
-  }
+/* with room its name, without only its arrows */
+.fold-all svg {
+  display: none;
+  margin: 0 -2px;
 }
-/* narrow: the button takes the place of the count, and then the sums go to a line of their own */
-@container (max-width: 390px) {
-  .toolbar:has(> .totals) > .count {
+@container (max-width: 600px) {
+  .fold-all svg {
+    display: block;
+  }
+  .fold-all span {
     display: none;
   }
 }
-@container (max-width: 300px) {
+/* the toolbar of Positions is as high as its words, with or without a button beside them */
+@container not (max-width: 380px) {
+  .totals ~ :is(.fold-all, .col-picker) {
+    margin-block: -2px;
+  }
+}
+/*
+ * Narrow: the count goes, the find box takes less, and then the sums go to a line of their own.
+ * How many are found is under the list there: beside the box it would push the rest to a second line at the first letter.
+ */
+@container (max-width: 520px) {
+  .toolbar:has(> .totals) > .count,
+  .toolbar:has(> .totals) .found {
+    display: none;
+  }
+  .toolbar:has(> .totals) .find input {
+    width: 64px;
+  }
+}
+@container (max-width: 430px) {
+  .toolbar:has(> .totals) .find input {
+    width: 46px;
+  }
+}
+@container (max-width: 380px) {
   .toolbar > .totals {
     order: 1;
   }
@@ -3857,6 +3950,19 @@ body:has(.app.locked) .modal-backdrop {
 .averages b {
   font-weight: 600;
   color: var(--text-strong);
+}
+/* said for as long as a search leaves positions out */
+.find-on {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 3px 8px;
+  border-top: 1px solid var(--line-strong);
+  color: var(--warn);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 /* what is typed, and how many it finds beside it */
 .find {

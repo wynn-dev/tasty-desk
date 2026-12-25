@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
+import { startSimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, showTab, type Launched } from './app'
+import { dropProxy } from './dropProxy'
 
 // What Positions and the watchlist show is chosen with the same Columns button as in the option chain.
 let a: Launched
@@ -57,6 +59,18 @@ test('a choice for Positions applies in every window at once and is there after 
   const seen = new Set<string>()
   await expect.poll(async () => seen.add((await value.textContent())!).size, { timeout: 15_000 }).toBeGreaterThan(2)
 
+  // the price's own move since the market's previous close, also where the position has another
+  await (await openColumns(page, 'positions')).getByLabel('Day change %').check()
+  await expect
+    .poll(async () => {
+      const prev = await page.evaluate(async () => (await window.tasty.init()).boot.quotes.find(([s]) => s === 'SPY')?.[1].prevClose)
+      const now = await cells(page, 'SPY')
+      return Math.abs(Number(now['Chg %'].replace('%', '')) - (num(now.Mark) / prev! - 1) * 100)
+    })
+    .toBeLessThan(0.02)
+  await menu.getByLabel('Day change %').uncheck()
+  await page.keyboard.press('Escape')
+
   await page.waitForTimeout(1000) // the write to the server is debounced
   const { home, server } = a
   await a.close({ keepHome: true, keepServer: true })
@@ -72,6 +86,47 @@ test('a choice for Positions applies in every window at once and is there after 
     for (const w of a.app.windows()) await expect.poll(() => heads(w)).toEqual(DEFAULTS)
   } finally {
     await a.close()
+    await server.stop()
+  }
+})
+
+test('Reset without a connection is still there after a restart that finds the server again', async () => {
+  const server = await startSimServer()
+  const proxy = await dropProxy(server)
+  try {
+    a = await launch({ server, permissions: false, env: proxy.env() })
+    let { page } = a
+    await expectConnected(page)
+    await showTab(page, 'Positions')
+    await (await openColumns(page, 'positions')).getByLabel('Days to expiration').check()
+    await page.keyboard.press('Escape')
+    await setWidth(page, 'watchlist', 370)
+    await (await openColumns(page, 'watchlist')).getByLabel('Bid', { exact: true }).uncheck()
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(1000)
+    proxy.cut()
+    await page.evaluate(() => void window.tasty.reconnectServer())
+    await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/)
+    for (const kind of ['positions', 'watchlist']) {
+      await (await openColumns(page, kind)).getByRole('button', { name: 'Reset' }).click()
+      await page.keyboard.press('Escape')
+    }
+    await expect.poll(() => heads(page)).toEqual(DEFAULTS)
+    await page.waitForTimeout(1000)
+    const { home } = a
+    await a.close({ keepHome: true })
+    proxy.restore()
+    a = await launch({ home, server })
+    page = a.page
+    await expectConnected(page)
+    await showTab(page, 'Positions')
+    await page.waitForTimeout(1500) // the server's saved state has arrived
+    expect(await heads(page)).toEqual(DEFAULTS)
+    await setWidth(page, 'watchlist', 370)
+    await expect.poll(() => ids(page)).toContain('bid')
+  } finally {
+    await a?.close()
+    await proxy.stop()
     await server.stop()
   }
 })

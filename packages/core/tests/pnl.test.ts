@@ -120,6 +120,8 @@ describe('the other figures of a position', () => {
     expect(dayChange(stock(100), at(231))).toBeCloseTo(0.05)
     expect(dayChange(stock(-50), at(231))).toBeCloseTo(0.05)
     expect(dayChange(option(-1), at(4))).toBeCloseTo(-0.2)
+    // the market's previous close, as in the watchlist, before the one of the position
+    expect(dayChange(stock(1), at(210, { prevClose: 200 }))).toBeCloseTo(0.05)
     expect(dayChange({ ...stock(1), closePrice: undefined }, at(231, { prevClose: 210 }))).toBeCloseTo(0.1)
     expect(dayChange({ ...stock(1), closePrice: undefined }, at(231))).toBeUndefined()
     // the mark falls back to the previous close then: that is no change of 0

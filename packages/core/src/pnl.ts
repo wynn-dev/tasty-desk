@@ -63,10 +63,10 @@ export function positionPnl(p: Position, q: Quote | undefined, now = Date.now())
   }
 }
 
-/** How far the price is from the previous close, the one the day's P/L counts from: 0.01 is up 1%, also for a short. Without a price of its own that is not known. */
+/** How far the price is from the market's previous close, as in the watchlist, else from the position's: 0.01 is up 1%, also for a short. Without a price of its own that is not known. */
 export function dayChange(p: Position, q: Quote | undefined): number | undefined {
   const now = quoteMid(q)
-  const close = p.closePrice || q?.prevClose
+  const close = q?.prevClose || p.closePrice
   return now === undefined || !close ? undefined : (now - close) / Math.abs(close)
 }
 

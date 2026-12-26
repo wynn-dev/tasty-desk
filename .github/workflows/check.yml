@@ -39,7 +39,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: macos-latest
-    timeout-minutes: 25
+    # the fullest third takes 20 to 26 minutes, depending on the runner
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

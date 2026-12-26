@@ -208,7 +208,7 @@ test('a window with the ticket does not come up for ⌘4 once ⌘3 was pressed a
   expect(await sent()).toBe(1)
 })
 
-test('⌘4 in a window that was left does not bring the ticket back once ⌘3 was pressed in the other one', async () => {
+test('⌘4 in a window that was left does not bring the ticket back once the user has gone to the other one', async () => {
   await reviewed()
   const { page } = a
   await at('Option Chain')
@@ -227,6 +227,18 @@ test('⌘4 in a window that was left does not bring the ticket back once ⌘3 wa
   await page.waitForTimeout(150)
   await enterInFront()
   expect(await sent()).toBe(0)
+
+  // no shortcut in the other one, only a click on that window or ⌘`: the chain has the keys there
+  await at('Option Chain')
+  await settled()
+  await (await a.app.browserWindow(other)).evaluate((w) => w.show())
+  await at('Order Ticket', [], other)
+  await other.waitForTimeout(20)
+  await (await a.app.browserWindow(page)).evaluate((w) => w.show())
+  await page.waitForTimeout(150)
+  await enterInFront()
+  expect(await sent(), 'no shortcut').toBe(0)
+  await expect.poll(() => panel(page, 'chain').evaluate((el) => el.contains(document.activeElement))).toBe(true)
 
   // A busy page gives its key to the menu late. On a Mac that acts on the window in front by then; here the item is chosen.
   await inTicket()

@@ -113,6 +113,8 @@ export class WindowManager {
   private counter = 0
   /** counts the moves of the keyboard: only the answer to a window's last one counts */
   private moves = 0
+  /** the window that had the focus last */
+  private front?: Managed
   private saveTimer: NodeJS.Timeout | null = null
   /** runs while the screens are changing: nothing is saved, as the system moves windows then */
   private screensSettling?: NodeJS.Timeout
@@ -241,6 +243,11 @@ export class WindowManager {
     win.on('minimize', syncVisibility)
     win.on('restore', syncVisibility)
     win.on('focus', syncVisibility)
+    // Gone to by a click or by the system, another window outdates what was asked for before, as a shortcut does.
+    win.on('focus', () => {
+      if (this.front !== m) this.moves++
+      this.front = m
+    })
     win.webContents.on('did-navigate', () => {
       m.visible = undefined
       // what had the keyboard is gone, and so is the answer

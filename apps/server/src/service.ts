@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { SERVICE_MANIFEST } from './paths'
+import { placeProgram } from './update/files'
 
 // systemd (Linux) and launchd (macOS) service files. Rendering is pure (golden
 // tests); install/uninstall take a command runner so tests never touch the
@@ -15,6 +16,8 @@ export interface ServiceSpec {
   scope: ServiceScope
   /** program + leading args, e.g. ['/usr/local/bin/tdsrv'] or ['/usr/bin/bun', '/opt/tdsrv/src/cli.ts'] */
   command: string[]
+  /** the service gets a copy of `program` in a folder of its own, where it can update itself; `command` is the `run` in there */
+  own?: { dir: string; program: string }
   configDir: string
   dataDir: string
   /** home directory of the account the service runs as */
@@ -40,6 +43,10 @@ export function startCommand(spec: ServiceSpec): string[] {
   return [...spec.command, 'start', '--config', spec.configDir, ...spec.startArgs]
 }
 
+/** An update ends in a restart, so it comes soon; and with 2 seconds between them systemd's limit (5 in 10 seconds) would give up for good. */
+const RESTART_SOON = 'RestartSec=2'
+const NO_START_LIMIT = 'StartLimitIntervalSec=0'
+
 export function renderSystemdUnit(spec: ServiceSpec): string {
   const system = spec.scope === 'system'
   const lines = [
@@ -49,12 +56,13 @@ export function renderSystemdUnit(spec: ServiceSpec): string {
     'Documentation=https://github.com/wynn-dev/tasty-desk',
     'After=network-online.target',
     'Wants=network-online.target',
+    NO_START_LIMIT,
     '',
     '[Service]',
     'Type=exec',
     `ExecStart=${startCommand(spec).map(sdQuote).join(' ')}`,
     'Restart=on-failure',
-    'RestartSec=5',
+    RESTART_SOON,
     'UMask=0077',
     'NoNewPrivileges=yes'
   ]
@@ -110,6 +118,23 @@ ${user}  <key>RunAtLoad</key>
 `
 }
 
+/**
+ * The unit or plist of an earlier version, made to start `program` instead.
+ * Everything else in it stays, whether tdsrv wrote it or its owner: start
+ * flags such as --read-only, or `Environment=TASTY_FORCE_READONLY=1`. Null
+ * when it isn't one of ours.
+ */
+export function changeProgram(unit: string, platform: ServicePlatform, program: string): string | null {
+  if (platform === 'darwin') {
+    const was = /(<key>ProgramArguments<\/key>\s*<array>\n)(?:\s*<string>[^<]*<\/string>\n)+?(\s*<string>start<\/string>\n)/
+    return was.test(unit) ? unit.replace(was, (_, before, start) => `${before}    <string>${xml(program)}</string>\n${start}`) : null
+  }
+  const was = /^ExecStart=.*? start --config /gm
+  if (unit.match(was)?.length !== 1) return null
+  const changed = unit.replace(was, () => `ExecStart=${sdQuote(program)} start --config `).replace(/^RestartSec=5$/m, RESTART_SOON)
+  return changed.includes('StartLimitIntervalSec') ? changed : changed.replace(/^\[Unit\]$/m, `[Unit]\n${NO_START_LIMIT}`)
+}
+
 export interface ServicePlan {
   /** the file install writes */
   unitPath: string
@@ -117,6 +142,8 @@ export interface ServicePlan {
   /** where logs go (launchd) or how to read them (systemd) */
   logPath?: string
   install: string[][]
+  /** after the unit file changed: read it again and restart */
+  reload: string[][]
   uninstall: string[][]
   start: string[][]
   stop: string[][]
@@ -134,6 +161,7 @@ export function planService(spec: ServiceSpec, uid: number): ServicePlan {
       unitPath,
       unitContent: renderSystemdUnit(spec),
       install: [sc('daemon-reload'), sc('enable', '--now', SYSTEMD_NAME)],
+      reload: [sc('daemon-reload'), sc('restart', SYSTEMD_NAME)],
       uninstall: [sc('disable', '--now', SYSTEMD_NAME), sc('daemon-reload')],
       start: [sc('start', SYSTEMD_NAME)],
       stop: [sc('stop', SYSTEMD_NAME)],
@@ -151,6 +179,8 @@ export function planService(spec: ServiceSpec, uid: number): ServicePlan {
     unitContent: renderLaunchdPlist(spec, logPath),
     logPath,
     install: [['launchctl', 'bootstrap', domain, unitPath]],
+    // `bootout` answers before the server has ended, and until then `bootstrap` refuses.
+    reload: [['launchctl', 'bootout', `${domain}/${LAUNCHD_LABEL}`], ['sh', '-c', `for i in 1 2 3 4 5 6 7 8 9 10; do launchctl bootstrap ${domain} "$1" 2>/dev/null && exit; sleep 1; done; launchctl bootstrap ${domain} "$1"`, 'sh', unitPath]],
     uninstall: [['launchctl', 'bootout', `${domain}/${LAUNCHD_LABEL}`]],
     start: [['launchctl', 'kickstart', `${domain}/${LAUNCHD_LABEL}`]],
     stop: [['launchctl', 'kill', 'SIGTERM', `${domain}/${LAUNCHD_LABEL}`]],
@@ -170,6 +200,8 @@ export interface ServiceManifest {
   dirs: string[]
   uninstall: string[][]
   installedAt: string
+  /** the folder the service runs its program from and can replace it in; services from before 0.2.7 have none */
+  programDir?: string
 }
 
 export type Runner = (cmd: string[]) => { code: number; output: string }
@@ -204,15 +236,17 @@ export function installService(spec: ServiceSpec, plan: ServicePlan, run: Runner
     mkdirSync(m, { mode: 0o755 })
     dirs.push(m)
   }
+  if (spec.own) placeProgram(spec.own.program, spec.own.dir)
   writeFileSync(plan.unitPath, plan.unitContent, { mode: 0o644 })
   const manifest: ServiceManifest = {
     version: 1,
     platform: spec.platform,
     scope: spec.scope,
-    files: [plan.unitPath],
+    files: [plan.unitPath, ...(spec.own ? spec.command : [])],
     dirs: dirs.reverse(),
     uninstall: plan.uninstall,
-    installedAt: new Date().toISOString()
+    installedAt: new Date().toISOString(),
+    ...(spec.own && { programDir: spec.own.dir })
   }
   writeFileSync(manifestPath(spec.configDir), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
   const ran: string[][] = []
@@ -222,6 +256,28 @@ export function installService(spec: ServiceSpec, plan: ServicePlan, run: Runner
     if (r.code !== 0) throw new Error(`${cmd.join(' ')} failed (${r.code}): ${r.output.trim()}\nThe unit file is in place; fix the problem and run \`tdsrv service start\`, or \`tdsrv service uninstall\`.`)
   }
   return { manifest, ran }
+}
+
+/**
+ * An installed user service gets this program, in a folder where it can update
+ * itself from then on. Cut off anywhere, it can be run again.
+ */
+export function moveService(spec: ServiceSpec & { own: NonNullable<ServiceSpec['own']> }, m: ServiceManifest, plan: ServicePlan, run: Runner) {
+  const unit = readFileSync(plan.unitPath, 'utf8')
+  const changed = changeProgram(unit, spec.platform, spec.command[0])
+  if (changed === null) throw new Error(`${plan.unitPath} is not as tdsrv wrote it, so it was left alone. Run \`tdsrv service uninstall\` and then \`tdsrv service install\` with the start flags you want.`)
+  placeProgram(spec.own.program, spec.own.dir)
+  const replace = (path: string, text: string, mode: number) => {
+    writeFileSync(`${path}.tmp`, text, { mode })
+    renameSync(`${path}.tmp`, path)
+  }
+  replace(plan.unitPath, changed, 0o644)
+  replace(manifestPath(spec.configDir), `${JSON.stringify({ ...m, files: [plan.unitPath, ...spec.command], programDir: spec.own.dir }, null, 2)}\n`, 0o600)
+  for (const cmd of plan.reload) {
+    const r = run(cmd)
+    // Not loaded is as good as unloaded.
+    if (r.code !== 0 && !(cmd.includes('bootout') && ABSENT.test(r.output))) throw new Error(`${cmd.join(' ')} failed (${r.code}): ${r.output.trim()}\nThe service is changed; start it with: tdsrv service start`)
+  }
 }
 
 /** Output of a stop command that means "there was nothing to stop". */

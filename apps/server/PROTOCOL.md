@@ -67,7 +67,7 @@ A pairing link bundles everything: `tastydesk://pair?url=<server url>&code=<code
 {"t":"ready","protocol":2,"paired":false,"heartbeatMs":15000,
  "device":{"id":"dev_…","name":"…","permissions":["read","preview"],"createdAt":"…","connected":true},
  "status":{ConnectionStatus},
- "features":["tradeConfirm","watchlists","chain.enriched","market.metrics","analytics.surface","state.parts","alerts"]}
+ "features":["tradeConfirm","watchlists","chain.enriched","market.metrics","analytics.surface","state.parts","alerts","server.update"]}
 ```
 
 `features` (v2.1) lists additive capabilities. Older servers omit it; clients must not call a feature's methods when it is missing.
@@ -115,6 +115,9 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `intents.recheck` | `{intentId}`: look for evidence of an unknown outcome now | read |
 | `intents.acknowledge` | `{intentId, seen?, outcome?, hideOnly?}`: this device saw the unknown-outcome warning, or the result of its cancel. `seen` is the `broker.updatedAt` it was shown (0 if there was none) and `outcome` the outcome; anything newer, and any other outcome, is unseen again: hiding "unknown" does not hide that it then expired unsent. Without `outcome` (older clients) only the version counts. Without `seen` it covers what the server knows at that moment, but never a cancel's result (a fill, a partial fill or another end). Recorded **per device** in `acknowledgements`; it never hides the warning for anyone else and never changes the outcome. From a device that may trade at that moment (it holds `trade` and `preview` and, if it is a phone, has registered its trade key) it also stops an order, bracket or change with an unknown outcome from counting as a close, for everyone and for good: see `closes` below. With `hideOnly: true` it never does, whatever the device may do; servers up to 0.2.2 ignore that field, and lift the block for any device. Until then such an intent has `stillCounts: true`, and `acknowledgements` leaves out every device that may trade now: one that acknowledged it before it could is shown the warning again and can lift the block. A connected device whose permissions or trade key change is sent these intents again | read |
 | `server.setReadOnly` | `{readOnly}` | read to turn on; admin to turn off; never when locked |
+| `server.updateStatus` | – → `ServerUpdate` (feature `server.update`): see [Server updates](#server-updates) | read |
+| `server.checkUpdate` | – → `ServerUpdate`, once it has looked | read |
+| `server.update` | – → `ServerUpdate`, at once: install the newest finished release | trade |
 | `devices.list` / `devices.grant` / `devices.revoke` | `{deviceId, permissions?}` (`grant` sets the exact list) | admin |
 | `agent.status` | – | read |
 | `agent.update` | `{patch: Partial<AgentSettings>, settingsVersion?}`: with the `settingsVersion` of the `AgentStatus` the change was decided on, a change that would let agents do more without approval is refused (`bad_request`) if the settings are no longer that version; reductions always apply | admin |
@@ -151,6 +154,20 @@ Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are
 - **Reached** is the first trade at the price or beyond it, so a jump across counts. Only trades of the live connection count, none from before the alert was set. After the server or its stream was away, the first trade it hears counts too.
 - **Once.** `reached: {price, at}` is saved before it is told, `at` being the exchange's time of that trade. The alert then stays in the list as reached (the last 50) until removed. Up to 100 can wait. One at the same price as one that waits is that one.
 - A price that was touched and left again within the feed's aggregation period (0.1 s), or while the server was away, can be missed.
+
+### Server updates
+
+`server.*Update*` and the `serverUpdate` event (feature `server.update`): what the server knows about its own update, and a button for it. Additive: the protocol number stays 2, and a server without the feature (0.2.6 and older) answers `unknown_method`; it is updated by hand.
+
+`ServerUpdate` is `{version, latest?, checkedAt?, state, requested, progress?, reason?, fix?, canUpdate, cannot?, automatic, last?}`. Its texts are for the user, as they are.
+
+- **`state`**: `unknown` (has not looked yet), `current`, `available`, `downloading` (with `progress`, 0 to 1), `waiting` (downloaded and checked; `reason` says for what: one that nobody asked for waits for the weekend, when markets are closed), `installing`, `failed` (`reason`, and `fix`: the exact next step).
+- **`canUpdate: false`** when this server can't replace itself (it does not run as a service, or its program belongs to someone else): `cannot` says why, `fix` what to do about it. Automatic updates being turned off (`automatic: false`) is no obstacle.
+- **`server.update` takes no parameters.** The server finds, checks and installs the newest finished release exactly as it does by itself, with the same signature check and the same way back. No version, address or file can be named.
+- **It does not wait for the markets to close**, but never interrupts an order: while a send, a change or a cancel is on its way or its outcome is unknown, the state is `waiting` with that reason. If that lasts 10 minutes, the request is dropped: `failed`, `requested: false`, and `reason` says what was in the way.
+- **Reviews end.** Orders that were reviewed and not sent are `expired` when the server restarts for an update. Sending one afterwards sends nothing; it needs a new review.
+- **Pressing twice**, or on two devices, is one update.
+- **The restart.** After `installing` the server closes with 4001 and refuses connections until the new version has shown that it works, or the old one is back: a few seconds, and up to two minutes when a new version hangs and the old one is put back. Clients reconnect as always. Then `server.updateStatus` has a `last` with another `at` than before: `result` is `updated`, or `went_back` with the `reason`. `hello.server.version` is the version that runs.
 
 ### User state
 
@@ -396,6 +413,7 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | `userState` | `UserStateEntry` | every connection except the one that wrote it |
 | `watchlists` | `{lists, rev}` | every other device, after a `watchlists.set` |
 | `alerts` | `{alerts}`: the whole list, whenever one is set, moved, removed or reached | everyone |
+| `serverUpdate` | `ServerUpdate`, whenever it changes | everyone |
 | `metrics` | `MarketMetrics` of one symbol (v2.1) | connections subscribed to that symbol |
 | `surface` | `VolSurface` (v2.1) | connections subscribed to that surface |
 

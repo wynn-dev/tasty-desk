@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join, resolve } from 'node:path'
 import { blankSecrets, HttpTransport } from '@tasty-desk/core'
@@ -20,10 +20,13 @@ import { terminalQr } from './qr'
 import { DiskReserve } from './reserve'
 import { createMasterKey, loadMasterKey } from './secrets'
 import { DeskServer } from './server'
-import { installService, planService, readManifest, uninstallService, type ServiceManifest, type ServiceSpec } from './service'
+import { installService, LAUNCHD_LABEL, moveService, planService, readManifest, uninstallService, type ServiceManifest, type ServiceSpec } from './service'
 import { CREDENTIALS_SECRET, loadCredentials, saveCredentials, unreadableLogin } from './session'
 import { loadTls } from './tls'
-import { RELEASES_URL, VERSION } from './version'
+import { checkOnly, fromSource, serviceCannot, startCannot, updateProgram, updateReport, updateService } from './update/command'
+import { databaseCopy, endTrial, EXIT_RESTART, programDir, programFiles, SERVICE_DIR_ENV, startedAsTrial, swapIn, updating, type ProgramFiles } from './update/files'
+import { assetName, UpdateError } from './update/release'
+import { RELEASE_KEY, RELEASES_API, VERSION } from './version'
 
 // ------------------------------------------------------------------ args
 
@@ -49,7 +52,8 @@ const BOOLEAN = new Set([
   'help',
   'offline',
   'replace',
-  'regenerate-agent-token'
+  'regenerate-agent-token',
+  'check'
 ])
 
 export function parseArgs(argv: string[]): Args {
@@ -92,7 +96,7 @@ const FLAGS: Record<string, string[]> = {
   status: ['simulator', 'json'],
   doctor: ['simulator', 'offline'],
   service: [],
-  update: [],
+  update: ['check'],
   version: []
 }
 const DEVICES_SUBCOMMANDS = ['list', 'grant', 'deny', 'revoke', 'trade-key-reset']
@@ -171,8 +175,9 @@ Info
   doctor               check config, files, TLS, tastytrade connectivity and clock  --offline
                        pair, devices, status and doctor take --simulator: the simulator that
                        \`start --simulator\` runs has its own devices, settings and data
-  update               how to update (self-update is not implemented yet)
-  version
+  update               install the newest release and restart the service (a service also does it by itself)
+                       --check  only say whether there is one
+  version              and what the last update did
 `
 
 // ------------------------------------------------------------------ helpers
@@ -200,11 +205,19 @@ const configFlag = (a: Args) => (a.flags.config ? ` --config ${JSON.stringify(co
 const pairAgain = (a: Args) =>
   `This server was upgraded from a version where the simulator and the live server shared this data folder, so it can't tell which devices and agents were allowed only in the simulator. Its devices, pairing codes, agent token and agent settings were removed, once; everything else was kept. Pair each device again: tdsrv pair${configFlag(a)}`
 
+/** An update that fails puts the database of before back: what a command changed meanwhile would be lost without a word. */
+function refuseWhileUpdating(configDir: string) {
+  if (existsSync(join(configDir, CONFIG_FILE)) && updating(loadConfig(configDir).dataDir))
+    throw new Error('An update of the server is being put in place, and nothing was changed. Try again in two minutes; if this stays, run: tdsrv service start')
+}
+
 function openStore(a: Args, cfg: ServerConfig) {
   const world = cfg.env === 'simulator' ? 'simulator' : 'live'
   let store: Store
   // Taking the lock and giving it back throws when a server runs on this folder already.
   if (a._[0] === 'start') new DiskReserve(cfg.dataDir).makeRoomToOpen(() => lockDataDir(cfg.dataDir)())
+  // After the lock: the server that is being updated holds it until the trial is on the disk.
+  if (a._[0] !== 'start' || !process.env[SERVICE_DIR_ENV]) refuseWhileUpdating(configDirOf(a))
   try {
     store = new Store(cfg.dataDir, world)
   } catch (e) {
@@ -445,6 +458,7 @@ async function cmdLogout(a: Args) {
   let stored: string[] = []
   let erased = true
   if (existsSync(join(dir, DB_FILE))) {
+    refuseWhileUpdating(configDirOf(a))
     let store: Store
     try {
       store = new Store(dir)
@@ -495,13 +509,39 @@ function stillWorking(server: DeskServer, when: string): string {
 }
 
 async function cmdStart(a: Args) {
+  // As a service: is this a new version that has to show first that it works?
+  const own = process.env[SERVICE_DIR_ENV]
+  const files = own ? programFiles(own) : undefined
+  const trial = files ? startedAsTrial(files, VERSION) : null
+  try {
+    await serve(a, files, trial)
+  } catch (e) {
+    // For the old version, which starts next and says why this one was not kept.
+    if (trial) writeFileSync(files!.error, blankSecrets((e as Error).message), { mode: 0o600 })
+    throw e
+  }
+}
+
+/** The new version shows that it works: its database is open and takes a change, and it answers as itself. */
+async function passTrial(server: DeskServer, store: Store, v: { from: string; to: string }) {
+  store.audit({ actor: 'server', action: 'server.updated', args: `${v.from} to ${v.to}`, outcome: 'ok' })
+  const res = await fetch(new URL('/healthz', server.listenUrl), { signal: AbortSignal.timeout(20_000), tls: { rejectUnauthorized: false } } as RequestInit)
+  const said = (await res.json()) as { ok?: boolean; version?: string }
+  if (!res.ok || said.ok !== true || said.version !== VERSION) throw new Error(`Its own health check answered HTTP ${res.status}, version ${said.version}.`)
+}
+
+async function serve(a: Args, files: ProgramFiles | undefined, trial: ReturnType<typeof startedAsTrial>) {
   const configDir = configDirOf(a)
   const cfg = serverOf(a)
+  const { dataDir, autoUpdate } = loadConfig(configDir)
+  const db = join(cfg.dataDir, DB_FILE)
   const forceReadOnly = process.env.TASTY_FORCE_READONLY === '1' || has(a, 'read-only')
   const { box, source } = loadMasterKey(configDir)
   const store = openStore(a, cfg)
+  // Of an update that was cut off before anything changed.
+  if (files && !trial) for (const f of [databaseCopy(db), `${databaseCopy(db)}.tmp`]) rmSync(f, { force: true })
   const portFlag = flag(a, 'port')
-  const server = new DeskServer({
+  const server: DeskServer = new DeskServer({
     config: cfg,
     store,
     box,
@@ -510,10 +550,31 @@ async function cmdStart(a: Args) {
     allowPrivateHttp: has(a, 'allow-private-http') || cfg.allowPrivateHttp,
     host: flag(a, 'host'),
     port: portFlag !== undefined ? Number(portFlag) : undefined,
-    log: (l) => out(`${new Date().toISOString()} ${l}`)
+    log: (l) => out(`${new Date().toISOString()} ${l}`),
+    update: {
+      asset: fromSource() ? undefined : assetName(),
+      files,
+      cannot: startCannot(configDir, dataDir, files, LAUNCHD_LABEL),
+      automatic: autoUpdate,
+      api: RELEASES_API,
+      key: RELEASE_KEY,
+      replace(v) {
+        try {
+          store.close()
+          swapIn(files!, v, db)
+        } catch (e) {
+          server.updates.failedToInstall(v, (e as Error).message)
+        }
+        process.exit(EXIT_RESTART)
+      }
+    }
   })
   try {
-    await server.start()
+    await server.start({ trial: !!trial })
+    if (trial) {
+      await passTrial(server, store, trial)
+      server.open(() => endTrial(files!, trial))
+    }
   } catch (e) {
     store.close()
     throw e
@@ -803,12 +864,13 @@ function serviceSpec(a: Args, cfg: ServerConfig, configDir: string, system: bool
   const platform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : null
   if (!platform) throw new Error('Service install supports Linux (systemd) and macOS (launchd).')
   if (installing && system && process.getuid?.() !== 0) throw new Error('--system needs root (sudo).')
-  const isBun = /(^|\/)bun(-[a-z0-9]+)?$/.test(process.execPath)
+  const isBun = fromSource()
   const command = isBun ? [process.execPath, resolve(import.meta.dir, 'cli.ts')] : [process.execPath]
   return {
     platform,
     scope: system ? 'system' : 'user',
     command,
+    ...(!system && !isBun && { command: [programFiles(programDir(cfg.dataDir)).run], own: { dir: programDir(cfg.dataDir), program: realpathSync(process.execPath) } }),
     configDir,
     dataDir: cfg.dataDir,
     home: homedir(),
@@ -828,8 +890,19 @@ async function cmdService(a: Args) {
   const uid = process.getuid?.() ?? 0
   if (sub === 'install') {
     const cfg = loadConfig(configDir)
+    refuseWhileUpdating(configDir)
     const spec = serviceSpec(a, cfg, configDir, has(a, 'system'), true)
     const plan = planService(spec, uid)
+    const installed = readManifest(configDir)
+    // One that is there already gets this program, and keeps its start flags; others are only for a new one.
+    if (installed?.scope === 'user' && spec.own && a._.length === 2 && !has(a, 'dry-run')) {
+      const runs = serviceServer(configDir, installed) ?? cfg
+      const previousPid = runtimeInfo(runs)?.pid
+      moveService({ ...spec, own: spec.own }, installed, plan, runCmd)
+      await waitForRestart(runs, performance.now() + 2 * RESTART_MS, previousPid)
+      out(`The service now runs version ${VERSION} from ${spec.own.dir}, with the same settings and start flags as before, and updates itself from there.`)
+      return sayLink(spec.own.dir)
+    }
     const mode = effectiveMode(cfg, spec.startArgs)
     out(`Mode    ${mode.env === 'production' ? 'LIVE (real money)' : mode.env}${mode.readOnly ? ', read-only (locked)' : ', trading allowed'}, listening on ${mode.host}:${mode.port}${mode.insecure ? ' (--insecure)' : ''}`)
     out(`Data    ${serverFor(cfg, mode.env === 'simulator').dataDir}`)
@@ -843,6 +916,7 @@ async function cmdService(a: Args) {
     const r = installService(spec, plan, runCmd)
     out(`Installed. Recorded in ${join(configDir, 'service.json')}.`)
     if (plan.logPath) out(`Logs: ${plan.logPath}`)
+    if (spec.own) sayLink(spec.own.dir)
     return void r
   }
   if (sub === 'uninstall') {
@@ -876,11 +950,37 @@ async function cmdService(a: Args) {
   if (restarting) await waitForRestart(restarting, deadline, previousPid)
 }
 
-function cmdUpdate() {
-  out(`tdsrv ${VERSION}`)
-  out('Self-update is not implemented yet (stub).')
-  out(`Download tdsrv for your platform and SHA256SUMS from the newest stable release with server binaries:\n  ${RELEASES_URL}`)
-  out('Verify the checksum, replace this binary and run: tdsrv service restart')
+/** The `tdsrv` people type is a link to the program of the service, so that both are always the same version. */
+function sayLink(dir: string) {
+  const { program } = programFiles(dir)
+  const typed = Bun.which('tdsrv')
+  if (typed && realpathSync(typed) === realpathSync(program)) return
+  out(`One thing is left, so that the tdsrv you type is the same one:\n  sudo ln -sf ${JSON.stringify(program)} ${typed ? JSON.stringify(typed) : '/usr/local/bin/tdsrv'}`)
+}
+
+async function cmdUpdate(a: Args) {
+  if (has(a, 'check')) return checkOnly(out)
+  const configDir = configDirOf(a)
+  const m = readManifest(configDir)
+  if (m?.scope === 'user') {
+    const { dataDir } = loadConfig(configDir)
+    const cannot = serviceCannot(m, dataDir)
+    if (cannot) throw new UpdateError(cannot.why, cannot.fix)
+    return updateService(programFiles(programDir(dataDir)), out)
+  }
+  return updateProgram(out, m || existsSync('/etc/tdsrv/service.json') ? 'Restart the service to use it: sudo tdsrv service restart.' : 'A server that runs keeps the old version until you start it again.')
+}
+
+function cmdVersion(a: Args) {
+  out(VERSION)
+  const configDir = configDirOf(a)
+  if (!existsSync(join(configDir, CONFIG_FILE))) return
+  try {
+    const { dataDir, autoUpdate } = loadConfig(configDir)
+    out(`Updates: ${updateReport(configDir, dataDir, autoUpdate).text}`)
+  } catch (e) {
+    out(`Updates: unknown (${(e as Error).message})`)
+  }
 }
 
 // ------------------------------------------------------------------ main
@@ -912,10 +1012,9 @@ export async function main(argv: string[]) {
     case 'service':
       return cmdService(a)
     case 'update':
-      return cmdUpdate()
+      return cmdUpdate(a)
     case 'version':
-    case '--version':
-      return out(VERSION)
+      return cmdVersion(a)
     default:
       throw new UsageError(`Unknown command "${cmd}". Run: tdsrv help`)
   }
@@ -924,6 +1023,7 @@ export async function main(argv: string[]) {
 if (import.meta.main) {
   main(process.argv.slice(2)).catch((e) => {
     err(`tdsrv: ${(e as Error).message}`)
+    if (e instanceof UpdateError && e.fix) err(`To do: ${e.fix}`)
     process.exit(e instanceof UsageError ? 2 : 1)
   })
 }

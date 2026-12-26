@@ -152,7 +152,7 @@ From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0,
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`), `readOnly` and `autoUpdate`. Edit it and restart.
 
-**Updates.** A server that runs as a user service updates itself. It looks for a new [release](https://github.com/wynn-dev/tasty-desk/releases) every four hours, checks that it is signed with the project's key and downloads it. It installs it while US stock and futures markets are closed (Monday to Thursday 5:05–5:45 PM ET, and from Friday 8:05 PM to Sunday 5:45 PM ET) and no order, change, cancel or open review is in the way. The server is then away for a few seconds. Login, paired devices, permissions, settings, alerts and history stay. If the new version doesn't show within 90 seconds that it works, the old one and its database are put back, and that version isn't tried again by itself.
+**Updates.** A server that runs as a user service updates itself. It looks for a new [release](https://github.com/wynn-dev/tasty-desk/releases) every four hours, checks that it is signed with the project's key and downloads it. It installs it at the weekend, while US stock and futures markets are both closed (Friday 8:05 PM to Sunday 5:45 PM ET) and no order, change, cancel or open review is in the way. So a new version can be ready for days before it is installed by itself; `tdsrv update` or Update in the app installs it right away. The server is then away for a few seconds. Login, paired devices, permissions, settings, alerts and history stay. If the new version doesn't show within 90 seconds that it works, the old one and its database are put back, and that version isn't tried again by itself.
 
 - `tdsrv update` installs a new version now, also while markets are open. `tdsrv update --check` only looks. The desktop app has a button for it, for devices with the `trade` permission. Either way it waits for orders that are on their way. Orders that were reviewed and not sent need a new review afterwards.
 - An order whose answer was lost holds every update back until it is found, or for 24 hours at most.
@@ -160,7 +160,7 @@ From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0,
 - `tdsrv version`, `tdsrv doctor` and the log say what the last update did, or why there can't be one and what to do.
 - A server in the foreground only says that there is a new version. A system-wide service belongs to root and doesn't update itself: `sudo tdsrv update && sudo tdsrv service restart`.
 
-**Once, for a user service from 0.2.6 or older.** Its program belongs to root, so it can't replace it. This moves the service to a program in your own data folder, with the settings and start flags it has, and makes `/usr/local/bin/tdsrv` a link to it. Run it as the user whose service it is, on Linux or a Mac, and not while an order is being sent:
+**Once, for a user service from 0.2.6 or older.** Its program belongs to root, so it can't replace it. This moves the service to a program in your own data folder, with the settings and start flags it has, and makes `/usr/local/bin/tdsrv` a link to it. The `tdsrv` you have checks the download first: it must carry the project's signature and be a newer version. Run it as the user whose service it is, on Linux or a Mac, and not while an order is being sent:
 
 ```bash
 (
@@ -170,13 +170,22 @@ case "$(uname -sm)" in
   *) f=tdsrv-linux-x64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
 esac
 u=https://github.com/wynn-dev/tasty-desk/releases/latest/download
-cd "$(mktemp -d)" && curl -fL -O $u/$f -O $u/SHA256SUMS &&
-grep " $f\$" SHA256SUMS | $(command -v shasum || echo sha256sum) -c - &&
+cd "$(mktemp -d)" && curl -fL -O $u/$f -O $u/SHA256SUMS -O $u/SHA256SUMS.sig &&
+BUN_BE_BUN=1 tdsrv -e '
+  const { createHash, createPublicKey, verify } = require("crypto"), read = require("fs").readFileSync
+  const [file, now] = process.argv.slice(-2), sums = read("SHA256SUMS"), [first, ...list] = String(sums).split("\n")
+  const key = createPublicKey({ key: Buffer.from("MCowBQYDK2VwAyEAL2Ey30BLCnjntXKzRaft+LIjZQc/22FcskJ4+4NfBXo=", "base64"), format: "der", type: "spki" })
+  const version = /^# Tasty Desk (\d+\.\d+\.\d+)$/.exec(first)?.[1]
+  const ok = verify(null, sums, key, Buffer.from(String(read("SHA256SUMS.sig")), "base64")) && version && Bun.semver.order(version, now) > 0 &&
+    list.includes(createHash("sha256").update(read(file)).digest("hex") + "  " + file)
+  console.log(ok ? "Signed by the project: version " + version : "Not a newer version signed by the project. Nothing was changed.")
+  process.exit(ok ? 0 : 1)
+' $f "$(tdsrv --version)" &&
 chmod +x $f && ./$f service install && test -x "$p" && sudo ln -sf "$p" /usr/local/bin/tdsrv
 )
 ```
 
-With a config or data folder of your own, run `tdsrv service install --config <dir>` from the new download instead, and then the `ln` command it prints.
+With a config or data folder of your own, end the block with `./$f service install --config <dir>` instead, and then run the `ln` command it prints.
 
 **Optional: system-wide Linux service.** On a fresh host, use a dedicated account instead of the user setup. Root manages the unit and config; the service account owns the key and data. This example starts a loopback simulator; add your network options to `init` if needed.
 
@@ -392,6 +401,6 @@ Neither can change your account. Both skip without the variables. Set `TASTY_LIV
 - No Level 2 / market depth: tastytrade's API does not provide it.
 - Before 9:30 ET, a stock's **Last** is the previous regular-session close. tastytrade's stream has no extended-hours trade event (`TradeETH`), but bid/ask and charts are live in extended hours.
 - Futures-option P&L uses the multiplier tastytrade reports on the position. That path was not checked against a real futures-option position yet.
-- The server's updates know no holidays, and an ordinary weekday's daily futures break is also after-hours trading for stocks. A new version that starts well and only later turns out to be bad does not go back by itself.
+- The server's updates know no holidays: by themselves they install only at the weekend. A new version that starts well and only later turns out to be bad does not go back by itself.
 - The fields tastytrade's replace (`PUT /accounts/{a}/orders/{id}`) accepts were taken from its documentation (order type, time in force, price, price effect, stop trigger, GTD date, external identifier) and are exercised only in the simulator so far; verify against sandbox before relying on order changes in production.
 - Brackets are v1: single-leg opening entries only.

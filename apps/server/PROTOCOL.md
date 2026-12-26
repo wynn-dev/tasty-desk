@@ -161,7 +161,7 @@ Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are
 
 `ServerUpdate` is `{version, latest?, checkedAt?, state, requested, progress?, reason?, fix?, canUpdate, cannot?, automatic, last?}`. Its texts are for the user, as they are.
 
-- **`state`**: `unknown` (has not looked yet), `current`, `available`, `downloading` (with `progress`, 0 to 1), `waiting` (downloaded and checked; `reason` says for what), `installing`, `failed` (`reason`, and `fix`: the exact next step).
+- **`state`**: `unknown` (has not looked yet), `current`, `available`, `downloading` (with `progress`, 0 to 1), `waiting` (downloaded and checked; `reason` says for what: one that nobody asked for waits for the weekend, when markets are closed), `installing`, `failed` (`reason`, and `fix`: the exact next step).
 - **`canUpdate: false`** when this server can't replace itself (it does not run as a service, or its program belongs to someone else): `cannot` says why, `fix` what to do about it. Automatic updates being turned off (`automatic: false`) is no obstacle.
 - **`server.update` takes no parameters.** The server finds, checks and installs the newest finished release exactly as it does by itself, with the same signature check and the same way back. No version, address or file can be named.
 - **It does not wait for the markets to close**, but never interrupts an order: while a send, a change or a cancel is on its way or its outcome is unknown, the state is `waiting` with that reason. If that lasts 10 minutes, the request is dropped: `failed`, `requested: false`, and `reason` says what was in the way.

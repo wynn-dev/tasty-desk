@@ -2,7 +2,7 @@ import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import type { ServerUpdate, ServerUpdateResult } from '@tasty-desk/protocol'
 import { writeSecretFile } from '../config'
 import { undoneTrial, writable, type ProgramFiles } from './files'
-import { marketsClosed, when, WHEN_CLOSED } from './hours'
+import { AT_THE_WEEKEND, marketsClosed, when } from './hours'
 import { download, findRelease, needSpace, NetworkError, sha256, UpdateError, type Found } from './release'
 
 const MIN = 60_000
@@ -261,9 +261,14 @@ export class Updater {
     if (this.stopping.signal.aborted) return
     this.nextLook = performance.now() + this.t.retry
     this.requestedAt = undefined
-    // Being offline for a while is no news, unless somebody is waiting for the answer.
-    if (e instanceof NetworkError && !asked) return this.o.log(`Update: ${e.message}`)
+    // Until the next look nothing is tried again, neither a look nor a download.
     this.trouble = { reason: sentence((e as Error).message), fix: e instanceof UpdateError ? e.fix : undefined }
+    // Being offline for a while is no news, unless somebody is waiting for the answer.
+    if (e instanceof NetworkError && !asked) {
+      this.o.log(`Update: ${e.message}`)
+      if (this.status.state === 'downloading') this.set({ state: 'available' })
+      return
+    }
     this.set({ state: 'failed', ...this.trouble })
   }
 
@@ -316,7 +321,7 @@ export class Updater {
     if (wait) {
       this.waitingSince ??= performance.now()
       if (requested() && performance.now() - this.waitingSince >= this.t.giveUp)
-        return this.fail(new UpdateError(`${wait} The request was dropped after ${Math.max(1, Math.round(this.t.giveUp / MIN))} minutes.`, `Ask again later${this.o.automatic ? '; without that, it is installed while markets are closed.' : '.'}`))
+        return this.fail(new UpdateError(`${wait} The request was dropped after ${Math.max(1, Math.round(this.t.giveUp / MIN))} minutes.`, `Ask again later${this.o.automatic ? '; without that, it installs at the weekend while markets are closed.' : '.'}`))
       return this.set({ state: 'waiting', reason: wait })
     }
     this.waitingSince = undefined
@@ -328,6 +333,12 @@ export class Updater {
     if (!requested() && !(this.clockOff <= this.t.clock))
       return this.set({ state: 'waiting', reason: `This computer's clock and GitHub's differ by more than ${this.t.clock / MIN} minutes, so the server can't tell whether markets are closed.`, fix: 'Set the clock (Linux: sudo timedatectl set-ntp true), or install now: tdsrv update' })
     needSpace(files.dir, this.o.databaseBytes())
+    // It may have been lying there for days: what goes in is what was signed.
+    if ((await sha256(files.next)) !== to.sha256) {
+      this.ready = undefined
+      throw new UpdateError(`The program of version ${to.version} changed on the disk after it was checked, so it was not installed.`, 'Nothing to do: it is downloaded again next time.')
+    }
+    if (this.inTheWay()) return
 
     this.state.installing = { from: this.o.version, to: to.version }
     this.set({ state: 'installing' })
@@ -380,7 +391,7 @@ export class Updater {
     const { quiet } = this.o
     const always = quiet.sending() ?? this.lostOrder()
     if (always || this.requestedAt !== undefined) return always
-    if (!marketsClosed(this.now())) return `Version ${this.found?.version} is ready. It is installed while US markets are closed: ${WHEN_CLOSED}. To install it now: tdsrv update, or Update in the app.`
+    if (!marketsClosed(this.now())) return AT_THE_WEEKEND
     return quiet.open()
   }
 
@@ -431,6 +442,8 @@ export function describeState(u: ServerUpdate): string {
       return `downloading version ${u.latest}.`
     case 'installing':
       return `installing version ${u.latest}; the server restarts now.`
+    case 'waiting':
+      return `version ${u.latest} is ready. ${more}${u.reason === AT_THE_WEEKEND ? ' To install it now: tdsrv update, or Update in the app.' : ''}`
     default:
       return more
   }

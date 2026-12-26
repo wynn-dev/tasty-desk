@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import type { ServerUpdate } from '@tasty-desk/protocol'
 import { databaseCopy, endTrial, placeProgram, programFiles, startedAsTrial, swapIn, undoneTrial } from '../src/update/files'
 import { marketsClosed } from '../src/update/hours'
+import { replaceProgram, startCannot, updateReport } from '../src/update/command'
 import { assetName, download, findRelease, isHigher } from '../src/update/release'
 import { readState, Updater, type LostOrder, type UpdaterOptions } from '../src/update/updater'
+import { RELEASE_KEY } from '../src/version'
 import { ASSET, fakeReleases, says } from './fakeReleases'
 import { waitFor } from './helpers'
 
@@ -135,10 +137,7 @@ describe('a bad connection', () => {
 describe('US markets are closed', () => {
   // 2026-12-28 is a Monday; New York is at UTC-5 in winter and UTC-4 in summer.
   it.each([
-    ['Monday 17:04', '2026-12-28T22:04:00Z', false],
-    ['Monday 17:05', '2026-12-28T22:05:00Z', true],
-    ['Monday 17:44', '2026-12-28T22:44:00Z', true],
-    ['Monday 17:45', '2026-12-28T22:45:00Z', false],
+    ['Monday 17:20, futures pause and stocks trade after hours', '2026-12-28T22:20:00Z', false],
     ['Monday noon', '2026-12-28T17:00:00Z', false],
     ['Tuesday 03:00, futures trade', '2026-12-29T08:00:00Z', false],
     ['Friday 17:20, stocks trade after hours', '2027-01-01T22:20:00Z', false],
@@ -146,8 +145,8 @@ describe('US markets are closed', () => {
     ['Saturday', '2027-01-02T17:00:00Z', true],
     ['Sunday 17:44', '2027-01-03T22:44:00Z', true],
     ['Sunday 17:45', '2027-01-03T22:45:00Z', false],
-    ['a Monday in summer, 17:10', '2026-07-06T21:10:00Z', true],
-    ['a Monday in summer, 18:10', '2026-07-06T22:10:00Z', false]
+    ['a Friday in summer, 20:04', '2026-07-11T00:04:00Z', false],
+    ['a Friday in summer, 20:05', '2026-07-11T00:05:00Z', true]
   ])('%s: %s %p', (_, at, closed) => expect(marketsClosed(Date.parse(at))).toBe(closed))
 })
 
@@ -214,7 +213,9 @@ describe('when a server updates itself', () => {
 
   it('has it ready early, and waits for the markets', async () => {
     const t = updater({ now: () => Date.parse('2026-12-28T17:00:00Z') })
-    await stays(t, /while US markets are closed/)
+    await stays(t, /^It installs by itself this weekend while markets are closed \(Friday 8:05 PM/)
+    expect(t.u.view.fix).toBeUndefined()
+    expect(t.log.at(-1)).toMatch(/^Update: version 2\.0\.0 is ready\. It installs .* To install it now: tdsrv update/)
     expect(readFileSync(t.files.next, 'utf8')).toBe(says('2.0.0'))
   })
 
@@ -289,6 +290,42 @@ describe('when a server updates itself', () => {
     const u = t.make()
     await waitFor(() => readFileSync(t.files.next, 'utf8') === says('2.0.0'), 3000)
     await reaches(u, 'waiting')
+  })
+
+  it('nor what was changed while the same server waited for an order', async () => {
+    const t = updater()
+    t.u.stop()
+    t.sending = 'The order "Buy 1 AAPL" is being sent.'
+    t.u = t.make()
+    await reaches(t.u, 'waiting')
+    writeFileSync(t.files.next, 'x')
+    t.sending = null
+    expect((await reaches(t.u, 'failed')).reason).toMatch(/changed on the disk/)
+    expect(t.installed).toEqual([])
+    t.u.request()
+    await waitFor(() => t.installed.length, 3000)
+    expect(readFileSync(t.files.next, 'utf8')).toBe(says('2.0.0'))
+  })
+
+  it.each([
+    ['a download that fails', (p) => p.endsWith(ASSET), 0],
+    ['a look right before installing that fails', () => true, 100]
+  ] as [string, (p: string) => boolean, number][])('waits half an hour after %s, unless somebody asks', async (_, failing, fresh) => {
+    let closed = !fresh
+    const t = updater({ timing: { first: 0, tick: 5, ...(fresh && { fresh }) }, now: () => Date.parse(closed ? '2027-01-02T17:00:00Z' : '2026-12-28T17:00:00Z') })
+    if (fresh) await reaches(t.u, 'waiting')
+    await Bun.sleep(fresh * 1.5)
+    gh.answer = (p) => (failing(p) ? new Response('busy', { status: 503 }) : undefined)
+    const before = gh.asked.length
+    closed = true
+    await waitFor(() => t.log.some((l) => l.includes('HTTP 503')), 3000)
+    await Bun.sleep(100)
+    expect(gh.asked.slice(before).filter(failing).length).toBe(1)
+    expect(t.log.filter((l) => l.includes('HTTP 503'))).toHaveLength(1)
+    expect(t.u.view.state).not.toBe('downloading')
+    gh.answer = () => undefined
+    t.u.request()
+    await waitFor(() => t.installed.length, 3000)
   })
 
   describe('asked for by somebody', () => {
@@ -475,6 +512,28 @@ describe('the way in and the way back', () => {
     expect(existsSync(databaseCopy(db))).toBe(false)
   })
 
+  it('goes back too when the new version ends without an error before it showed that it works', () => {
+    const { f, open, run, swap } = setup()
+    swap()
+    // Only a start that fails is followed by another one, with systemd and with launchd.
+    expect(Bun.spawnSync([f.run, 'start'], { stdio: ['ignore', 'ignore', 'ignore'] }).exitCode).toBe(75)
+    expect(run()).toStartWith('old')
+    expect(open()).toEqual(['before'])
+  })
+
+  it('passes a stop on to a version on trial, and its exit code when it worked', async () => {
+    const { f, swap } = setup()
+    const program = (then: string) => `#!/bin/sh\ntrap 'echo stopped >> ${f.dir}/started; exit 0' TERM\n${then}\nwhile :; do sleep 0.05; done\n`
+    writeFileSync(f.next, program(`touch ${f.dir}/up`), { mode: 0o755 })
+    swap()
+    const p = Bun.spawn([f.run, 'start'], { stdio: ['ignore', 'ignore', 'ignore'] })
+    await waitFor(() => existsSync(join(f.dir, 'up')), 3000)
+    endTrial(f, startedAsTrial(f, '2.0.0')!)
+    p.kill('SIGTERM')
+    expect(await p.exited).toBe(0)
+    expect(readFileSync(join(f.dir, 'started'), 'utf8')).toBe('stopped\n')
+  })
+
   it('a power loss on the way back: it goes on where it was', () => {
     // Before the database, after it, and after the program.
     for (const done of [0, 1, 2]) {
@@ -519,5 +578,50 @@ describe('the way in and the way back', () => {
     const f = placeProgram(src, dir)
     expect(Bun.spawnSync([f.run]).stdout.toString()).toBe(`${dir}\n`)
     expect(programFiles(dir)).toEqual(f)
+  })
+})
+
+describe('a system-wide service', () => {
+  it('can still run its program after `sudo tdsrv update`', async () => {
+    gh.releases = [{ version: '2.0.0' }]
+    const program = join(folder(), 'tdsrv')
+    writeFileSync(program, says('1.0.0'))
+    chmodSync(program, 0o755)
+    const { release } = await findRelease({ api: gh.api, key: gh.key, running: '1.0.0', name: ASSET })
+    await replaceProgram(release!, program, () => {}, '')
+    expect(readFileSync(program, 'utf8')).toBe(says('2.0.0'))
+    expect(statSync(program).mode & 0o7777).toBe(0o755)
+    expect(readFileSync(`${program}.previous`, 'utf8')).toBe(says('1.0.0'))
+  })
+
+  it.skipIf(process.getuid?.() === 0)("starts when root's record of it can't be read, and says how to update", () => {
+    const dir = folder()
+    writeFileSync(join(dir, 'service.json'), '{}', { mode: 0o000 })
+    const why = { why: expect.stringMatching(/record of the service can't be read/), fix: 'sudo tdsrv update && sudo tdsrv service restart' }
+    expect(startCannot(dir, dir, programFiles(dir), '')).toEqual(why)
+    expect(updateReport(dir, dir, true)).toMatchObject({ ok: false, text: expect.stringContaining(why.fix) })
+  })
+})
+
+describe('the one-time commands in the README', () => {
+  const readme = readFileSync(join(import.meta.dir, '../../../README.md'), 'utf8')
+  const check = readme.match(/^BUN_BE_BUN=1 tdsrv -e '\n.*?(?= &&\nchmod)/ms)?.[0] ?? ''
+  it.each([
+    ['take a signed newer version', {}, true],
+    ['refuse a changed program', { served: 'x' }, false],
+    ['refuse another signature', { signedWith: generateKeyPairSync('ed25519').privateKey }, false],
+    ['refuse an empty signature', { assets: (a) => (a['SHA256SUMS.sig'] = '') }, false],
+    ['refuse a list without its version', { assets: (a) => (a.SHA256SUMS = String(a.SHA256SUMS).replace(/^#.*\n/, '')) }, false],
+    ['refuse an old signed release', { signedAs: '1.0.0' }, false]
+  ] as [string, Partial<(typeof gh.releases)[0]>, boolean][])('%s', (_, r, good) => {
+    expect(check).toContain(RELEASE_KEY)
+    const dir = folder()
+    for (const [name, data] of Object.entries(gh.assets({ version: '2.0.0', ...r }))) writeFileSync(join(dir, name), data)
+    // The installed tdsrv: a program made by Bun, as this one is.
+    const bin = folder()
+    writeFileSync(join(bin, 'tdsrv'), `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.0.0; else exec "${process.execPath}" "$@"; fi\n`, { mode: 0o755 })
+    const p = Bun.spawnSync(['sh', '-c', `f=${ASSET}\n${check.replace(RELEASE_KEY, gh.key)}`], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` } })
+    expect(p.exitCode === 0).toBe(good)
+    expect(p.stdout.toString() + p.stderr.toString()).toMatch(good ? /^Signed by the project: version 2\.0\.0\n$/ : /Nothing was changed|rror/)
   })
 })

@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { TastyDeskClient, generateDeviceKey, softwareSigner, type ServerUpdate } from '@tasty-desk/protocol'
 import { marketsClosed } from '../src/update/hours'
+import { RELEASE_KEY } from '../src/version'
 import { publicHalf, signSums } from './sign-release'
 
 const PORT = 7555
@@ -223,8 +224,8 @@ async function inside(megabytes: number) {
   out = ['0.9.1']
   const once = readFileSync('/repo/README.md', 'utf8').match(/^\(\ncase .*?^\)$/ms)?.[0] ?? ''
   const at = 'https://github.com/wynn-dev/tasty-desk/releases/latest/download'
-  check('the README has them', once.includes(at))
-  await withoutOrders(() => run(once.replace(at, `http://127.0.0.1:${GITHUB}/0.9.1`)))
+  check('the README has them', once.includes(at) && once.includes(RELEASE_KEY))
+  await withoutOrders(() => run(once.replace(at, `http://127.0.0.1:${GITHUB}/0.9.1`).replace(RELEASE_KEY, publicHalf(key))))
   check('its start flags stayed', readFileSync('/home/desk/.config/systemd/user/tdsrv.service', 'utf8').includes(`ExecStart=${bin}/run start --config /home/desk/.config/tdsrv --allow-private-http\n`))
   await same('0.9.1')
   await run('tdsrv version')

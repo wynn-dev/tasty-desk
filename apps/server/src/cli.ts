@@ -213,10 +213,11 @@ function refuseWhileUpdating(configDir: string) {
 
 function openStore(a: Args, cfg: ServerConfig) {
   const world = cfg.env === 'simulator' ? 'simulator' : 'live'
-  if (a._[0] !== 'start') refuseWhileUpdating(configDirOf(a))
   let store: Store
   // Taking the lock and giving it back throws when a server runs on this folder already.
   if (a._[0] === 'start') new DiskReserve(cfg.dataDir).makeRoomToOpen(() => lockDataDir(cfg.dataDir)())
+  // After the lock: the server that is being updated holds it until the trial is on the disk.
+  if (a._[0] !== 'start' || !process.env[SERVICE_DIR_ENV]) refuseWhileUpdating(configDirOf(a))
   try {
     store = new Store(cfg.dataDir, world)
   } catch (e) {
@@ -553,7 +554,7 @@ async function serve(a: Args, files: ProgramFiles | undefined, trial: ReturnType
     update: {
       asset: fromSource() ? undefined : assetName(),
       files,
-      cannot: startCannot(readManifest(configDir), dataDir, files, LAUNCHD_LABEL),
+      cannot: startCannot(configDir, dataDir, files, LAUNCHD_LABEL),
       automatic: autoUpdate,
       api: RELEASES_API,
       key: RELEASE_KEY,
@@ -572,8 +573,7 @@ async function serve(a: Args, files: ProgramFiles | undefined, trial: ReturnType
     await server.start({ trial: !!trial })
     if (trial) {
       await passTrial(server, store, trial)
-      endTrial(files!, trial)
-      server.open()
+      server.open(() => endTrial(files!, trial))
     }
   } catch (e) {
     store.close()
@@ -977,7 +977,7 @@ function cmdVersion(a: Args) {
   if (!existsSync(join(configDir, CONFIG_FILE))) return
   try {
     const { dataDir, autoUpdate } = loadConfig(configDir)
-    out(`Updates: ${updateReport(readManifest(configDir), dataDir, autoUpdate).text}`)
+    out(`Updates: ${updateReport(configDir, dataDir, autoUpdate).text}`)
   } catch (e) {
     out(`Updates: unknown (${(e as Error).message})`)
   }

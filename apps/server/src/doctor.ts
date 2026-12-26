@@ -7,7 +7,6 @@ import { checkListen } from './listen'
 import { DB_FILE, RUNTIME_FILE } from './paths'
 import { checkOwnerOnly, loadMasterKey, masterKeyPath } from './secrets'
 import { CREDENTIALS_SECRET, loadCredentials, unreadableLogin } from './session'
-import { readManifest } from './service'
 import { describeTls, loadTls } from './tls'
 import { updateReport } from './update/command'
 
@@ -55,7 +54,7 @@ export async function runDoctor(configDir: string, opts: { network?: boolean; si
     out.push({ level: 'fail', name: 'data dir', detail: `${cfg.dataDir} is not writable` })
   }
 
-  const updates = updateReport(readManifest(configDir), dataDir, autoUpdate)
+  const updates = updateReport(configDir, dataDir, autoUpdate)
   out.push({ level: updates.ok ? 'ok' : 'warn', name: 'updates', detail: updates.text })
 
   let box: ReturnType<typeof loadMasterKey>['box'] | null = null

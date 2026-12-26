@@ -49,7 +49,7 @@ The repository is a pnpm workspace:
 
 ## Install the server
 
-Download `tdsrv` for your platform from the [0.2.7 server release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.7). Check it against `SHA256SUMS`, put it on your `PATH` and make it executable. The release lists the library licences in `tdsrv-THIRD-PARTY-NOTICES.txt`.
+Download `tdsrv` for your platform from the [latest server release](https://github.com/wynn-dev/tasty-desk/releases/latest). Check it against `SHA256SUMS`, put it on your `PATH` and make it executable. The release lists the library licences in `tdsrv-THIRD-PARTY-NOTICES.txt`.
 
 On Linux (on arm64 take `tdsrv-linux-arm64`):
 
@@ -149,12 +149,20 @@ This installs a systemd user unit on Linux or a launchd agent on macOS. `tdsrv s
 
 Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
 
-**Upgrade to 0.2.7.** From 0.2.6, install the Mac app and server by hand once, in either order. [Download the Mac app](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.7) and replace your copy in Applications. Update the [iPhone app](https://github.com/wynn-dev/tasty-desk/tree/v0.2.7/apps/mobile#release-testflight) in TestFlight.
+#### Updating Tasty Desk
+
+Starting with 0.2.7, the Mac app installs updates when you quit and a server running as a user service updates on weekends. To update both sooner, choose **Update → Update both** on a Mac that already has trade permission. With read-only permissions, run `tdsrv update` on the server and quit the Mac app once its download is ready.
+
+Update the [iPhone app](apps/mobile/README.md#release-testflight) in TestFlight.
+
+#### Upgrading by hand
+
+From 0.2.6 or earlier, update the Mac app and server by hand once. [Download the latest Mac app](https://github.com/wynn-dev/tasty-desk/releases/latest), quit Tasty Desk and replace your copy in Applications.
 
 Keep the same account, config and data folder. Skip login and pairing. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade.
 
-- **User service** — Run the [one-time upgrade](#one-time-upgrade-for-a-user-service). It restarts the server for you.
-- **System-wide or started by hand** — Verify the new download, repeat the `sudo install` command above and restart as shown below. Stop a foreground server before replacing it.
+- **User service on 0.2.6 or earlier** — Run the [one-time upgrade](#one-time-upgrade-for-a-user-service). It restarts the server for you.
+- **System-wide or started by hand** — Update by hand every time. Verify the new download, repeat the `sudo install` command above and restart as shown below. Stop a foreground server before replacing it.
 
 | Setup | Restart | Checks before and after |
 | --- | --- | --- |
@@ -166,11 +174,11 @@ Look for the expected environment and folder, `server running` with a PID and `r
 
 Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock; a read-only switch set in an app stays on, and `init` says so. It leaves service flags alone, and says when it put the address, port or name back to the default.
 
-From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.7 server, nor a 0.2.7 app through a 0.2.0 server.
+From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through the latest server, nor can the latest app cancel orders through a 0.2.0 server.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`), `readOnly` and `autoUpdate`. Edit it and restart.
 
-**Updates.** A server that runs as a user service updates itself. It looks for a new [release](https://github.com/wynn-dev/tasty-desk/releases) every four hours, checks that it is signed with the project's key and downloads it. It installs it at the weekend, while US stock and futures markets are both closed (Friday 8:05 PM to Sunday 5:45 PM ET) and no order, change, cancel or open review is in the way. So a new version can be ready for days before it is installed by itself; `tdsrv update` or Update in the app installs it right away. The server is then away for a few seconds. Login, paired devices, permissions, settings, alerts and history stay. If the new version doesn't show within 90 seconds that it works, the old one and its database are put back, and that version isn't tried again by itself.
+**Updates.** A server that runs as a user service updates itself. It looks for a new [release](https://github.com/wynn-dev/tasty-desk/releases/latest) every four hours, checks that it is signed with the project's key and downloads it. It installs it at the weekend, while US stock and futures markets are both closed (Friday 8:05 PM to Sunday 5:45 PM ET) and no order, change, cancel or open review is in the way. So a new version can be ready for days before it is installed by itself; `tdsrv update` or Update in the app installs it right away. The server is then away for a few seconds. Login, paired devices, permissions, settings, alerts and history stay. If the new version doesn't show within 90 seconds that it works, the old one and its database are put back, and that version isn't tried again by itself.
 
 - `tdsrv update` installs a new version now, also while markets are open. `tdsrv update --check` only looks. The desktop app has a button for it, for devices with the `trade` permission. Either way it waits for orders that are on their way. Orders that were reviewed and not sent need a new review afterwards.
 - An order whose answer was lost holds every update back until it is found, or for 24 hours at most.
@@ -276,7 +284,7 @@ New devices get `read` and `preview`. `admin` does not imply `trade`. Giving a d
 
 ## Install the desktop app
 
-Download the signed and notarized `.dmg` from the [0.2.7 Mac release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.7). Choose `arm64` for Apple silicon or `x64` for Intel.
+Download the signed and notarized `.dmg` from the [latest Mac release](https://github.com/wynn-dev/tasty-desk/releases/latest). Choose `arm64` for Apple silicon or `x64` for Intel.
 
 On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of a commit on `origin/main` whose GitHub checks are green. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them. [RELEASE_NOTES.md](RELEASE_NOTES.md) is the text of the next release.
 

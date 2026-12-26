@@ -122,7 +122,7 @@ describe('a service that updates itself', () => {
     writeFileSync(program, 'the new program', { mode: 0o755 })
     const old: ServiceSpec = { platform, scope: 'user', command: ['/usr/local/bin/tdsrv'], configDir, dataDir, home, startArgs: ['--read-only', '--port', '9000'] }
     const dir = join(dataDir, 'bin')
-    const own: ServiceSpec & { own: NonNullable<ServiceSpec['own']> } = { ...old, startArgs: ['--read-only'], command: [join(dir, 'run')], own: { dir, program } }
+    const own: ServiceSpec & { own: NonNullable<ServiceSpec['own']> } = { ...old, startArgs: ['--read-only'], command: [join(dir, 'tdsrv-service')], own: { dir, program } }
     const ran: string[][] = []
     return { root, configDir, dir, old, own, ran, run: (cmd: string[]) => (ran.push(cmd), { code: 0, output: '' }) }
   }
@@ -133,10 +133,10 @@ describe('a service that updates itself', () => {
       const plan = planService(t.own, 501)
       installService(t.own, plan, t.run)
       expect(readFileSync(join(t.dir, 'tdsrv'), 'utf8')).toBe('the new program')
-      expect(readFileSync(plan.unitPath, 'utf8')).toContain(join(t.dir, 'run'))
+      expect(readFileSync(plan.unitPath, 'utf8')).toContain(join(t.dir, 'tdsrv-service'))
       expect(readManifest(t.configDir)).toMatchObject({ programDir: t.dir })
       uninstallService(t.configDir, t.run)
-      expect([existsSync(join(t.dir, 'run')), existsSync(join(t.dir, 'tdsrv')), existsSync(plan.unitPath)]).toEqual([false, true, false])
+      expect([existsSync(join(t.dir, 'tdsrv-service')), existsSync(join(t.dir, 'tdsrv')), existsSync(plan.unitPath)]).toEqual([false, true, false])
       rmSync(t.root, { recursive: true })
     })
 
@@ -154,7 +154,7 @@ describe('a service that updates itself', () => {
       const lines = (s: string) => s.split('\n').sort()
       expect(lines(unit)).toEqual(lines(same))
       expect(t.ran.slice(0, 2)).toEqual(plan.reload)
-      expect(readManifest(t.configDir)).toMatchObject({ programDir: t.dir, files: [plan.unitPath, join(t.dir, 'run')], uninstall: plan.uninstall })
+      expect(readManifest(t.configDir)).toMatchObject({ programDir: t.dir, files: [plan.unitPath, join(t.dir, 'tdsrv-service')], uninstall: plan.uninstall })
       rmSync(t.root, { recursive: true })
     })
   }

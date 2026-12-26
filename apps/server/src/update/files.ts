@@ -9,7 +9,7 @@ import { basename, dirname, join } from 'node:path'
 //
 //  1. <database>.before-update   the database, copied when nobody writes to it
 //  2. tdsrv.previous             the program that runs now
-//  3. trial                      from now on, `run` knows that a new version is being tried
+//  3. trial                      from now on, `tdsrv-service` knows that a new version is being tried
 //  4. tdsrv.next -> tdsrv        the new version is in place; the server exits and is started again
 //
 // Cut off before 3, nothing has changed. Between 3 and 4 the old version
@@ -18,11 +18,12 @@ import { basename, dirname, join } from 'node:path'
 // check while everybody else is refused, so no order can be sent, and nothing
 // else be changed, before `trial` is gone. Only then does it open. Started
 // again with `trial` still there (it crashed, hung for 90 seconds, or the
-// power went), `run` puts 1 and 2 back. Once `trial` is gone the copy is never
+// power went), `tdsrv-service` puts 1 and 2 back. Once `trial` is gone the copy is never
 // used again: orders sent since would be forgotten. A server started by hand
 // refuses to start while `trial` is there.
 
-const FILES = { program: 'tdsrv', previous: 'tdsrv.previous', next: 'tdsrv.next', run: 'run', state: 'update.json', request: 'update.request', trial: 'trial', started: 'trial.started', failed: 'trial.failed', error: 'trial.error' } as const
+// macOS shows people the name of the file a service starts, `run` here, in its notice and in Login Items.
+const FILES = { program: 'tdsrv', previous: 'tdsrv.previous', next: 'tdsrv.next', run: 'tdsrv-service', state: 'update.json', request: 'update.request', trial: 'trial', started: 'trial.started', failed: 'trial.failed', error: 'trial.error' } as const
 export type ProgramFiles = Record<keyof typeof FILES, string> & { dir: string }
 
 export const programFiles = (dir: string): ProgramFiles => ({ dir, ...(Object.fromEntries(Object.entries(FILES).map(([k, v]) => [k, join(dir, v)])) as Record<keyof typeof FILES, string>) })
@@ -32,7 +33,7 @@ export const programDir = (dataDir: string) => join(dataDir, 'bin')
 
 export const databaseCopy = (db: string) => `${db}.before-update`
 
-/** Set by `run`: the folder this server can replace its own program in. */
+/** Set by `tdsrv-service`: the folder this server can replace its own program in. */
 export const SERVICE_DIR_ENV = 'TDSRV_SERVICE_DIR'
 /** The exit code that asks the service manager for another start. */
 export const EXIT_RESTART = 75

@@ -238,3 +238,47 @@ test('Tab goes to the next position over a heading and over one that cannot be c
   await expect(list().locator('tr:has(button:focus) td').nth(1)).toHaveText(String(next.quantity))
   expect(await tab('Shift+Tab')).toBe(last)
 })
+
+test('by arrow keys the marked row is always in view below the headings, in every look and in each table', async () => {
+  const { page } = a
+  const { phone, accountNumber } = await trader()
+  for (const symbol of ['QAA', 'QAB', 'QAC', 'QAD', 'QAE', 'QAF', 'QAG', 'QAH']) {
+    const i = await phone.preview({ accountNumber, order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }] } })
+    await phone.submitIntent({ accountNumber, intentId: i.id })
+  }
+  /** how far the marked row is cut, at the top by the headings and at the bottom by the panel; in Orders the list keeps the focus */
+  const cut = (kind: string) =>
+    panel(page, kind).locator('.scroll').evaluate((el) => {
+      const row = el.querySelector('tr.current') ?? document.activeElement!
+      const r = row.getBoundingClientRect()
+      const top = el.querySelector('th')?.getBoundingClientRect().bottom ?? el.getBoundingClientRect().top
+      return { row: row.matches('tr'), above: Math.max(0, Math.floor(top - r.top + 0.01)), below: Math.max(0, Math.floor(r.bottom - el.getBoundingClientRect().top - el.clientHeight + 0.01)) }
+    })
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight'] as const) {
+    await page.evaluate((l) => window.tasty.setLook(l), look)
+    for (const [kind, tab, down, up] of [['positions', 'Positions', 30, 25], ['orders', 'Orders', 7, 6], ['account', 'Account', 7, 6]] as const) {
+      await showTab(page, tab)
+      const scroll = panel(page, kind).locator('.scroll')
+      if (kind !== 'positions') await scroll.evaluate((el) => ((el.style.flex = 'none'), (el.style.height = '100px')))
+      await scroll.evaluate((el) => (el.scrollTop = 0))
+      await (kind === 'orders' ? scroll : scroll.locator('tbody tr[tabindex]').first()).focus()
+      for (const [key, times] of [['ArrowDown', down], ['ArrowUp', up]] as const) {
+        for (let i = 0; i < times; i++) {
+          await page.keyboard.press(key)
+          expect(await cut(kind), `${look}, ${kind}, ${key} ${i + 1}`).toEqual({ row: true, above: 0, below: 0 })
+        }
+        if (key === 'ArrowDown') expect(await scroll.evaluate((el) => el.scrollTop), `${look}, ${kind}`).toBeGreaterThan(0)
+      }
+    }
+  }
+  await showTab(page, 'Positions')
+  // what is seen marked is what is copied, and what the menu is about
+  await list().locator('tbody tr[tabindex]:not(.group-row)').first().focus()
+  for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown')
+  for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowUp')
+  const name = await focused()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(() => a.app.evaluate(({ clipboard }) => clipboard.readText())).toContain(`${name}\t`)
+  await page.keyboard.press('Shift+F10')
+  await expect(page.getByRole('menu').locator('.ctx-title b')).toHaveText(name!)
+})

@@ -66,8 +66,16 @@ export const SHORTCUTS: ShortcutGroup[] = [
     title: 'Orders',
     rows: [
       ['↑ ↓', 'Mark a row, for its menu'],
+      ['⌘C', 'Copy the marked row'],
       ['↩', 'Review a changed price'],
       ['esc', 'Leave the price as it was']
+    ]
+  },
+  {
+    title: 'Positions',
+    rows: [
+      ['↑ ↓', 'Mark a row, for its menu'],
+      ['⌘C', 'Copy the marked row']
     ]
   },
   {
@@ -107,7 +115,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
   },
   {
     title: 'Watchlist',
-    rows: [['↑ ↓', 'Pick the row above or below']]
+    rows: [
+      ['↑ ↓', 'Pick the row above or below'],
+      ['⌘C', 'Copy the picked row']
+    ]
   },
   {
     title: 'Window',

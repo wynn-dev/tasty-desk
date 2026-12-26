@@ -958,7 +958,7 @@ table.grid {
 .grid.positions:where([data-pinned]) td.sym {
   background: var(--panel);
 }
-.grid.positions:where([data-pinned]) tr:hover td.sym {
+.grid.positions:where([data-pinned]) tr:is(:hover, .menu-open) td.sym {
   background: linear-gradient(var(--hover), var(--hover)), var(--panel);
 }
 .grid.positions[data-pinned][data-scrolled] tbody td.sym {

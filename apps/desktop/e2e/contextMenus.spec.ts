@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { QF_ASK, QF_BID } from '../src/shared/ipc'
+import { EVT, QF_ASK, QF_BID } from '../src/shared/ipc'
 import { clickOption, confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, type Launched } from './app'
 
 // The right-click menus. No item sends, changes or cancels anything: it fills the
@@ -320,7 +320,8 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   const lines = (await copied()).split('\n').map((l) => l.split('\t'))
   expect(lines.map((l) => l.length)).toEqual([8, 8, 8])
   expect(lines[0]).toEqual(['Time ET', 'Order', 'Type', 'Price', 'Mid', 'TIF', 'Status', 'Fill'])
-  expect(lines[1]).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/), expect.stringMatching(/^#\d+ Buy to Open 1 MSFT$/), 'Limit', '2.50 db', expect.any(String), 'Day', expect.any(String), ''])
+  // a new order waits below while the list is in use
+  expect(lines.find((l) => l[1].includes('MSFT'))).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/), expect.stringMatching(/^#\d+ Buy to Open 1 MSFT$/), 'Limit', '2.50 db', expect.any(String), 'Day', expect.any(String), ''])
   // the focus is back where it was
   await expect(button).toBeFocused()
   await page.keyboard.press('Shift+F10')
@@ -329,6 +330,43 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   await page.keyboard.press('Shift+F10')
   await page.keyboard.press('Meta+c')
   await expect.poll(copied).toMatch(new RegExp(`^[\\d:]+\\t#${id} Buy to Open 1 AAPL\\tLimit\\t1.00 db`))
+  await expect(menu(page)).toHaveCount(0)
+
+  // without a menu, the row marked by the arrows
+  const third = await place(page, 'NVDA', 3.5)
+  await expect(row(page, third)).toBeVisible()
+  const orders = panel(page, 'orders')
+  const at = (n: number) => orders.locator('tr[data-key]').nth(n)
+  const numberOf = async (tr: Locator) => (await tr.locator('.sym .muted').first().innerText()).trim()
+  const cancelOf = (n: number) => at(n).getByRole('button', { name: 'Cancel', exact: true })
+  await orders.locator('.orders-list').focus()
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp')
+  await expect(at(0)).toHaveClass(/current/)
+  const numbers = [await numberOf(at(0)), await numberOf(at(1)), await numberOf(at(2))]
+  await a.app.evaluate(({ clipboard }) => clipboard.clear())
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toContain(`\t${numbers[0]} Buy to Open 1 `)
+  expect((await copied()).split('\n')).toHaveLength(1)
+
+  // Tab goes on to the buttons of another order: then every key is about that one
+  for (let i = 0; i < 40 && !(await cancelOf(2).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press('Tab')
+  await expect(cancelOf(2)).toBeFocused()
+  await expect(at(0)).toHaveClass(/current/)
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toContain(`\t${numbers[2]} Buy to Open 1 `)
+  await page.keyboard.press('Shift+F10')
+  await expect(menu(page).locator('.ctx-title b')).toContainText(numbers[2])
+  await page.keyboard.press('Escape')
+  await expect(cancelOf(2)).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(orders.locator('tr.current')).toContainText(numbers[1])
+  // and on a heading about the marked one
+  await orders.locator('th button').first().focus()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toContain(`\t${numbers[1]} Buy to Open 1 `)
+  await page.keyboard.press('Shift+F10')
+  await expect(menu(page).locator('.ctx-title b')).toContainText(numbers[1])
+  await page.keyboard.press('Escape')
   await expect(menu(page)).toHaveCount(0)
 
   // text fields: what they always could, and only what works now
@@ -793,4 +831,363 @@ test('a ticket behind another tab, in another window, comes forward with what wa
   await item(pop, 'Close position in ticket').click()
   await expect(panel(page, 'ticket').locator('.ticket-actions .primary')).toBeVisible()
   await expect(inTicket(page)).toContainText(/SELL TO CLOSE 100 AAPL/i)
+})
+
+// ---- positions and the watchlist
+
+/** what the ticket holds, without its price, which follows the market */
+const draft = async (page: Page) => {
+  await expect(inTicket(page)).toContainText('LMT')
+  return (await inTicket(page).textContent())!.replace(/LMT [\d.,]+/, '')
+}
+const heldRow = (page: Page, name: string) => panel(page, 'positions').locator('tbody tr', { has: page.locator('td.sym', { hasText: new RegExp(`^${name}$`) }) })
+const watchGrid = (page: Page) => panel(page, 'watchlist').locator('canvas.grid-canvas')
+/** where the rows and headings of the watchlist are, in the page */
+const watchAt = async (page: Page, symbol?: string, column = 'last') => {
+  const b = (await watchGrid(page).boundingBox())!
+  const { row, head, x } = await watchGrid(page).evaluate(
+    (el: any, { symbol, column }) => {
+      const c = el.__grid.columns().find((c: any) => c.id === column)
+      const n = el.__grid.rowCount()
+      const spacer = el.closest('.grid-scroll').querySelector('.grid-spacer').offsetHeight
+      const h = Array.from({ length: n }, (_, r) => el.__grid.getRow(r).symbol).indexOf(symbol)
+      // the heading and the rows are as high as the look has them: 24 and 22 here
+      return { row: h, head: spacer - n * 22, x: c.x + c.w / 2 }
+    },
+    { symbol, column }
+  )
+  return { x: b.x + x, y: b.y + (symbol ? head + (row + 0.5) * 22 : head / 2) }
+}
+const watchMenu = async (page: Page, symbol?: string, column?: string) => {
+  const at = await watchAt(page, symbol, column)
+  await page.mouse.click(at.x, at.y, { button: 'right' })
+  await expect(menu(page)).toBeVisible()
+}
+const editLists = (page: Page, edit: Record<string, unknown>) => page.evaluate((e) => (window as any).tasty.editWatchlists(e), edit)
+const listed = (page: Page) => watchGrid(page).evaluate((el: any) => Array.from({ length: el.__grid.rowCount() }, (_, r) => el.__grid.getRow(r).symbol as string))
+
+test('a position menu fills the ticket with all of its own position, and only a new order takes the usual size', async () => {
+  const page = await open()
+  const ticket = panel(page, 'ticket')
+  const qty = ticket.getByLabel('Quantity')
+  await expect(heldRow(page, 'AAPL')).toBeVisible()
+  await pickSymbol(ticket, 'MSFT')
+  await qty.fill('40')
+  await ticket.getByLabel('Limit price').fill('2')
+  await inTicket(page).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket.getByRole('button', { name: 'New order' })).toBeVisible()
+  const before = await intents(page)
+
+  await heldRow(page, 'AAPL').click({ button: 'right', position: { x: 30, y: 8 } })
+  await expect(menu(page).locator('.ctx-title')).toHaveText(/AAPL.*long 100/)
+  // another position comes in above it: the menu keeps its own, and says so in the row
+  await placeOrder(page, buy('AA', 900))
+  await expect(heldRow(page, 'AA')).toBeVisible()
+  await expect(heldRow(page, 'AAPL')).toHaveClass(/menu-open/)
+  await item(page, 'Close position in ticket').click()
+  await expect(inTicket(page)).toContainText(/SELL TO CLOSE 100 AAPL/)
+  await expect(qty).toHaveValue('100')
+
+  await heldRow(page, 'SPY').click({ button: 'right', position: { x: 30, y: 8 } })
+  await expect(menu(page).locator('.ctx-title')).toHaveText(/SPY.*short 50/)
+  await item(page, 'Close position in ticket').click()
+  await expect(inTicket(page)).toContainText(/BUY TO CLOSE 50 SPY/)
+  await heldRow(page, 'SPY').click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Add to position in ticket').click()
+  await expect(inTicket(page)).toContainText(/SELL (TO OPEN )?40 SPY/)
+
+  // the same from the watchlist
+  await watchMenu(page, 'AAPL')
+  await item(page, 'Close position in ticket').click()
+  await expect(inTicket(page)).toContainText(/SELL TO CLOSE 100 AAPL/)
+  await watchMenu(page, 'NVDA')
+  await expect(item(page, 'Close position in ticket')).toHaveCount(0)
+  await item(page, 'Buy in ticket').click()
+  await expect(inTicket(page)).toContainText(/BUY (TO OPEN )?40 NVDA/)
+  // only what the order placed above added
+  const after = await intents(page)
+  expect(after.sent).toBe(before.sent + 1)
+})
+
+test('a position that is gone, or only a cached one, cannot be closed from its menu', async () => {
+  const page = await open()
+  await placeOrder(page, buy('MSFT', 900))
+  await heldRow(page, 'MSFT').click({ button: 'right', position: { x: 30, y: 8 } })
+  await expect(item(page, 'Close position in ticket')).toBeVisible()
+  await placeOrder(page, { ...buy('MSFT', 1), priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'MSFT', quantity: 1, action: 'Sell to Close' }] })
+  await expect(heldRow(page, 'MSFT')).toHaveCount(0)
+  await expect(menu(page)).toContainText('MSFT is no longer among your positions.')
+  const drafted = await draft(page)
+  await item(page, 'Close position in ticket').click({ force: true })
+  await page.waitForTimeout(300)
+  expect(await draft(page)).toBe(drafted)
+  await page.keyboard.press('Escape')
+
+  await heldRow(page, 'AAPL').click({ button: 'right', position: { x: 30, y: 8 } })
+  await a.server.stop()
+  await expect(item(page, 'Close position in ticket')).toHaveAttribute('aria-disabled', 'true')
+  await expect(menu(page)).toContainText('Waiting for live account data: a cached position cannot be closed from here')
+  // which way adding goes is not known either
+  await expect(item(page, 'Add to position in ticket')).toHaveAttribute('aria-disabled', 'true')
+  await expect(menu(page)).toContainText('Waiting for live account data: this position may have changed')
+  await page.keyboard.press('Escape')
+  await watchMenu(page, 'AAPL')
+  await expect(item(page, 'Close position in ticket')).toHaveAttribute('aria-disabled', 'true')
+  await expect(item(page, 'Remove from Main')).toHaveAttribute('aria-disabled', 'true')
+})
+
+test('a watchlist menu is about its symbol while the list changes under it', async () => {
+  const page = await open()
+  const before = await listed(page)
+  const [first, second, third] = before
+  await watchMenu(page, third)
+  await expect(menu(page).locator('.ctx-title b')).toHaveText(third)
+  await editLists(page, { op: 'remove', list: 'Main', symbol: first })
+  await expect.poll(() => listed(page)).not.toContain(first)
+  // the row under the menu is another one now
+  await item(page, 'Remove from Main').click()
+  await expect.poll(() => listed(page)).toEqual(before.filter((s) => s !== first && s !== third))
+
+  await watchMenu(page, second)
+  await editLists(page, { op: 'remove', list: 'Main', symbol: second })
+  await expect(menu(page)).toContainText(`${second} is no longer in Main.`)
+  for (const i of await menu(page).locator('.ctx-item').all()) await expect(i).toHaveAttribute('aria-disabled', 'true')
+  const drafted = await draft(page)
+  await item(page, 'Buy in ticket').click({ force: true })
+  await page.waitForTimeout(300)
+  expect(await draft(page)).toBe(drafted)
+  await page.keyboard.press('Escape')
+
+  await editLists(page, { op: 'create', list: 'Tech' })
+  const left = (await listed(page))[0]
+  await watchMenu(page, left)
+  await item(page, 'Add to watchlist Tech').click()
+  await expect(said(page)).toHaveText(`${left} is in Tech now.`)
+})
+
+test('a symbol is removed from the list its menu was opened in, also when the panel shows another by then', async () => {
+  const page = await open()
+  const main = await listed(page)
+  await editLists(page, { op: 'create', list: 'Tech' })
+  const which = panel(page, 'watchlist').locator('select').first()
+  await which.selectOption('Tech')
+  await editLists(page, { op: 'delete', list: 'Tech' })
+  await expect.poll(() => listed(page)).toEqual(main)
+  await watchMenu(page, 'QQQ')
+  await editLists(page, { op: 'create', list: 'Tech' })
+  await editLists(page, { op: 'add', list: 'Tech', item: { symbol: 'QQQ', instrumentType: 'Equity', streamerSymbol: 'QQQ' } })
+  await expect.poll(() => listed(page)).toEqual(['QQQ'])
+  await item(page, 'Remove from Main').click()
+  await which.selectOption('Main')
+  await expect.poll(() => listed(page)).toEqual(main.filter((s) => s !== 'QQQ'))
+  await which.selectOption('Tech')
+  await expect.poll(() => listed(page)).toEqual(['QQQ'])
+})
+
+test('copying from a watchlist menu never gives another list the panel shows by then', async () => {
+  const page = await open()
+  const main = await listed(page)
+  await editLists(page, { op: 'create', list: 'Tech' })
+  await panel(page, 'watchlist').locator('select').first().selectOption('Tech')
+  await editLists(page, { op: 'delete', list: 'Tech' })
+  await expect.poll(() => listed(page)).toEqual(main)
+  await a.app.evaluate(({ clipboard }) => clipboard.writeText('from before'))
+  await watchMenu(page, 'QQQ')
+  await editLists(page, { op: 'create', list: 'Tech' })
+  await editLists(page, { op: 'add', list: 'Tech', item: { symbol: 'AMD', instrumentType: 'Equity', streamerSymbol: 'AMD' } })
+  await expect.poll(() => listed(page)).toEqual(['AMD'])
+  await expect(menu(page)).toContainText('This panel now shows Tech, not Main.')
+  for (const name of ['Copy row', 'Copy table']) {
+    await expect(item(page, name)).toHaveAttribute('aria-disabled', 'true')
+    await item(page, name).click({ force: true })
+  }
+  await page.waitForTimeout(300)
+  expect(await copied()).toBe('from before')
+  // what is about the symbol alone still works
+  await item(page, 'Copy symbol').click()
+  await expect.poll(copied).toBe('QQQ')
+})
+
+test('a position whose quote symbol is not known yet is watched, and closed in the ticket, with prices', async () => {
+  const page = await open()
+  const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
+  const put = snapshot.positions.find((p) => p.instrumentType === 'Equity Option')!
+  // as the account comes just after a fill, while the server still looks the contract up
+  const positions = snapshot.positions.map((p) => (p === put ? { ...p, streamerSymbol: undefined } : p))
+  await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions } })
+  const held = panel(page, 'positions').locator('tbody tr', { has: page.locator(`td.sym[title="${put.symbol}"]`) })
+  await held.click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Add to watchlist Main').click()
+  await expect(said(page)).toContainText('is in Main now.')
+  await expect.poll(() => watchGrid(page).evaluate((el: any, s) => el.__grid.getRow(s)?.bid, put.symbol)).toMatch(/\d/)
+
+  await held.click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Close position in ticket').click()
+  await expect(inTicket(page)).toContainText(/BUY TO CLOSE 2 NVDA.* LMT \d/)
+  await expect(panel(page, 'ticket').locator('.quote-strip .qs-cell b').first()).toHaveText(/\d/)
+})
+
+test("the menus of an underlying and of a heading say so when it is another account's, or no longer a column", async () => {
+  const page = await open()
+  const accounts = await page.evaluate(async () => (await window.tasty.accountSnapshot()).accounts.map((x) => x.accountNumber))
+  const option = (await page.evaluate(() => window.tasty.accountSnapshot())).positions.find((p) => p.instrumentType === 'Equity Option')!.symbol
+  // two of NVDA in this account, and some in the other
+  await placeOrder(page, buy('NVDA', 900))
+  const group = panel(page, 'positions').locator('.group-row', { hasText: 'NVDA' })
+  await expect(group).toBeVisible()
+  await page.evaluate((n) => window.tasty.selectAccount(n), accounts[1])
+  await expect(group).toHaveCount(0)
+  await placeOrder(page, buy('NVDA', 900))
+  await placeOrder(page, { ...buy('NVDA', 900), legs: [{ instrumentType: 'Equity Option', symbol: option, quantity: 1, action: 'Buy to Open' }] })
+  await page.evaluate((n) => window.tasty.selectAccount(n), accounts[0])
+  await expect(heldRow(page, 'AAPL')).toBeVisible()
+  await group.click({ button: 'right', position: { x: 30, y: 8 } })
+  await expect(item(page, 'Copy table')).not.toHaveAttribute('aria-disabled', 'true')
+  await page.evaluate((n) => window.tasty.selectAccount(n), accounts[1])
+  await expect(heldRow(page, 'MSFT')).toBeVisible()
+  await expect(menu(page)).toContainText('NVDA is no longer among your positions.')
+  await page.keyboard.press('Escape')
+
+  // a column hidden in another window, in both tables
+  const columns = async (key: string, value: string[]) =>
+    (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.userState, data: { key, value } })
+  await panel(page, 'positions').locator('thead th', { hasText: 'Avg' }).click({ button: 'right' })
+  await columns('positions/columns', ['qty', 'mark'])
+  await expect(menu(page)).toContainText('Average price is no longer shown here.')
+  await expect(item(page, 'Hide this column')).toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Escape')
+  await watchMenu(page, undefined, 'chg')
+  await columns('watchlist/columns', ['last', 'bid'])
+  await expect(menu(page)).toContainText('Change is no longer shown here.')
+  await page.keyboard.press('Escape')
+  // the table itself goes with its last position: the columns still open
+  await panel(page, 'positions').locator('thead th').first().click({ button: 'right' })
+  const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
+  await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions: [] } })
+  await expect(panel(page, 'positions').locator('table')).toHaveCount(0)
+  await item(page, 'Choose columns…').click()
+  await expect(page.getByLabel('Average price', { exact: true })).not.toBeChecked()
+})
+
+test('a future is charted as the contract held, and its group is watched as one with prices', async () => {
+  const page = await open()
+  const front = await page.evaluate(async () => (await (window as any).tasty.resolve('/ES')).symbol as string)
+  const [, month, year] = front.match(/^\/ES([HMUZ])(\d)$/)!
+  const later = `/ES${month === 'Z' ? `H${(Number(year) + 1) % 10}` : `${'HMUZ'['HMUZ'.indexOf(month!) + 1]}${year}`}`
+  await placeOrder(page, { ...buy(later, 9000), legs: [{ instrumentType: 'Future', symbol: later, quantity: 1, action: 'Buy' }] })
+  await heldRow(page, later).click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, `Chart ${later}`).click()
+  await expect(panel(page, 'chart').locator('.symbol-input input').first()).toHaveValue(later)
+  await expect(panel(page, 'ticket').locator('.symbol-input input').first()).toHaveValue(later)
+
+  await panel(page, 'positions').locator('.group-row', { hasText: '/ES' }).click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Add to watchlist Main').click()
+  await expect(said(page)).toHaveText(`${front} is in Main now.`)
+  await expect.poll(() => watchGrid(page).evaluate((el: any, s) => el.__grid.getRow(s)?.bid, front)).toMatch(/\d/)
+})
+
+test('by keyboard: without a link, a row of the watchlist is marked for its menu and nothing else follows', async () => {
+  const page = await open()
+  await mouseAway(page)
+  const watch = panel(page, 'watchlist')
+  await watch.locator('.link-dot, .link-picker button').first().click()
+  await page.locator('.link-menu .link-none').click()
+  const shown = await panel(page, 'chart').locator('.symbol-input input').first().inputValue()
+  await watch.locator('.grid-scroll').focus()
+  for (const symbol of (await listed(page)).slice(0, 3)) {
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Shift+F10')
+    await expect(menu(page).locator('.ctx-title b')).toHaveText(symbol)
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Meta+c')
+    await expect.poll(copied).toMatch(new RegExp(`^${symbol}\\t`))
+  }
+  await expect(panel(page, 'chart').locator('.symbol-input input').first()).toHaveValue(shown)
+})
+
+test('both tables copy what they show, and a heading hides its column', async () => {
+  const page = await open()
+  await expect(heldRow(page, 'AAPL')).toBeVisible()
+  const lines = async () => (await copied()).split('\n').map((l) => l.split('\t'))
+  const heads = panel(page, 'positions').locator('thead th')
+  await heads.filter({ hasText: 'Avg' }).click({ button: 'right' })
+  await expect(menu(page).locator('.ctx-title b')).toHaveText('Average price')
+  await item(page, 'Hide this column').click()
+  await expect(heads.filter({ hasText: 'Avg' })).toHaveCount(0)
+  await heads.first().click({ button: 'right' })
+  await expect(item(page, 'Hide this column')).toHaveCount(0)
+  await item(page, 'Choose columns…').click()
+  await expect(page.getByLabel('Average price', { exact: true })).not.toBeChecked()
+  await page.keyboard.press('Escape')
+
+  await heldRow(page, 'AAPL').click({ button: 'right', position: { x: 30, y: 8 } })
+  await item(page, 'Copy table').click()
+  await expect.poll(lines).toHaveLength((await panel(page, 'positions').locator('tbody tr:not(.group-row)').count()) + 1)
+  const table = await lines()
+  expect(table[0]).toEqual((await heads.allTextContents()).filter(Boolean))
+  expect(table.find((l) => l[0] === 'AAPL')!.slice(0, 2)).toEqual(['AAPL', '100'])
+  expect(table.find((l) => l[0] === 'SPY')!.slice(0, 2)).toEqual(['SPY', '-50'])
+
+  await watchMenu(page, undefined, 'chg')
+  await expect(menu(page).locator('.ctx-title b')).toHaveText('Change')
+  await item(page, 'Hide this column').click()
+  await expect.poll(() => watchGrid(page).evaluate((el: any) => el.__grid.columns().map((c: any) => c.id))).not.toContain('chg')
+  await watchMenu(page, undefined, 'sym')
+  await expect(item(page, 'Hide this column')).toHaveCount(0)
+  await item(page, 'Choose columns…').click()
+  await expect(page.getByLabel('Change', { exact: true })).not.toBeChecked()
+  await page.keyboard.press('Escape')
+  await a.server.stop()
+  await watchMenu(page, 'QQQ')
+  await item(page, 'Copy table').click()
+  const names: Record<string, string> = { sym: 'Symbol', last: 'Last price', pct: 'Change %', bid: 'Bid', ask: 'Ask', vol: 'Volume', high: 'High', low: 'Low' }
+  const ids: string[] = await watchGrid(page).evaluate((el: any) => el.__grid.columns().map((c: any) => c.id as string))
+  await expect.poll(async () => (await lines())[0]).toEqual(ids.filter((id) => id !== 'act').map((id) => names[id]))
+  expect((await lines()).slice(1).map((l) => l[0])).toEqual(await listed(page))
+  const shown = await watchGrid(page).evaluate((el: any) => el.__grid.getRow('QQQ'))
+  expect((await lines()).find((l) => l[0] === 'QQQ')!.slice(0, 2)).toEqual(['QQQ', shown.last.replace('−', '-')])
+})
+
+test('by keyboard: the picked row of the watchlist and the row of a position have their menus and are copied', async () => {
+  const page = await open()
+  await expect(heldRow(page, 'AAPL')).toBeVisible()
+  await mouseAway(page)
+  const title = menu(page).locator('.ctx-title b')
+  const list = panel(page, 'watchlist').locator('.grid-scroll')
+  const symbols = await listed(page)
+  await list.focus()
+  for (let i = 0; i < symbols.length; i++) {
+    await page.keyboard.press('ArrowDown')
+    // Every window is told of the pick, this one too. Told late, it would go back to it from the next one.
+    await page.evaluate(() => (window as any).tasty.linkState())
+  }
+  // the picked one is out of view, and another one goes from above it
+  await list.evaluate((el) => {
+    el.style.flex = 'none'
+    el.style.height = '120px'
+    el.scrollTop = 0
+  })
+  await editLists(page, { op: 'remove', list: 'Main', symbol: symbols[1] })
+  await expect.poll(() => listed(page)).not.toContain(symbols[1])
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toHaveText(symbols.at(-1)!)
+  const [m, b] = [(await menu(page).boundingBox())!, (await list.boundingBox())!]
+  expect(m.y).toBeGreaterThan(b.y)
+  expect(m.y).toBeLessThan(b.y + b.height + 1)
+  await page.keyboard.press('Escape')
+  await expect(list).toBeFocused()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toMatch(new RegExp(`^${symbols.at(-1)}\\t`))
+
+  await panel(page, 'positions').getByRole('button', { name: 'Columns' }).focus()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('ArrowDown')
+  await expect(heldRow(page, 'AAPL')).toBeFocused()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toMatch(/^AAPL\t100\t/)
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toHaveText('AAPL')
+  await page.keyboard.press('Escape')
+  await expect(heldRow(page, 'AAPL')).toBeFocused()
 })

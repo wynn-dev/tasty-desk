@@ -369,6 +369,9 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     staged && needsLookup && full?.symbol === staged.symbol
       ? { ...staged, tickSizes: full.tickSizes, tickSize: full.tickSize, multiplier: staged.multiplier ?? full.multiplier }
       : staged
+  /** A panel may not know the quote symbol yet: then it is the one looked up. */
+  const quoted = (l: TicketLeg): TicketLeg =>
+    !lookup && !l.instrument.streamerSymbol && full?.symbol === l.instrument.symbol ? { ...l, instrument: { ...l.instrument, streamerSymbol: full.streamerSymbol } } : l
 
   useEffect(() => setTitle(first ? `Ticket · ${nameOfSymbol(first.symbol)}${legs.length > 1 ? ` +${legs.length - 1}` : ''}` : 'Order Ticket'), [first?.symbol, legs.length, setTitle])
 
@@ -436,10 +439,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     setNotice(dataLive ? 'The position changed since Close was clicked: the closing order was cleared. Close it again from Positions.' : 'Account data is not live: the staged closing order was cleared.')
   }, [closeSrc, account.positions, dataLive, phase])
 
-  const legSyms = useMemo(() => legs.map((l) => l.instrument.streamerSymbol), [legs])
+  const legSyms = useMemo(() => legs.map((l) => quoted(l).instrument.streamerSymbol), [legs, full, lookup])
   useThrottledQuotes(legSyms, 150)
   // Only live quotes price an order; startup-cache quotes are display only (H3).
-  const quotes: (Quote | undefined)[] = legs.map((l) => getLiveQuote(l.instrument.streamerSymbol))
+  const quotes: (Quote | undefined)[] = legSyms.map(getLiveQuote)
   const apiLegs = legs.map((l) => ({ action: legAction(l, single), quantity: l.ratio }))
   // Shared pricing model: signed net per gcd unit, two-sided quotes only.
   const midSigned = single ? (strictMid(quotes[0]) !== undefined ? { net: strictMid(quotes[0])!, magnitude: strictMid(quotes[0])!, effect: (isBuy(apiLegs[0].action) ? 'Debit' : 'Credit') as PriceEffect } : undefined) : midNet(apiLegs, quotes)
@@ -846,7 +849,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </div>
             </div>
           ) : single ? (
-            <QuoteStrip key={legs[0].instrument.symbol} leg={legs[0]} position={posQty} stale={positionStale(legs[0].instrument.symbol)} />
+            <QuoteStrip key={legs[0].instrument.symbol} leg={quoted(legs[0])} position={posQty} stale={positionStale(legs[0].instrument.symbol)} />
           ) : null}
           {lookup?.error && (
             <div className="error-box">
@@ -879,7 +882,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 {legs.map((l, i) => (
                   <LegRow
                     key={l.instrument.symbol}
-                    leg={l}
+                    leg={quoted(l)}
                     single={false}
                     onChange={(nl) => changeLeg(i, nl)}
                     onRemove={() => removeLeg(i)}

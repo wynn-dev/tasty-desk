@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { Box } from '../store/box'
+import { rowCells, rowsText } from '../tableText'
 
 // The one right-click menu of the app. A panel says what a menu is about with a
 // function that reads its row as it is now. That function runs again while the
@@ -166,22 +167,40 @@ export const menuPlace = (el: Element, on: Element, at: (pointer: Point | undefi
 /** While a menu opens: at the place its panel gave, not where a pointer is. */
 export const atMenuPlace = () => placed
 
-/** For a table whose rows have menus (and tabIndex -1): one Tab stop, at its first row, and arrows from row to row. The menu key then opens the menu of that row. */
+/** For a table whose rows have menus (and tabIndex -1): one Tab stop, at its first row, and arrows from row to row. The menu key then opens the menu of that row, and ⌘C copies it. */
 export const tableKeys = {
   tabIndex: 0,
   onFocus: (e: ReactFocusEvent<HTMLTableElement>) => {
     // back from a row, with Shift+Tab, it goes on to what is before the table
-    if (e.target === e.currentTarget && e.target.matches(':focus-visible') && !e.currentTarget.contains(e.relatedTarget)) rowsOf(e.currentTarget)[0]?.focus()
+    if (e.target === e.currentTarget && e.target.matches(':focus-visible') && !e.currentTarget.contains(e.relatedTarget)) focusRow(rowsOf(e.currentTarget)[0])
   },
   onKeyDown: (e: ReactKeyboardEvent<HTMLTableElement>) => {
+    if (copyRowKey(e, rowsOf(e.currentTarget).find((r) => r.contains(e.target as Element)))) return
     if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || fieldOf(e.target) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     e.preventDefault()
     const rows = rowsOf(e.currentTarget)
     const at = rows.findIndex((r) => r.contains(e.target as Element))
-    rows[at < 0 ? 0 : at + (e.key === 'ArrowDown' ? 1 : -1)]?.focus()
+    focusRow(rows[at < 0 ? 0 : at + (e.key === 'ArrowDown' ? 1 : -1)])
   }
 }
-const rowsOf = (table: Element) => [...table.querySelectorAll<HTMLElement>('tbody > tr[tabindex]')]
+/** ⌘C copies the marked row of a table, unless it is for a field or for selected text. */
+export function copyRowKey(e: ReactKeyboardEvent, row: HTMLTableRowElement | null | undefined): boolean {
+  if (!e.metaKey || e.key !== 'c' || e.altKey || e.ctrlKey || e.shiftKey || fieldOf(e.target) || getSelection()?.isCollapsed === false) return false
+  const cells = row && rowCells(row)
+  if (cells) {
+    e.preventDefault()
+    window.tasty.copyText(rowsText([cells]))
+  }
+  return true
+}
+/** All of the row comes into view, below the headings, which stay over what scrolls. */
+const focusRow = (row: HTMLTableRowElement | undefined) => {
+  const table = row?.closest('table')
+  if (!row || !table) return
+  table.parentElement!.style.scrollPaddingTop = `${Math.ceil(table.tHead?.rows[0].cells[0].getBoundingClientRect().height ?? 0)}px`
+  row.focus()
+}
+const rowsOf = (table: Element) => [...table.querySelectorAll<HTMLTableRowElement>('tbody > tr[tabindex]')]
 
 /** Opens the menu of what has the focus; where that has none, of what the pointer rests on. */
 function openByKeys() {

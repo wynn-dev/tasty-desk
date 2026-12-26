@@ -2,7 +2,7 @@ import { listIndicators, newId, type ChartEngine } from '@tasty-desk/charts'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { instrumentTypeOfSymbol, nameOfSymbol } from '@shared/symbols'
 import type { Instrument, LinkColor, Order } from '@shared/types'
-import { bare, closeItem, copyItem, fillTicket, showItems, watchItem } from '../../actions'
+import { bare, closeItem, copyItem, fillNew, showItems, watchItem } from '../../actions'
 import { tasty } from '../../api'
 import { atMenuPlace, openMenu, takeMenu } from '../../components/ContextMenu'
 import { ALL_TOOLS } from './ChartTools'
@@ -143,7 +143,7 @@ export function openChartMenu(e: MouseEvent, host: HTMLElement, now: () => Chart
   const price = engine.formatPrice(level)
   const last = stale ? undefined : engine.series.close[engine.series.length - 1]
   const instrument = linked ?? bare(symbol, instrumentTypeOfSymbol(symbol), streamer)
-  const fill = (side: 'buy' | 'sell', stop: boolean) => () => fillTicket({ color: link, replace: true, legs: [{ instrument, side, ratio: 1 }], ...(stop ? { stop: level } : { price: level }) })
+  const fill = (side: 'buy' | 'sell', stop: boolean) => () => fillNew(link, instrument, side, stop ? { stop: level } : { price: level })
   // Which side of the market the price was on when the menu opened: what the items say does not swap under the pointer.
   const below = last !== undefined && level < last
   const above = last !== undefined && level > last

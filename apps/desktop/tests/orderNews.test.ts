@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Order, OrderIntent, OrderLeg } from '@shared/types'
-import { EXPLAIN_MS, fullText, inOrder, isLate, lookForNews, newBook, noticeOf, ofFirst, type NewsBook } from '@shared/orderNews'
+import { EXPLAIN_MS, follow, fullText, inOrder, isLate, lookForNews, newBook, noticeOf, ofFirst, type NewsBook } from '@shared/orderNews'
 
 const ACCT = '5WT00001'
 const T0 = Date.parse('2026-12-28T15:00:00Z')
@@ -49,10 +49,36 @@ describe('order news', () => {
     expect(again.line()).toEqual(['Sold 100 MSFT at 492.10 · stop'])
   })
 
-  it('tells of an order it never saw working, but not of one that ended before the account was followed', () => {
-    const d = following([])
-    const bought = (time: number) => order(String(time), { status: 'Filled', legs: [{ ...leg('Buy to Open', 'MSFT', 5), fills: [{ quantity: 5, price: 480, time: new Date(time).toISOString() }] }] })
-    expect(d.at([bought(T0 + 5000), bought(T0 - 5000)]).calls).toEqual(['Bought 5 MSFT at 480.00'])
+  // The broker's times come in whole seconds, and this Mac's clock can be ahead of them.
+  for (const ahead of [0, 999, 8000, -8000])
+    it(`tells of every order that was not in the first report, and of none that was, with a clock ${ahead} ms ahead`, () => {
+      const bought = (id: string, time: number) => order(id, { status: 'Filled', updatedAt: time, legs: [{ ...leg('Buy to Open', 'MSFT', 5), fills: [{ quantity: 5, price: 480, time: new Date(time).toISOString() }] }] })
+      const lost = (id: string, time: number) => order(id, { status: 'Rejected', updatedAt: time, terminalAt: new Date(time).toISOString() })
+      const there = [bought('1', T0 - ahead), lost('2', T0 - ahead)]
+      const d = following(there)
+      expect(d.at(there).calls).toEqual([])
+      const all = [...there, bought('3', T0 - ahead), lost('4', T0 - ahead)]
+      expect(d.at(all).calls).toEqual(['Bought 5 MSFT at 480.00', 'Rejected: Buy 100 MSFT · limit 480.00'])
+      expect(d.at(all)).toEqual({ calls: [], wait: 0, changed: false })
+    })
+
+  it('follows an account from its first report, so what comes before the actions are read is news', () => {
+    const book = newBook('s')
+    const report = (accountNumber: string, orders: Order[]) => ({ accountNumber, accounts: [], positions: [], orders })
+    const done = order('1', { status: 'Filled', legs: [leg('Buy to Open', 'MSFT', 100, [[100, 480]])] })
+    expect(follow(book, report(ACCT, [done, stop([])]), T0)).toBe(true)
+    // only the first one: a reconnect does not take what happened since for old
+    const filled = stop([[100, 492.1]], { status: 'Filled' })
+    expect(follow(book, report(ACCT, [done, filled]), T0 + 10)).toBe(false)
+    expect(desk(book).at([done, filled]).calls).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+    // an account that is new later brings no old news
+    expect(follow(book, report('5WT00002', [{ ...done, accountNumber: '5WT00002' }]), T0 + 20)).toBe(true)
+    expect(lookForNews(book, { accounts: [report('5WT00002', [{ ...done, accountNumber: '5WT00002' }])], intents: [] }, new Map(), T0 + 30).calls).toEqual([])
+  })
+
+  it('does not tell later what the first report had without being sure of it', () => {
+    const was = (patch: Partial<Order> = {}) => stop([[100, 492.1]], { status: 'Filled', ...patch })
+    expect(following([was({ uncertain: 'quantity' })]).at([was()]).calls).toEqual([])
   })
 
   it('calls for the first part and for the end; fills in between only bring the line up to date', () => {
@@ -225,6 +251,20 @@ describe('order news', () => {
     // and it is forgotten after a week
     d.at([], [], 8 * 86_400_000)
     expect(d.book.orders).toEqual({})
+  })
+
+  it('takes the action that saw the order get furthest, whichever comes first', () => {
+    const saw = (status: string, filledQuantity: number, updatedAt = T0 + 5000) => intent({ operation: 'place', broker: { orderId: '7', orders: [{ id: '7', status, filledQuantity, quantity: 100, updatedAt }] } })
+    const told = (...seen: OrderIntent[]) => {
+      const d = following([stop([])])
+      d.at([], seen)
+      d.at([], seen, EXPLAIN_MS)
+      return d.line()
+    }
+    for (const seen of [[saw('Cancelled', 0, T0 + 9000), saw('Filled', 100)], [saw('Filled', 100), saw('Cancelled', 0, T0 + 9000)]]) expect(told(...seen)).toEqual(['Sold 100 MSFT · stop'])
+    expect(told(saw('Cancelled', 0), saw('Cancelled', 40))).toEqual(['Sold 40 of 100 MSFT · stop · rest cancelled'])
+    // as much filled in both: the newer one
+    for (const seen of [[saw('Cancelled', 0), saw('Expired', 0, T0 + 9000)], [saw('Expired', 0, T0 + 9000), saw('Cancelled', 0)]]) expect(told(...seen)).toEqual(['Expired: Sell 100 MSFT · stop 492.50'])
   })
 
   it('takes an order number given out again for another order', () => {

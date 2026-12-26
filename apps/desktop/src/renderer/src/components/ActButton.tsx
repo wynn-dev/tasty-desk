@@ -57,7 +57,7 @@ export function ActButton({ terms, onAct, ...button }: Omit<ComponentProps<'butt
   }
   return (
     <>
-      <button {...button} onPointerDown={take} onKeyDown={(e) => !e.repeat && (e.key === 'Enter' || e.key === ' ') && take()} onClick={click} />
+      <button data-acts="" {...button} onPointerDown={take} onKeyDown={(e) => !e.repeat && (e.key === 'Enter' || e.key === ' ') && take()} onClick={click} />
       {changed && <Changed at={changed} onDone={() => setChanged(null)} />}
     </>
   )

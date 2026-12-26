@@ -54,6 +54,7 @@ export const cached = (p: Position) => !freshnessBox.get().live || !!p.stale
 export const closeThis = (p: Position, link: LinkColor): MenuItem => ({
   label: 'Close position in ticket',
   hint: `${p.quantity > 0 ? 'sell' : 'buy'} ${fmtQty(Math.abs(p.quantity))}`,
+  on: p.key,
   disabled: cached(p) ? 'Waiting for live account data: a cached position cannot be closed from here' : undefined,
   act: () => fillTicket(closeOrder(p, link))
 })

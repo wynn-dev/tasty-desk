@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, type Launched, type LaunchOptions } from './app'
+import { expectConnected, launch, panel, pickSymbol, placeOrder, type Launched, type LaunchOptions } from './app'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 
 // The everyday handling of the ticket: a new order starts with the size last
@@ -237,6 +237,149 @@ test('the usual size closes no more than is held, is not guessed for an unknown 
     await expect(t.ticket.locator('.legs')).toContainText('Micro E-mini')
     await expect(t.qty).toHaveValue(typed || '1')
   }
+})
+
+/** AAPL sold elsewhere, and the account sure of what is left: the fill and the position are two reports, and the ticket drops a review for each of them. */
+async function sellElsewhere(page: Page, quantity: number) {
+  const { intent } = await placeOrder(page, { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action: 'Sell to Close' }] })
+  await expect
+    .poll(() =>
+      page.evaluate(async (id) => {
+        const { orders, positions } = await window.tasty.accountSnapshot()
+        return orders.find((o) => o.id === id)?.status === 'Filled' && !positions.find((p) => p.symbol === 'AAPL')?.stale
+      }, intent.broker?.orderId)
+    )
+    .toBe(true)
+}
+
+test('"all you hold" is true or not said, and a change of what is held is said before anything can be sent', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  const notice = t.ticket.locator('.ticket-notice')
+  const sells = (quantity: number) => sellElsewhere(page, quantity)
+  const sent = () => page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.dispatch !== undefined).length)
+  await pick(t, 'MSFT')
+  await send(t, '250', '2')
+  await pick(t, 'AAPL') // 100 held
+  await t.side('Sell').click()
+  await expect(t.qty).toHaveValue('100')
+  await expect(t.size).toHaveText('Quantity all you hold')
+  await expect(notice).toHaveCount(0)
+
+  // sold elsewhere: the size nobody typed follows, and says so
+  await sells(40)
+  await expect(t.qty).toHaveValue('60')
+  await expect(t.size).toHaveText('Quantity all you hold')
+  await expect(notice).toContainText('Your AAPL position changed: the quantity is now 60.')
+  await expect(t.review).toContainText('SELL TO CLOSE 60 AAPL')
+
+  // reviewed on 60, and then 50 are held: that review cannot be sent
+  await t.price.fill('900')
+  await t.review.click()
+  await expect(t.send).toContainText('60 AAPL')
+  await expect(notice).toHaveCount(0)
+  await sells(10)
+  await expect(notice).toContainText('Your AAPL position changed: check the quantity and review again.')
+  await expect(t.send).toHaveCount(0)
+  const before = await sent()
+  await t.qty.focus()
+  await page.keyboard.press('Meta+Enter')
+  await page.waitForTimeout(400)
+  expect(await sent()).toBe(before)
+  // what was reviewed is the trader's by now: it stays, without the words
+  await expect(t.qty).toHaveValue('60')
+  await expect(t.size).toHaveText('Quantity')
+
+  // so does a typed one, reviewed or not
+  await t.qty.fill('30')
+  await sells(5)
+  await expect(panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first()).toContainText('45')
+  await expect(t.qty).toHaveValue('30')
+  await t.review.click()
+  await expect(t.send).toContainText('30 AAPL')
+  await sells(5)
+  await expect(notice).toContainText('review again')
+  await expect(t.qty).toHaveValue('30')
+  // and the order can go once it is reviewed on what is held now
+  await t.review.click()
+  await t.send.click()
+  await expect(t.sent).toBeVisible()
+  await expect(notice).toHaveCount(0)
+})
+
+test('an edit of the ticket is not said to be a change of the position, and a notice names no quantity that is gone', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  const notice = t.ticket.locator('.ticket-notice')
+  const sells = (quantity: number) => sellElsewhere(page, quantity)
+  const review = async () => {
+    await t.price.fill('900')
+    await t.review.click()
+    await expect(t.send).toBeVisible()
+  }
+  /** the review is gone, and nothing is said of a position */
+  const quietly = async () => {
+    await expect(t.send).toHaveCount(0)
+    await page.waitForTimeout(200)
+    await expect(notice).toHaveCount(0)
+  }
+  await pick(t, 'MSFT')
+  await send(t, '250', '2')
+
+  // the size follows what is held; another side, or a typed size, is another quantity than the notice names
+  await pick(t, 'AAPL') // 100 held
+  await t.side('Sell').click()
+  await sells(40)
+  await expect(notice).toContainText('the quantity is now 60.')
+  await t.side('Buy').click()
+  await expect(t.qty).toHaveValue('250')
+  await expect(notice).toHaveCount(0)
+  await t.side('Sell').click()
+  await sells(10)
+  await expect(notice).toContainText('the quantity is now 50.')
+  await t.qty.fill('31')
+  await expect(notice).toHaveCount(0)
+
+  // a review ends with an edit of side, action or symbol, while the same is held
+  await review()
+  await t.side('Buy').click()
+  await quietly()
+  await t.side('Sell').click()
+  await review()
+  await t.ticket.locator('label', { hasText: 'Action' }).locator('select').selectOption('Sell to Open')
+  await quietly()
+  await t.side('Sell').click()
+  await review()
+  await pick(t, 'MSFT')
+  await quietly()
+
+  // the side it has already changes nothing: a fill after that is still said
+  await pick(t, 'AAPL')
+  await t.side('Sell').click()
+  await review()
+  await t.side('Sell').click()
+  await expect(t.send).toBeVisible()
+  await sells(5)
+  await expect(notice).toContainText('Your AAPL position changed: check the quantity and review again.')
+  await expect(t.send).toHaveCount(0)
+})
+
+test('another account holds something else: the size follows it, and says so', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  const notice = t.ticket.locator('.ticket-notice')
+  await pick(t, 'NVDA')
+  await send(t, '250', '2')
+  await pick(t, 'AAPL') // 100 held here, none in the other account
+  await t.side('Sell').click()
+  await expect(t.size).toHaveText('Quantity all you hold')
+  await page.locator('.acct-select').selectOption('5WT00002')
+  await expect(t.qty).toHaveValue('250')
+  await expect(t.size).toHaveText('Quantity as last sent')
+  await expect(notice).toContainText('The account changed: the quantity is now 250.')
+  await page.locator('.acct-select').selectOption('5WT00001')
+  await expect(t.qty).toHaveValue('100')
+  await expect(t.size).toHaveText('Quantity all you hold')
 })
 
 test('the arrow keys move every price by its tick and the quantity by one, with Shift by ten, while prices run', async () => {

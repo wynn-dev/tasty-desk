@@ -15,6 +15,8 @@ export interface MenuItem {
   /** at the right: a shortcut, or what the item is about */
   hint?: string
   checked?: boolean
+  /** what it acts on, where the menu does not say it: a position, with its account */
+  on?: string
   danger?: boolean
   /** why it can't be used now, said under the menu; `true` where that needs no words */
   disabled?: string | boolean
@@ -138,11 +140,14 @@ export function closeMenu() {
 
 const CHANGED = 'This changed while the menu was open.'
 const usable = (i: MenuView['items'][number]): i is MenuItem => !!i && i !== 'line'
+/** The item that still is and does what `shown` said when the menu opened: "sell 100" is not "buy 50", whatever its label. */
+const sameIn = (view: MenuView, shown: MenuItem | undefined) =>
+  shown && view.items.filter(usable).find((i) => i.label === shown.label && i.hint === shown.hint && i.checked === shown.checked && i.on === shown.on)
 
-/** Does what the item stands for now. Not when its row is gone, it went off, or it is no longer there: then it says so. */
+/** Does what the item said. Not when its row is gone, it went off, or it would now do something else: then it says so. */
 function press(m: Open, label: string) {
   const now = m.build(m.row)
-  const item = typeof now === 'string' ? undefined : now.items.filter(usable).find((i) => i.label === label)
+  const item = typeof now === 'string' ? undefined : sameIn(now, m.first.items.filter(usable).find((i) => i.label === label))
   if (item?.disabled === true) return
   closeMenu()
   hold()
@@ -228,16 +233,15 @@ function openByKeys() {
 }
 
 /** set by the open menu */
-let onMenuKey: ((e: KeyboardEvent) => unknown) | null = null
+let onMenuKey: ((e: KeyboardEvent) => void) | null = null
 
 // Loaded before Modal.tsx's own listener (it imports this file): Escape closes a menu first, then the dialog under it.
 window.addEventListener(
   'keydown',
   (e) => {
     if (menuBox.get()) {
-      // the shortcut an item shows, as Mac menus do; every other one is the window's
-      if (e.metaKey && e.key === 'c' && onMenuKey?.(e)) return
-      if (e.metaKey || (e.ctrlKey && e.key !== 'F10')) return ['Meta', 'Control'].includes(e.key) ? undefined : closeMenu()
+      if (['Meta', 'Control'].includes(e.key)) return
+      // No key goes on to what is behind the menu, where ⌘↵ sends. One that closes it does only that.
       e.preventDefault()
       e.stopImmediatePropagation()
       onMenuKey?.(e)
@@ -371,8 +375,7 @@ function Menu({ m }: { m: Open }) {
   const gone = typeof built === 'string' ? built : undefined
   const { title, detail } = view.current
   // No item comes, goes or moves under the pointer: one no longer there stays, off.
-  const now = view.current.items.filter(usable)
-  const items = m.first.items.flatMap((i): (MenuItem | 'line')[] => (!i ? [] : i === 'line' ? [i] : [now.find((x) => x.label === i.label) ?? { ...i, disabled: CHANGED }]))
+  const items = m.first.items.flatMap((i): (MenuItem | 'line')[] => (!i ? [] : i === 'line' ? [i] : [sameIn(view.current, i) ?? { ...i, disabled: CHANGED }]))
   const off = (i: MenuItem) => !!gone || !!i.disabled
   const pressable = items.flatMap((i) => (i !== 'line' && !off(i) ? [i.label] : []))
   const [lit, setLit] = useState<string | undefined>(m.keys ? pressable[0] : undefined)
@@ -393,13 +396,10 @@ function Menu({ m }: { m: Open }) {
   })
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.metaKey) {
-      const copy = m.field ? undefined : items.find((i) => i !== 'line' && i.hint === '⌘C' && !off(i))
-      if (!copy) return false
-      e.preventDefault()
-      e.stopImmediatePropagation()
-      if (!e.repeat) press(m, (copy as MenuItem).label)
-      return true
+    if (e.metaKey || (e.ctrlKey && e.key !== 'F10')) {
+      // the shortcut an item shows, as Mac menus do
+      const its = e.metaKey && !e.repeat && items.find((i) => i !== 'line' && i.hint === `⌘${e.key.toUpperCase()}` && !off(i))
+      return its ? press(m, (its as MenuItem).label) : closeMenu()
     }
     const n = lit === undefined ? -1 : pressable.indexOf(lit)
     const to = (i: number) => {

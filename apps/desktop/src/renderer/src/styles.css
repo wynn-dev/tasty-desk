@@ -1334,7 +1334,15 @@ td.clickable:hover {
 }
 .side-scroll[data-cut] {
   mask:
-    linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent),
+    linear-gradient(
+      to right,
+      #000 var(--pin-left),
+      transparent var(--pin-left),
+      #000 calc(var(--pin-left) + var(--cut-left)),
+      #000 calc(100% - var(--pin-right) - var(--cut-right)),
+      transparent calc(100% - var(--pin-right)),
+      #000 calc(100% - var(--pin-right))
+    ),
     linear-gradient(#000 0 0) bottom / 100% 1px no-repeat;
 }
 .exp-strip {
@@ -1373,11 +1381,11 @@ td.clickable:hover {
   background: var(--panel-3);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
-/* The date shown stays in sight while the others scroll under it, as far from the edge as the fade reaches. */
+/* The date shown stays in sight while the others scroll under it, right at the edge: they fade beside it. */
 .exp-strip button.on {
   position: sticky;
-  left: var(--cut-left, 0);
-  right: var(--cut-right, 0);
+  left: 0;
+  right: 0;
   z-index: 1;
 }
 .exp-strip button.on:not(:focus-visible) {
@@ -1483,8 +1491,12 @@ td.clickable:hover {
   .exp-pick {
     display: block;
   }
+  /* Not display: none, which even while it does not apply ends a swipe under way in the strip on a Mac, whenever
+     anything in the panel is laid out anew: a live figure is enough. */
   .chain-main > .exp-strip {
-    display: none;
+    visibility: hidden;
+    height: 0;
+    border: 0;
   }
 }
 /* on the first line of it, however long: the symbol makes room */
@@ -3190,6 +3202,10 @@ body:has(.app.locked) .modal-backdrop {
 }
 .wl .symbol-input input {
   width: 100%;
+}
+/* in capitals it is too long for the panel of a new desk */
+.wl .symbol-input input::placeholder {
+  text-transform: none;
 }
 .wl-lists,
 .wl-lists .col-picker {

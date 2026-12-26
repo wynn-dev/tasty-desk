@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Instrument, Quote, WatchItem } from '@shared/types'
 import { nameOfSymbol } from '@shared/symbols'
 import { applyEdit, mergeImported, NAME_MAX, newListError, renamedTo, type WatchlistEdit } from '@shared/watchlists'
-import { bare, closeItem, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
+import { alertItem, bare, closeItem, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
 import {
+  clipToBox,
   COLOR_CELL,
   COLOR_DOWN,
   COLOR_MUTED,
@@ -14,6 +15,7 @@ import {
   getGridTheme,
   GRID_FLASH_MS,
   headText,
+  onDensity,
   snapH,
   tryGetNumericAtlas,
   type NumericAtlas
@@ -351,6 +353,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           'line',
           ...showItems(params.link, symbol),
           'line',
+          alertItem(symbol),
           watchItem(instrument, list),
           { label: `Remove from ${list}`, disabled: now.locked, act: () => act.current.remove(item, list) },
           'line',
@@ -932,6 +935,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const resize = () => {
+      clipToBox(scrollEl, canvas)
       const w = Math.max(1, scrollEl.clientWidth)
       const h = Math.max(1, scrollEl.clientHeight)
       const ratio = window.devicePixelRatio || 1
@@ -1218,6 +1222,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     window.addEventListener('keydown', onEscape, true)
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
+    const offDensity = onDensity(resize)
     resize()
     reveal()
 
@@ -1244,6 +1249,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       canvas.removeEventListener('contextmenu', onContextMenu)
       unbind()
       ro.disconnect()
+      offDensity()
     }
   }, [items, params.link, current?.name, look, sortKey])
 

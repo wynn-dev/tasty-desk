@@ -9,7 +9,7 @@ import { noticeWords } from '@shared/results'
 import { underlyingSymbol } from '@shared/symbols'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, PriceEffect, TimeInForce } from '@shared/types'
-import { showItems, shownFor } from '../actions'
+import { alertItem, showItems, shownFor } from '../actions'
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { AskDismiss } from '../components/AskDismiss'
@@ -328,6 +328,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
         working && !!o.complexOrderId && { label: 'Cancel the whole bracket…', disabled: noChanges, danger: true, act: cancelBracket },
         'line',
         ...showItems(link, shownOf(o)),
+        alertItem(o.legs.length === 1 && o.legs[0].symbol),
         'line',
         { label: 'Copy order number', act: () => tasty.copyText(o.id) },
         ...copyTableItems(row)

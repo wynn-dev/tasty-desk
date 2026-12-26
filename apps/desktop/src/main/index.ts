@@ -719,6 +719,8 @@ async function updateNow(accepted: RestartHold[], appOnly: boolean): Promise<Res
       // one that is tried again and again would end with the server's restart; the server knows only what reached it
       const open = restartHolds(accepted).filter((h) => h === 'sending')
       if (open.length) return open
+      // as was said: what has not gone out yet does not, however long the server still waits or downloads
+      if (sending) lock.revoke()
       if (!(await serverUpdates.press())) return []
       accepted = []
     }

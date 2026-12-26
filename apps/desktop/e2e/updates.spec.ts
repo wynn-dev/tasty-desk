@@ -498,7 +498,7 @@ test('a close is cleared after the update of the server if its position changed 
   await expect(ticket).toContainText('The position changed since Close was clicked', { timeout: 40_000 })
 })
 
-test('an order that is tried again is asked about before the server is updated', async () => {
+test('an order that is tried again is asked about before the server is updated, and then not sent, however long that waits', async () => {
   newest = '99.0.1'
   const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
   await choose()
@@ -512,6 +512,15 @@ test('an order that is tried again is asked about before the server is updated',
   await expect.poll(() => count('tried')).toBeGreaterThan(before)
   await button('Restart anyway').click()
   await expect(half('Server')).toContainText('Pressed.')
+  // tastytrade is back while the server still waits
+  await a.app.evaluate(() => void ((globalThis as any).__tastyTest.down = false))
+  await a.page.waitForTimeout(3000)
+  expect(await count('out')).toBe(0)
+  // an order of after that is sent as ever
+  await placeOrder(a.page, { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ symbol: 'MSFT', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] })
+  const orders = () => a.page.evaluate(async () => JSON.stringify((await window.tasty.init()).boot.account.orders))
+  await expect.poll(orders).toContain('MSFT')
+  expect(await orders()).not.toContain('AAPL')
 })
 
 test('the server waits for the app’s download, which stays in sight', async () => {

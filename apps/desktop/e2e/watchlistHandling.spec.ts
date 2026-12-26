@@ -590,15 +590,16 @@ test('a list renamed here has its new name in every window and on the phone, and
 test('each list keeps its place', async () => {
   const page = await open(list('Main', ...many(80)), list('Other', ...many(60).reverse()))
   const pick = wl(page).locator('select[aria-label="Watchlist"]')
-  const to = async (top: number) => {
-    await box(page).evaluate((el, top) => void (el.scrollTop = top), top)
-    await page.waitForTimeout(100)
-  }
-  await to(400)
-  await pick.selectOption('Other')
+  // Switch before the browser delivers the scroll event on the next frame.
+  const switchAt = (top: number, list: string) =>
+    pick.evaluate((el: HTMLSelectElement, { top, list }) => {
+      el.closest('.wl')!.querySelector<HTMLElement>('.grid-scroll')!.scrollTop = top
+      el.value = list
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    }, { top, list })
+  await switchAt(400, 'Other')
   await expect.poll(() => scrolled(page)).toBe(0)
-  await to(220)
-  await pick.selectOption('Main')
+  await switchAt(220, 'Main')
   await expect.poll(() => scrolled(page)).toBe(400)
   // renamed, it is still the same list
   await fromPhone(([m, o]) => [{ ...m, name: 'Core' }, { ...o, name: 'Rest' }])

@@ -117,7 +117,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     return p.of.get(name)!
   }
   const place = current ? placeOf(current.name) : -1
-  useKeepPlace(scrollRef, String(place), items.length > 0)
+  const savePlace = useKeepPlace(scrollRef, String(place), items.length > 0)
 
   // All that is kept by a list's name goes along when it is renamed. When the panel's own list is deleted, it shows the first one.
   useEffect(() => {
@@ -1270,7 +1270,12 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
             aria-label="Watchlist"
             value={current?.name ?? ''}
             // By place, not by value: a list can have any name.
-            onChange={(e) => (e.target.selectedIndex === e.target.options.length - 1 ? openForm() : update({ list: e.target.value }))}
+            onChange={(e) => {
+              if (e.target.selectedIndex === e.target.options.length - 1) return openForm()
+              // Save before the new rows can shrink the scroll range.
+              savePlace()
+              update({ list: e.target.value })
+            }}
           >
             {!lists.length && <option value="">No lists</option>}
             {lists.map((l) => (

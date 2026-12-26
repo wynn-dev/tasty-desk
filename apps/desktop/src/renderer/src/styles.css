@@ -3711,6 +3711,7 @@ body:has(.app.locked) .modal-backdrop {
 .update-half > div {
   flex: 1 0 100%;
   min-width: 0;
+  overflow-wrap: anywhere;
   line-height: 1.45;
   color: var(--muted);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverWords, toUpdate, updateWords, type RestartHold } from '@shared/update'
 import { tasty } from '../api'
 import { useLock, useUpdates } from '../store/app'
@@ -89,7 +89,9 @@ function UpdateBox() {
   if (!u) return null
 
   const { app, server } = u
-  const update = async (appOnly = false) => {
+  const update = async (e: MouseEvent, appOnly = false) => {
+    // a double-click must not answer the question that takes this button's place
+    if (e.detail > 1) return
     setErr(null)
     try {
       const open = await tasty.updateNow(holds, appOnly)
@@ -156,13 +158,13 @@ function UpdateBox() {
           <button disabled>Updating…</button>
         ) : alone ? (
           <>
-            <button onClick={() => void update()}>Try both again</button>
-            <button className="primary" onClick={() => void update(true)}>
+            <button onClick={(e) => void update(e)}>Try both again</button>
+            <button className="primary" onClick={(e) => void update(e, true)}>
               {holds.length ? 'Restart anyway' : 'Update the app'}
             </button>
           </>
         ) : can.server || app.step === 'ready' ? (
-          <button className="primary" onClick={() => void update()}>
+          <button className="primary" onClick={(e) => void update(e)}>
             {holds.length ? 'Restart anyway' : can.server && can.app ? 'Update both' : 'Update'}
           </button>
         ) : (

@@ -16,6 +16,7 @@ export class ServerUpdateSync {
   private offs: (() => void)[] = []
   private update: ServerUpdate | undefined
   private error: string | undefined
+  private lookFailed: string | undefined
   /** the update asked for here: `before` is the `last.at` from before it, `heard` that the server answered since */
   private asked: { before?: number; heard: boolean; done(ok: boolean): void } | undefined
   /** runs while the server restarts for an update, `awayMs` at most */
@@ -36,12 +37,18 @@ export class ServerUpdateSync {
       connected,
       version: (connected ? c.server?.version : undefined) ?? this.update?.version,
       able: connected && c.features.includes('server.update'),
-      may: connected && !!c.device?.permissions.includes('trade'),
+      may: this.reads(c) && !!c.device?.permissions.includes('trade'),
       update: this.update,
       restarting: this.restarting,
       busy: !!this.asked,
-      error: this.error
+      error: this.error,
+      lookFailed: this.lookFailed
     }
+  }
+
+  /** Without it the server says nothing of its updates. */
+  private reads(c: Client | null): c is Client {
+    return c?.state === 'ready' && !!c.device?.permissions.includes('read')
   }
 
   attach(c: Client) {
@@ -61,7 +68,7 @@ export class ServerUpdateSync {
   /** Another server has its own. */
   reset() {
     this.back()
-    this.update = undefined
+    this.update = this.lookFailed = undefined
     this.end(false)
     this.changed()
   }
@@ -69,12 +76,17 @@ export class ServerUpdateSync {
   /** Has the server look for a newer release now, if it can. */
   async check(): Promise<void> {
     const c = this.client
-    if (c?.state !== 'ready' || !c.features.includes('server.update')) return
+    if (!this.reads(c) || !c.features.includes('server.update')) return
+    this.lookFailed = undefined
+    this.changed()
     try {
       const u = await c.call('server.checkUpdate')
       if (c === this.client) this.take(u)
     } catch (e) {
       console.warn('[server update] not looked:', (e as Error).message)
+      if (c !== this.client || c.state !== 'ready') return
+      this.lookFailed = (e as Error).message
+      this.changed()
     }
   }
 
@@ -83,7 +95,7 @@ export class ServerUpdateSync {
     const c = this.client
     if (this.asked || c?.state !== 'ready') return Promise.resolve(false)
     return new Promise((done) => {
-      this.error = undefined
+      this.error = this.lookFailed = undefined
       this.asked = { before: this.update?.last?.at, heard: false, done }
       this.changed()
       c.call('server.update').then(
@@ -96,9 +108,9 @@ export class ServerUpdateSync {
 
   private async read(c: Client) {
     if (c !== this.client || c.state !== 'ready') return
-    if (!c.features.includes('server.update')) {
+    if (!this.reads(c) || !c.features.includes('server.update')) {
       this.back()
-      this.update = undefined
+      this.update = this.lookFailed = undefined
       this.end(false)
       return this.changed()
     }
@@ -118,7 +130,7 @@ export class ServerUpdateSync {
   /** `heard`: said since the press, unlike an event that was on its way */
   private take(u: ServerUpdate, heard = false) {
     this.update = u
-    this.error = undefined
+    this.error = this.lookFailed = undefined
     if (u.state === 'installing') this.leave()
     else this.back()
     const { asked } = this

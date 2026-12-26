@@ -170,7 +170,7 @@ export class Updater {
     if (this.state.auto && Date.now() >= this.nextAt) void this.check()
   }
 
-  /** Never rejects: what came of it is in the state. One that is ready stays the one: a newer still is found after the restart. */
+  /** Turned off and not asked, it only looks. Never rejects: what came of it is in the state. One that is ready stays the one: a newer still is found after the restart. */
   async check(asked = false): Promise<void> {
     if (!this.d.source || this.state.step === 'ready') return
     this.asked ||= asked
@@ -195,6 +195,7 @@ export class Updater {
       found = pickRelease(list, this.d.version, this.d.arch)
       this.state = { ...this.state, server: newestServer(list) }
       if (!found) return this.set({ step: 'current' })
+      if (!this.state.auto && !this.asked) return this.set({ step: 'idle', next: found.version })
       if (!this.asked && this.refused.has(found.version)) throw new UpdateError('refused')
       const why = this.d.obstacle(found.size)
       if (why) throw new UpdateError(why)

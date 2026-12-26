@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { ServerUpdate } from '@tasty-desk/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ServerUpdateSync } from '../src/main/serverUpdate'
-import { anyNewer, SERVER_BY_HAND, serverNext, serverWords, toUpdate, type ServerHalf, type UpdateFail, type Updates } from '../src/shared/update'
+import { anyNewer, SERVER_BY_HAND, serverNext, serverUnsure, serverWords, toUpdate, type ServerHalf, type UpdateFail, type Updates } from '../src/shared/update'
 
 const update = (patch: Partial<ServerUpdate> = {}): ServerUpdate => ({ version: '0.2.7', latest: '0.2.8', state: 'available', requested: false, canUpdate: true, automatic: true, ...patch })
 const updated = { from: '0.2.7', to: '0.2.8', at: 50, result: 'updated' as const }
@@ -171,6 +171,41 @@ describe('following the server through its update', () => {
     expect(sync.restarting).toBe(false)
   })
 
+  it('says that a look failed until the next one, and is unsure of the server then', async () => {
+    const { sync, server, to } = start()
+    server.says = update({ latest: undefined, state: 'unknown' })
+    await to('ready')
+    server.says = new Error('The server did not answer in time.')
+    await sync.check()
+    expect(sync.view().lookFailed).toBe('The server did not answer in time.')
+    expect(serverUnsure(sync.view())).toBe(true)
+    server.says = update({ latest: undefined, state: 'failed', reason: 'GitHub could not be reached.' })
+    await sync.check()
+    expect(sync.view().lookFailed).toBeUndefined()
+    expect(serverUnsure(sync.view())).toBe(true)
+    server.says = update({ latest: undefined, state: 'current' })
+    await sync.check()
+    expect(serverUnsure(sync.view())).toBe(false)
+  })
+
+  it('needs to read and to trade, and is not left waiting for what it may not see', async () => {
+    const { sync, c, server, to, press } = start()
+    await to('ready')
+    expect(sync.view().may).toBe(true)
+    server.says = update({ state: 'downloading', requested: true })
+    const p = await press()
+    // it connects anew without it
+    await to('offline')
+    c.device.permissions = ['trade']
+    c.call.mockClear()
+    await to('ready')
+    await sync.check()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(p.done).toBe(false)
+    expect(c.call).not.toHaveBeenCalled()
+    expect(sync.view()).toMatchObject({ connected: true, able: true, may: false, busy: false, restarting: false, update: undefined })
+  })
+
   it('asks an older server nothing, and forgets all with another server', async () => {
     const old = start([])
     await old.to('ready')
@@ -208,6 +243,9 @@ describe('what the box says and offers', () => {
     expect(toUpdate(both({ connected: false }))).toEqual({ app: true, server: false })
     expect(toUpdate(both({ update: update({ latest: undefined, state: 'current' }) }, { step: 'current', next: undefined }))).toEqual({ app: false, server: false })
     expect(toUpdate(both({}, { step: 'failed' }))).toEqual({ app: false, server: true })
+    // found, but not downloaded as nobody asked for it
+    expect(toUpdate(both({}, { step: 'idle' }))).toEqual({ app: true, server: true })
+    expect(toUpdate(both({}, { step: 'idle', next: undefined }))).toEqual({ app: false, server: true })
   })
 
   it('tells of something newer for either half', () => {
@@ -242,7 +280,11 @@ describe('what the box says and offers', () => {
     expect(said({ update: update({ state: 'failed', reason: 'No space.', fix: 'Free up 300 MB.' }) })).toBe('No space. | Free up 300 MB.')
     expect(serverWords(both({ update: update({ canUpdate: false, cannot: 'It was started by hand.', fix: 'tdsrv update, then start it again' }) }))).toEqual({ is: 'It was started by hand.', failed: true, next: 'tdsrv update, then start it again' })
     expect(said({ update: update({ last: { ...updated, result: 'went_back', reason: 'It did not answer.' } }) })).toMatch(/^0\.2\.8 did not start, so 0\.2\.7 runs again\. It did not answer\./)
-    expect(said({ update: update({ state: 'failed', reason: 'Version 0.2.8 failed here before.', fix: 'Nothing to do.', last: { ...updated, result: 'went_back', reason: 'It stopped.' } }) })).toBe('0.2.8 did not start, so 0.2.7 runs again. It stopped. | It is not installed by itself again; the next version is.')
+    expect(said({ update: update({ state: 'failed', reason: 'Version 0.2.8 is not installed by itself, because it failed here before: It stopped.', fix: 'Nothing to do.', last: { ...updated, result: 'went_back', reason: 'It stopped.' } }) })).toBe('0.2.8 did not start, so 0.2.7 runs again. It stopped. | It is not installed by itself again; the next version is.')
+    // tried again, it failed for another reason: that is what to act on
+    expect(said({ update: update({ state: 'failed', reason: 'The disk is too full to update.', fix: 'Free 300 MB there.', last: { ...updated, result: 'went_back', reason: 'It stopped.' } }) })).toBe('The disk is too full to update. | Free 300 MB there.')
+    expect(said({ lookFailed: 'The server did not answer in time.' })).toBe('Could not find out whether there is a newer version. | The server did not answer in time. Try again.')
+    expect(said({ may: false, update: undefined })).toBe('This device may only look. | Update it from one that may trade, or on the server.')
     expect(said({ update: update({ canUpdate: false, cannot: 'It does not run as a service.', fix: 'tdsrv service install' }) })).toBe('It does not run as a service. | tdsrv service install')
     expect(said({ may: false })).toMatch(/^Available\. \| This device may only look/)
     expect(said({ connected: false })).toBe('Not connected.')

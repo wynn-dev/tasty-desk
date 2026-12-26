@@ -49,7 +49,7 @@ The repository is a pnpm workspace:
 
 ## Install the server
 
-Download `tdsrv` for your platform from the [0.2.5 server release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.5). Check it against `SHA256SUMS`, put it on your `PATH` and make it executable. The release lists the library licences in `tdsrv-THIRD-PARTY-NOTICES.txt`. The rolling [edge release](../../releases/tag/edge) has the newest build of `main`.
+Download `tdsrv` for your platform from the [0.2.6 server release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6). Check it against `SHA256SUMS`, put it on your `PATH` and make it executable. The release lists the library licences in `tdsrv-THIRD-PARTY-NOTICES.txt`.
 
 ```bash
 sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
@@ -136,7 +136,7 @@ tdsrv service logs                   # follow logs; Ctrl-C to exit
 
 Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
 
-**Upgrade to 0.2.5.** If you have the 0.2.4 server and 0.2.3 apps, you can update them in any order. [Download the Mac app](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.5) and update the [iPhone app](https://github.com/wynn-dev/tasty-desk/tree/v0.2.5/apps/mobile#release-testflight) in TestFlight. No new pairing or login is needed. Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
+**Upgrade to 0.2.6.** With server 0.2.4 or 0.2.5, you can update the apps or the server first. The new Mac menus, columns, sorting and order notices work with either server. Price alerts need server 0.2.6 and real-time prices. [Download the Mac app](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6) and update the [iPhone app](https://github.com/wynn-dev/tasty-desk/tree/v0.2.6/apps/mobile#release-testflight) in TestFlight. No new pairing or login is needed. Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
 
 | Setup | Restart | Checks before and after |
 | --- | --- | --- |
@@ -148,7 +148,7 @@ Look for the expected environment and folder, `server running` with a PID and `r
 
 Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock; a read-only switch set in an app stays on, and `init` says so. It leaves service flags alone, and says when it put the address, port or name back to the default.
 
-From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.5 server, nor a 0.2.5 app through a 0.2.0 server.
+From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.6 server, nor a 0.2.6 app through a 0.2.0 server.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
 
@@ -211,8 +211,7 @@ New devices get `read` and `preview`. `admin` does not imply `trade`. Giving a d
 
 ## Install the desktop app
 
-- **Notarized releases** (recommended): download the `.dmg` for your Mac from the [0.2.5 Mac release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.5) (`arm64` = Apple Silicon, `x64` = Intel). They are signed with a Developer ID and notarized by Apple, so they open without warnings.
-- **Edge builds** are rebuilt on every push to `main` ([edge](../../releases/tag/edge)). They only have an ad-hoc signature, so macOS quarantines them after download: right-click → **Open** the first time, or run `xattr -dr com.apple.quarantine "/Applications/Tasty Desk.app"`.
+Download the signed and notarized `.dmg` from the [0.2.6 Mac release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6). Choose `arm64` for Apple silicon or `x64` for Intel.
 
 On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of a commit on `origin/main` whose GitHub checks are green. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them. [RELEASE_NOTES.md](RELEASE_NOTES.md) is the text of the next release.
 

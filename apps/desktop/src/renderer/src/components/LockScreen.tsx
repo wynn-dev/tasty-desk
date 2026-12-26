@@ -19,6 +19,7 @@ const REASON: Record<string, string> = {
 export function LockScreen() {
   const lock = useLock()
   const status = useStatus()
+  const updating = useUpdates()?.server?.restarting
   const locked = !!lock?.locked
   const [now, setNow] = useState(Date.now())
 
@@ -50,7 +51,6 @@ export function LockScreen() {
   if (!locked) return null
   const server = status?.server
   const up = server?.state === 'connected'
-  const updating = useUpdates()?.server?.restarting
   const method = lock.touchId ? 'Touch ID' : 'your Mac password'
   return (
     <Layer rank={2} className="lock-screen" tabIndex={-1} role="dialog" aria-modal="true" aria-label="Tasty Desk is locked">

@@ -88,7 +88,7 @@ test('the menu answers, and one setting turns looking by itself off', async () =
   await open()
   await choose()
   await expect(box()).toContainText('Up to date.')
-  await box().getByRole('checkbox', { name: 'Update the app automatically' }).uncheck()
+  await box().getByRole('checkbox', { name: 'Update automatically' }).uncheck()
   newest = 503
   await box().getByRole('button', { name: 'Check now' }).click()
   await expect(box()).toContainText('GitHub did not answer as expected. Try again later.')

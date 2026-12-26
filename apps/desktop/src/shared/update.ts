@@ -67,7 +67,7 @@ export function isNewer(a: string, b: string): boolean {
 export function serverNext({ app, server }: Updates): string | undefined {
   if (!server) return undefined
   if (server.able || !server.connected) return server.update?.latest
-  return app.server && server.version && isNewer(app.server, server.version) ? app.server : undefined
+  return app.server && server.version && isNewer(app.server, server.version) && isNewer(app.server, LAST_BY_HAND) ? app.server : undefined
 }
 
 /** Which halves the button would update now. */
@@ -114,8 +114,25 @@ export function updateWords(s: UpdateState): [is: string, next: string] {
   }
 }
 
-/** One time by hand: from the next version on it does it itself. */
-export const SERVER_BY_HAND = 'curl -fsSL https://raw.githubusercontent.com/wynn-dev/tasty-desk/main/install-server.sh | sh'
+/** The newest release by hand, once, from a version before the server could: word for word as in the README. Linux and Mac. */
+export const SERVER_BY_HAND = String.raw`(
+  case "$(uname -sm)" in
+    Darwin*) f=tdsrv-darwin-arm64 p="$HOME/Library/Application Support/tdsrv/data/bin/tdsrv" ;;
+    *aarch64) f=tdsrv-linux-arm64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
+    *) f=tdsrv-linux-x64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
+  esac
+  u=https://github.com/wynn-dev/tasty-desk/releases/latest/download
+  cd "$(mktemp -d)" &&
+    curl -fL -O $u/$f -O $u/SHA256SUMS &&
+    grep " $f\$" SHA256SUMS | $(command -v shasum || echo sha256sum) -c - &&
+    chmod +x $f &&
+    ./$f service install &&
+    test -x "$p" &&
+    sudo ln -sf "$p" /usr/local/bin/tdsrv
+)`
+
+/** The last server that has to be updated by hand: a newer release is worth the command. */
+const LAST_BY_HAND = '0.2.6'
 
 /** The same for the server, and what to type there if it takes a hand. Its own texts are shown as they are. */
 export function serverWords(u: Updates): { is: string; next?: string; failed?: boolean; command?: string } {
@@ -125,7 +142,7 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
   if (s.error) return { is: s.error, failed: true }
   if (!s.connected) return { is: 'Not connected.' }
   if (!s.able) {
-    if (serverNext(u)) return { is: 'This version cannot update itself yet.', next: 'Type this once on the computer it runs on. After that it can.', command: SERVER_BY_HAND }
+    if (serverNext(u)) return { is: 'This version cannot update itself yet.', next: 'Run this once on the server’s computer, as the user whose service it is. After that it updates itself.', command: SERVER_BY_HAND }
     return { is: u.app.server ? 'Up to date.' : 'This version cannot update itself yet.' }
   }
   if (!it) return { is: 'Asking…' }

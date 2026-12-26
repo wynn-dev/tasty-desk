@@ -75,11 +75,12 @@ function AppLockSettings({ onError }: { onError: (e: string | null) => void }) {
 /** Server settings: pairing, connection and device status, read-only, app lock. */
 export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose: () => void }) {
   const status = useStatus()
+  const updates = useUpdates()
   const settings = useSettings()
   const server: ServerLinkStatus = status?.server ?? { state: 'unpaired', permissions: [] }
   const paired = server.state !== 'unpaired'
   const connected = server.state === 'connected'
-  const updating = !connected && !!useUpdates()?.server?.restarting
+  const updating = !!updates?.server?.restarting && !connected
   const [pairing, setPairing] = useState(!paired)
   const [linkOrCode, setLinkOrCode] = useState('')
   const [url, setUrl] = useState(server.url ?? '')

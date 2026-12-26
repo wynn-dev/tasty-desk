@@ -3741,14 +3741,21 @@ body:has(.app.locked) .modal-backdrop {
 .update-command code {
   flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  max-height: 7.5em;
+  overflow: auto;
+  scrollbar-width: thin;
+  white-space: pre;
   user-select: text;
+}
+.update-half .check {
+  display: flex;
+  width: fit-content;
+  margin-top: 6px;
 }
 .update-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding: 8px 10px;
   border-top: 1px solid var(--line);

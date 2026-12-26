@@ -21,7 +21,8 @@ export async function updateProxy(server: SimServer, version: string, first: Par
     const up = new WebSocket(server.url.replace('http', 'ws') + req.url)
     const queue: string[] = []
     up.on('open', () => queue.splice(0).forEach((m) => up.send(m)))
-    up.on('message', (d) => {
+    up.on('message', (d, binary) => {
+      if (binary) return void app.send(d, { binary })
       const m = JSON.parse(String(d))
       if (m.t === 'hello') m.server.version = runs
       if (m.t === 'ready') m.features = [...m.features.filter((f: string) => f !== 'server.update'), ...(state ? ['server.update'] : [])]

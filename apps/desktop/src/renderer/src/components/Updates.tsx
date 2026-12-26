@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { anyNewer, HOLD_WORDS, releasePage, serverNext, serverWords, toUpdate, updateWords, type RestartHold } from '@shared/update'
+import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverWords, toUpdate, updateWords, type RestartHold } from '@shared/update'
 import { tasty } from '../api'
 import { useLock, useUpdates } from '../store/app'
 import { Box } from '../store/box'
@@ -117,12 +117,23 @@ function UpdateBox() {
       <Half name="Mac app" version={app.version} next={app.next}>
         <span className={app.step === 'failed' ? 'update-failed' : 'update-is'}>{is}</span> {next}
         {app.next && <WhatsNew version={app.next} />}
+        {app.step !== 'never' && (
+          <label className="check">
+            <input type="checkbox" checked={app.auto} onChange={(e) => tasty.setAutoUpdate(e.target.checked)} />
+            Update automatically
+          </label>
+        )}
       </Half>
       {words && (
         <Half name="Server" version={server.version} next={serverNext(u)}>
           <span className={words.failed ? 'update-failed' : 'update-is'}>{words.is}</span> {words.next}
           {serverNext(u) && serverNext(u) !== app.next && <WhatsNew version={serverNext(u)!} />}
           {words.command && <Command key={words.command} text={words.command} />}
+          {words.command === SERVER_BY_HAND && (
+            <a href="https://github.com/wynn-dev/tasty-desk#3-run-it" target="_blank" rel="noreferrer">
+              If it runs system-wide
+            </a>
+          )}
         </Half>
       )}
       {!updating && holds.map((h) => (
@@ -141,13 +152,6 @@ function UpdateBox() {
         app.step === 'ready' && !updating && <p className="update-note">Tasty Desk restarts for a moment.</p>
       )}
       <div className="update-foot">
-        {app.step !== 'never' && (
-          <label className="check">
-            <input type="checkbox" checked={app.auto} onChange={(e) => tasty.setAutoUpdate(e.target.checked)} />
-            Update the app automatically
-          </label>
-        )}
-        <span className="spacer" />
         {updating ? (
           <button disabled>Updating…</button>
         ) : alone ? (

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { expectConnected, launch, panel, type Launched } from './app'
+import { nameOfSymbol } from '@tasty-desk/core/symbols'
+import { clickOption, expectConnected, launch, panel, type Launched } from './app'
 
 // Enter in the symbol picker takes the highlighted row and nothing else.
 // Lookups are scripted in the main process, so late and unknown answers are exact.
@@ -693,4 +694,64 @@ test('Close pressed while a linked symbol is still loading keeps the closing ord
   await expect(notice).toContainText('the closing order for AAPL was cleared')
   await expect(send).toHaveCount(0)
   expect(await page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.dispatch !== undefined))).toEqual([])
+})
+
+test('an order put in the ticket while a linked symbol is still loading stays, also reviewed; a symbol picked after it takes its place', async () => {
+  const { page, ticket, release } = await start({ resolve: ['MSFT', 'FDX'] })
+  const t = panel(page, 'ticket')
+  const chain = panel(page, 'chain')
+  const symbol = chain.locator('.symbol-input input').first()
+  const review = t.getByRole('button', { name: /^Review/ })
+  const send = t.getByRole('button', { name: /^Send/ })
+  const ask = (text: string) => symbol.fill(text).then(() => symbol.press('Enter'))
+  await (await a.app.browserWindow(page)).evaluate((window) => {
+    const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+    const item = Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === 'Option Chain')
+    item.click({}, window, window.webContents)
+  })
+  /** The chain has the options of that symbol. */
+  const shows = (text: string) =>
+    expect.poll(() => chain.locator('canvas.grid-canvas').evaluate((el: any) => (el.__grid?.rowCount() ? el.__grid.getRow(0).call.split(' ')[0] : ''))).toBe(text)
+  const kept = async (option: string) => {
+    await shows('MSFT')
+    await page.waitForTimeout(300) // nothing may happen
+    await expect(ticket.input).toHaveValue(nameOfSymbol(option))
+  }
+  await ask('AAPL')
+  await shows('AAPL')
+  // a price clicked in the chain that is still there
+  await ask('MSFT')
+  const call = await clickOption(page, chain, 'cAsk')
+  expect(call.symbol).toMatch(/^AAPL/)
+  await expect(ticket.input).toHaveValue(nameOfSymbol(call.symbol))
+  await release('resolve MSFT')
+  await kept(call.symbol)
+  await expect(review).toContainText(/BUY 1 AAPL/)
+
+  // the next symbol is newer than the order, as before
+  await ask('FDX')
+  await release('resolve FDX')
+  await expect(ticket.input).toHaveValue('FDX')
+
+  // reviewed before the answer comes
+  await ask('AAPL')
+  await expect(ticket.input).toHaveValue('AAPL')
+  await shows('AAPL')
+  await ask('MSFT')
+  const put = await clickOption(page, chain, 'pAsk')
+  expect(put.symbol).toMatch(/^AAPL/)
+  await review.click()
+  await expect(send).toBeVisible()
+  await release('resolve MSFT')
+  await kept(put.symbol)
+  await expect(send).toBeVisible()
+  const intents = () => page.evaluate(async () => (await window.tasty.intents()).map((i) => [i.outcome, i.dispatch]))
+  expect(await intents()).toEqual([['reviewed', undefined]])
+
+  // a symbol picked now takes the place of the reviewed order too
+  await ask('FDX')
+  await release('resolve FDX')
+  await expect(ticket.input).toHaveValue('FDX')
+  await expect(send).toHaveCount(0)
+  expect((await intents()).filter(([, dispatch]) => dispatch !== undefined)).toEqual([])
 })

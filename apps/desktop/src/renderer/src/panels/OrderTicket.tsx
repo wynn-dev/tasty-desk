@@ -280,7 +280,9 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** live account data (not the startup cache): nothing is reviewed or derived without it (H3) */
   const dataLive = useFreshness().live
   /** a draft staged from a position (Close): dropped when that position changes or goes stale */
-  const [closeSrc, setCloseSrc] = useState<{ positionKey: string; quantity: number; pick: string } | null>(null)
+  const [closeSrc, setCloseSrc] = useState<{ positionKey: string; quantity: number } | null>(null)
+  /** the newest pick of the link group when another panel put this order here */
+  const [stagedAt, setStagedAt] = useState<string | null>(null)
   /** counts the drafts started, so the symbol picker knows when a newer one is shown */
   const [drafts, setDrafts] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -314,6 +316,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (quantity === undefined) setUsual(usualSizes(statusBox.get()?.env))
     setLegs(next)
     setCloseSrc(null)
+    setStagedAt(null)
     setDrafts((n) => n + 1)
   }
 
@@ -407,8 +410,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(() => {
     if (!linked || legs.length > 1) return
     if (!lookup && legs[0]?.instrument.symbol === linked.symbol) return
-    // Picked before Close was clicked, and only now looked up: the closing order is the newer one, and stays as it is.
-    if (closeSrc?.pick === newestPick(params.link)) return
+    // Picked before this order was put here, and only now looked up: the order is the newer one, and stays as it is.
+    if (stagedAt === newestPick(params.link)) return
     const cleared = closeSrc && !goingOut && !(phase.kind === 'outcome' && phase.sent)
     setNotice(cleared ? `The linked symbol changed to ${nameOfSymbol(linked.symbol)}: the closing order for ${nameOfSymbol(legs[0]?.instrument.symbol ?? '')} was cleared.` : null)
     startDraft([{ instrument: linked, side: 'buy', ratio: 1 }])
@@ -434,7 +437,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             setOrderType('Stop')
             setStop(quoteText(o.stop))
           }
-          if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity, pick: newestPick(params.link) })
+          if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
+          setStagedAt(newestPick(params.link))
           return true
         }
         const more = o.legs.filter((l) => !legs.some((x) => x.instrument.symbol === l.instrument.symbol))
@@ -442,6 +446,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           setNotice(`An order has at most four legs: ${more.map((l) => nameOfSymbol(l.instrument.symbol)).join(', ')} was not added, and the order here is as it was.`)
           return true
         }
+        setStagedAt(newestPick(params.link))
         clearPrices()
         setLegs((prev) => {
           const next = [...prev]

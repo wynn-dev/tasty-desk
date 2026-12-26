@@ -206,9 +206,11 @@ async function openWith(...[version, state, permissions]: [string, Parameters<ty
 
 test('one button updates the server, waits until it is back, then the app', async () => {
   newest = '99.0.1'
-  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  // the server has it ready and keeps it for the weekend
+  const server = await openWith('99.0.0', { state: 'waiting', latest: '99.0.1', reason: 'It installs by itself this weekend.' })
   await expect(item()).toBeVisible()
   await choose()
+  await expect(half('Server')).toContainText('Ready. It installs by itself this weekend. The button below installs it now.')
   await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
   await expect(half('Mac app')).toContainText('Ready.')
   await expect(half('Server')).toContainText('99.0.0 → 99.0.1')

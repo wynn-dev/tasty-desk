@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ServerUpdate } from '@tasty-desk/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ServerUpdateSync } from '../src/main/serverUpdate'
-import { anyNewer, serverNext, serverWords, toUpdate, type ServerHalf, type Updates } from '../src/shared/update'
+import { anyNewer, SERVER_BY_HAND, serverNext, serverWords, toUpdate, type ServerHalf, type Updates } from '../src/shared/update'
 
 const update = (patch: Partial<ServerUpdate> = {}): ServerUpdate => ({ version: '0.2.7', latest: '0.2.8', state: 'available', requested: false, canUpdate: true, automatic: true, ...patch })
 const updated = { from: '0.2.7', to: '0.2.8', at: 50, result: 'updated' as const }
@@ -220,19 +222,24 @@ describe('what the box says and offers', () => {
   })
 
   it('has plain words for every state', () => {
-    expect(said({})).toBe('Available. | It is installed by itself while markets are closed, or now.')
-    expect(said({ update: update({ automatic: false }) })).toBe('Available.')
+    expect(said({})).toBe('Available. | The button below installs it now.')
     expect(said({ update: update({ state: 'unknown' }) })).toBe('Not looked for a newer version yet.')
     expect(said({ version: '0.2.8', update: update({ version: '0.2.8', latest: undefined, state: 'unknown', last: updated }) })).toBe('Updated from 0.2.7.')
     expect(said({ update: update({ latest: undefined, state: 'unknown', last: { ...updated, result: 'went_back', reason: 'It stopped.' } }) })).toMatch(/^0\.2\.8 did not start, so 0\.2\.7 runs again\. It stopped\./)
     expect(said({ update: update({ state: 'current' }) })).toBe('Up to date.')
     expect(said({ update: update({ state: 'downloading', progress: 0.428 }) })).toBe('Downloading… 42%')
-    expect(said({ update: update({ state: 'waiting', reason: 'It waits for the markets to close.' }) })).toBe('Waiting. | It waits for the markets to close.')
+    // for days, until the weekend: no error, and not stuck
+    const weekend = update({ state: 'waiting', reason: 'It installs by itself this weekend while markets are closed.' })
+    expect(serverWords(both({ update: weekend }))).toEqual({ is: 'Ready.', next: 'It installs by itself this weekend while markets are closed. The button below installs it now.' })
+    expect(toUpdate(both({ update: weekend })).server).toBe(true)
+    expect(said({ update: weekend, may: false })).toMatch(/^Ready\. \| It installs by itself this weekend while markets are closed\. This device may only look/)
+    expect(said({ update: update({ state: 'waiting', reason: 'The clock is wrong.', fix: 'Set the clock.' }) })).toBe('Ready. | The clock is wrong. Set the clock. The button below installs it now.')
+    expect(said({ update: update({ state: 'waiting', requested: true, reason: 'An order is being sent.' }) })).toBe('Waiting. | An order is being sent.')
     expect(said({ update: update({ state: 'installing' }), restarting: true })).toMatch(/^Updating… \| It restarts and comes back by itself/)
     expect(said({ update: update({ state: 'failed', reason: 'No space.', fix: 'Free up 300 MB.' }) })).toBe('No space. | Free up 300 MB.')
     expect(serverWords(both({ update: update({ canUpdate: false, cannot: 'It was started by hand.', fix: 'tdsrv update, then start it again' }) }))).toEqual({ is: 'It was started by hand.', failed: true, next: 'tdsrv update, then start it again' })
     expect(said({ update: update({ last: { ...updated, result: 'went_back', reason: 'It did not answer.' } }) })).toMatch(/^0\.2\.8 did not start, so 0\.2\.7 runs again\. It did not answer\./)
-    expect(said({ update: update({ state: 'failed', reason: 'Version 0.2.8 failed here before.', fix: 'Nothing to do.', last: { ...updated, result: 'went_back', reason: 'It stopped.' } }) })).toBe('0.2.8 did not start, so 0.2.7 runs again. It stopped. | It is not installed by itself again. The version after it is.')
+    expect(said({ update: update({ state: 'failed', reason: 'Version 0.2.8 failed here before.', fix: 'Nothing to do.', last: { ...updated, result: 'went_back', reason: 'It stopped.' } }) })).toBe('0.2.8 did not start, so 0.2.7 runs again. It stopped. | It is not installed by itself again; the next version is.')
     expect(said({ update: update({ canUpdate: false, cannot: 'It does not run as a service.', fix: 'tdsrv service install' }) })).toBe('It does not run as a service. | tdsrv service install')
     expect(said({ may: false })).toMatch(/^Available\. \| This device may only look/)
     expect(said({ connected: false })).toBe('Not connected.')
@@ -244,5 +251,6 @@ describe('what the box says and offers', () => {
     expect(serverWords(both(old, { server: '0.2.8' }))).toMatchObject({ is: 'This version cannot update itself yet.', command: expect.any(String) })
     expect(said(old, { server: '0.2.6' })).toBe('Up to date.')
     expect(said(old)).toBe('This version cannot update itself yet.')
+    expect(readFileSync(join(__dirname, '../../../README.md'), 'utf8')).toContain('```bash\n' + SERVER_BY_HAND + '\n```')
   })
 })

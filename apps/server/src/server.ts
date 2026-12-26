@@ -729,16 +729,17 @@ export class DeskServer {
     for (const w of this.listen.warnings) this.log(`WARNING: ${w}`)
   }
 
-  /** Begin to work: everything that acts, and everybody who connects. */
-  open() {
-    this.opened = true
+  /**
+   * Begin to work: everything that acts, and everybody who connects. `works`
+   * is called when all that can fail here is done, and before anything goes
+   * out or anybody is let in: until it returns, a trial can still be undone.
+   */
+  open(works?: () => void) {
     this.checkDisk()
     this.timers.push(setInterval(() => this.checkDisk(), 30_000))
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
-    this.startedAt = new Date().toISOString()
-    this.writeRuntime()
     // Before anything of an earlier run is taken up again, or can be sent.
     if (this.session.env === 'mock') this.engine.intents.forgetSimulator()
     this.engine.start()
@@ -753,6 +754,10 @@ export class DeskServer {
       }, 3600_000)
     )
     this.alerts.start()
+    works?.()
+    this.opened = true
+    this.startedAt = new Date().toISOString()
+    this.writeRuntime()
     void this.session.start().catch(() => {})
     this.updates.start()
   }
@@ -762,8 +767,12 @@ export class DeskServer {
     // From this check to the first `await` nothing else runs, and after it nothing can be sent any more.
     let busy: string | null
     try {
-      busy = this.engine.close('The server is being updated; nothing was sent. Review the order again once it is back.')
-      if (!busy) this.opts.store.audit({ actor: 'server', action: 'server.update', args: `${v.from} to ${v.to}`, outcome: 'ok' })
+      busy = this.engine.sending()
+      // Closing comes last: it can't be taken back.
+      if (!busy) {
+        this.opts.store.audit({ actor: 'server', action: 'server.update', args: `${v.from} to ${v.to}`, outcome: 'ok' })
+        busy = this.engine.close('The server is being updated; nothing was sent. Review the order again once it is back.')
+      }
     } catch (e) {
       busy = `The server can't write to its database: ${(e as Error).message}.`
     }
@@ -771,7 +780,7 @@ export class DeskServer {
     // The apps hear why the connection ends, and which reviews ended with it.
     await Bun.sleep(100)
     // Whatever stopping does: nothing works here any more, so it goes on to the restart.
-    await Promise.race([this.stop(), Bun.sleep(5000)]).catch((e) => this.log(`Update: ${(e as Error).message}`))
+    await Promise.race([this.stop({ keepLock: true }), Bun.sleep(5000)]).catch((e) => this.log(`Update: ${(e as Error).message}`))
     this.opts.update!.replace(v)
     return null
   }
@@ -801,7 +810,8 @@ export class DeskServer {
     }
   }
 
-  async stop() {
+  /** `keepLock`: this process ends right after, and until then no other server may start on this data. */
+  async stop(o: { keepLock?: boolean } = {}) {
     for (const t of this.timers) clearInterval(t)
     this.timers = []
     this.updates.stop()
@@ -818,6 +828,7 @@ export class DeskServer {
     // Without the lock, the runtime file is another server's.
     if (!this.unlock) return
     rmSync(join(this.opts.config.dataDir, RUNTIME_FILE), { force: true })
+    if (o.keepLock) return
     this.unlock()
     this.unlock = null
   }

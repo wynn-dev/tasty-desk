@@ -19,7 +19,8 @@ import { basename, dirname, join } from 'node:path'
 // else be changed, before `trial` is gone. Only then does it open. Started
 // again with `trial` still there (it crashed, hung for 90 seconds, or the
 // power went), `run` puts 1 and 2 back. Once `trial` is gone the copy is never
-// used again: orders sent since would be forgotten.
+// used again: orders sent since would be forgotten. A server started by hand
+// refuses to start while `trial` is there.
 
 const FILES = { program: 'tdsrv', previous: 'tdsrv.previous', next: 'tdsrv.next', run: 'run', state: 'update.json', request: 'update.request', trial: 'trial', started: 'trial.started', failed: 'trial.failed', error: 'trial.error' } as const
 export type ProgramFiles = Record<keyof typeof FILES, string> & { dir: string }
@@ -51,7 +52,22 @@ cd ${sh(dir)} || exit 1
 if [ -e trial ]; then
   if [ ! -e trial.started ] && touch trial.started; then
     sync
-    ( sleep ${TRIAL_SECONDS}; [ ! -e trial ] || kill -9 $$ ) &
+    ${SERVICE_DIR_ENV}=${sh(dir)}
+    export ${SERVICE_DIR_ENV}
+    # Not in place of this script: ending without an error before it showed
+    # that it works must also lead to another start.
+    ./tdsrv "$@" &
+    pid=$!
+    trap 'kill -TERM $pid' TERM INT HUP
+    ( sleep ${TRIAL_SECONDS}; [ ! -e trial ] || kill -9 $pid ) &
+    wait $pid
+    code=$?
+    while kill -0 $pid 2>/dev/null; do
+      wait $pid
+      code=$?
+    done
+    [ ! -e trial ] || exit ${EXIT_RESTART}
+    exit $code
   else
     { IFS= read -r from; IFS= read -r to; IFS= read -r db; } < trial
     if [ -e "$db.before-update" ]; then

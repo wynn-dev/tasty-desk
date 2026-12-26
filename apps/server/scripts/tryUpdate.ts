@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { TastyDeskClient, generateDeviceKey, softwareSigner, type ServerUpdate } from '@tasty-desk/protocol'
 import { marketsClosed } from '../src/update/hours'
+import { RELEASE_KEY } from '../src/version'
 import { publicHalf, signSums } from './sign-release'
 
 const PORT = 7555
@@ -122,6 +123,8 @@ async function inside(megabytes: number) {
   say('A server from before updates, as a user service, with a paired device and a large database')
   await run('sudo install -m 755 /try/before /usr/local/bin/tdsrv && tdsrv version')
   await run(`tdsrv init --env simulator --no-read-only --port ${PORT} --yes`)
+  // Enough for a client that never stops.
+  await run(`sed -i 's/"orderActionsPerMinute": [0-9]*/"orderActionsPerMinute": 100000/' ~/.config/tdsrv/config.json && grep orderActions ~/.config/tdsrv/config.json`)
   await run('tdsrv service install -- --allow-private-http')
   // The installer of that version locks a new service in read-only mode; this owner wants orders.
   await run(`sed -i 's/ --read-only//' ~/.config/systemd/user/tdsrv.service && systemctl --user daemon-reload && tdsrv service restart`)
@@ -158,7 +161,15 @@ async function inside(megabytes: number) {
       if (i) told.set(i.id, await app.submitIntent({ intentId: i.id, accountNumber: '5WT00001' }).then((r) => r.outcome, (e: Error) => `error: ${e.message}`))
     }
   }
-  const orders = sendOrders()
+  let orders = sendOrders()
+  /** Restarts by hand don't ask whether an order is on its way: not while one is. */
+  const withoutOrders = async (f: () => Promise<unknown>) => {
+    sending = false
+    await orders
+    await f()
+    sending = true
+    orders = sendOrders()
+  }
   const accepted = () => [...told.values()].filter((o) => o === 'accepted').length
   const more = async (n: number) => {
     const now = accepted()
@@ -201,6 +212,7 @@ async function inside(megabytes: number) {
     const lost = done.filter(([id, o]) => (o === 'accepted') !== (now.sends[id] === 1) && !o.startsWith('error'))
     const twice = Object.entries(now.sends).filter(([, n]) => n !== 1)
     check(`${done.length} orders so far: every accepted one is recorded once (${accepted()}), none twice, none forgotten`, !lost.length && !twice.length)
+    check('no answer was lost', !done.some(([, o]) => o.includes('lost') || o === 'unknown'))
     const errors = done.filter(([, o]) => o !== 'accepted')
     const sentAnyway = errors.filter(([id]) => now.sends[id])
     console.log(`      not accepted: ${errors.length}${errors.length ? ` (${[...new Set(errors.map(([, o]) => o))].join(' | ').slice(0, 400)})` : ''}, of which went out: ${sentAnyway.length}`)
@@ -210,7 +222,10 @@ async function inside(megabytes: number) {
 
   say('The commands from the README, once: the service moves to where it can update itself')
   out = ['0.9.1']
-  await run(`cd "$(mktemp -d)" && curl -fsSLO http://127.0.0.1:${GITHUB}/0.9.1/tdsrv-linux-x64 -O http://127.0.0.1:${GITHUB}/0.9.1/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS && chmod +x tdsrv-linux-x64 && ./tdsrv-linux-x64 service install && sudo ln -sf ~/.local/share/tdsrv/bin/tdsrv /usr/local/bin/tdsrv`)
+  const once = readFileSync('/repo/README.md', 'utf8').match(/^\(\ncase .*?^\)$/ms)?.[0] ?? ''
+  const at = 'https://github.com/wynn-dev/tasty-desk/releases/latest/download'
+  check('the README has them', once.includes(at) && once.includes(RELEASE_KEY))
+  await withoutOrders(() => run(once.replace(at, `http://127.0.0.1:${GITHUB}/0.9.1`).replace(RELEASE_KEY, publicHalf(key))))
   check('its start flags stayed', readFileSync('/home/desk/.config/systemd/user/tdsrv.service', 'utf8').includes(`ExecStart=${bin}/run start --config /home/desk/.config/tdsrv --allow-private-http\n`))
   await same('0.9.1')
   await run('tdsrv version')
@@ -219,15 +234,11 @@ async function inside(megabytes: number) {
   out = ['0.9.1', '0.9.2']
   if (marketsClosed(Date.now())) {
     say('Markets are closed: a new version arrives by itself, but not into the open reviews of the app')
-    await run('tdsrv service restart')
+    await withoutOrders(() => run('tdsrv service restart'))
     await until('it waits for a moment without an open review, or takes one', 100, () => updates.some((u) => u.state === 'waiting' || u.state === 'installing'))
     console.log(`      ${updates.findLast((u) => u.state === 'waiting')?.reason ?? 'it found a moment at once'}`)
-    sending = false
-    await orders
     // The last review stays open for two minutes.
-    await until('version 0.9.2 runs', 240, async () => (await running()) === '0.9.2')
-    sending = true
-    void sendOrders()
+    await withoutOrders(() => until('version 0.9.2 runs', 240, async () => (await running()) === '0.9.2'))
   } else {
     say('Markets are open: `tdsrv update`')
     check('updated', (await run('tdsrv update')).text.includes('Updated from version 0.9.1 to 0.9.2'))

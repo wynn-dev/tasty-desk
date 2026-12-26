@@ -262,12 +262,12 @@ export interface ServerUpdate {
   progress?: number
   /** `waiting`: what it waits for; `failed`: what went wrong */
   reason?: string
-  /** the exact next step (a command, mostly), for `failed` or `cannot` */
+  /** the exact next step (a command, mostly), for `failed`, `cannot` and, where there is one, `waiting` */
   fix?: string
   /** whether `server.update` can work on this server; `cannot` says why not. Turning automatic updates off is no obstacle. */
   canUpdate: boolean
   cannot?: string
-  /** it also updates by itself, while markets are closed */
+  /** it also updates by itself, at the weekend while markets are closed */
   automatic: boolean
   last?: ServerUpdateResult
 }

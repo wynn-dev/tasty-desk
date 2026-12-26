@@ -116,19 +116,24 @@ export function updateWords(s: UpdateState): [is: string, next: string] {
 
 /** The newest release by hand, once, from a version before the server could: word for word as in the README. Linux and Mac. */
 export const SERVER_BY_HAND = String.raw`(
-  case "$(uname -sm)" in
-    Darwin*) f=tdsrv-darwin-arm64 p="$HOME/Library/Application Support/tdsrv/data/bin/tdsrv" ;;
-    *aarch64) f=tdsrv-linux-arm64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
-    *) f=tdsrv-linux-x64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
-  esac
-  u=https://github.com/wynn-dev/tasty-desk/releases/latest/download
-  cd "$(mktemp -d)" &&
-    curl -fL -O $u/$f -O $u/SHA256SUMS &&
-    grep " $f\$" SHA256SUMS | $(command -v shasum || echo sha256sum) -c - &&
-    chmod +x $f &&
-    ./$f service install &&
-    test -x "$p" &&
-    sudo ln -sf "$p" /usr/local/bin/tdsrv
+case "$(uname -sm)" in
+  Darwin*) f=tdsrv-darwin-arm64 p="$HOME/Library/Application Support/tdsrv/data/bin/tdsrv" ;;
+  *aarch64) f=tdsrv-linux-arm64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
+  *) f=tdsrv-linux-x64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
+esac
+u=https://github.com/wynn-dev/tasty-desk/releases/latest/download
+cd "$(mktemp -d)" && curl -fL -O $u/$f -O $u/SHA256SUMS -O $u/SHA256SUMS.sig &&
+BUN_BE_BUN=1 tdsrv -e '
+  const { createHash, createPublicKey, verify } = require("crypto"), read = require("fs").readFileSync
+  const [file, now] = process.argv.slice(-2), sums = read("SHA256SUMS"), [first, ...list] = String(sums).split("\n")
+  const key = createPublicKey({ key: Buffer.from("MCowBQYDK2VwAyEAL2Ey30BLCnjntXKzRaft+LIjZQc/22FcskJ4+4NfBXo=", "base64"), format: "der", type: "spki" })
+  const version = /^# Tasty Desk (\d+\.\d+\.\d+)$/.exec(first)?.[1]
+  const ok = verify(null, sums, key, Buffer.from(String(read("SHA256SUMS.sig")), "base64")) && version && Bun.semver.order(version, now) > 0 &&
+    list.includes(createHash("sha256").update(read(file)).digest("hex") + "  " + file)
+  console.log(ok ? "Signed by the project: version " + version : "Not a newer version signed by the project. Nothing was changed.")
+  process.exit(ok ? 0 : 1)
+' $f "$(tdsrv --version)" &&
+chmod +x $f && ./$f service install && test -x "$p" && sudo ln -sf "$p" /usr/local/bin/tdsrv
 )`
 
 /** The last server that has to be updated by hand: a newer release is worth the command. */
@@ -142,7 +147,7 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
   if (s.error) return { is: s.error, failed: true }
   if (!s.connected) return { is: 'Not connected.' }
   if (!s.able) {
-    if (serverNext(u)) return { is: 'This version cannot update itself yet.', next: 'Run this once on the server’s computer, as the user whose service it is. After that it updates itself.', command: SERVER_BY_HAND }
+    if (serverNext(u)) return { is: 'This version cannot update itself yet.', next: 'Run this once on the server’s computer, as the user whose service it is, and not while an order is being sent. After that it updates itself.', command: SERVER_BY_HAND }
     return { is: u.app.server ? 'Up to date.' : 'This version cannot update itself yet.' }
   }
   if (!it) return { is: 'Asking…' }
@@ -154,7 +159,9 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
     case 'downloading':
       return { is: `Downloading…${it.progress === undefined ? '' : ` ${Math.floor(it.progress * 100)}%`}` }
     case 'waiting':
-      return { is: 'Waiting.', next: [it.reason, it.fix].filter(Boolean).join(' ') }
+      // nobody asked: it is ready, and the server keeps it for the weekend
+      if (it.requested || !it.canUpdate) return { is: 'Waiting.', next: sentences(it.reason, it.fix) }
+      break
     case 'installing':
       return { is: 'Updating…' }
     case 'unknown':
@@ -164,11 +171,14 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
       if (!back) return { is: it.reason ?? 'The update failed.', failed: true, ...toDo(it.fix) }
   }
   if (!it.canUpdate) return { is: it.cannot ?? 'It cannot update itself.', failed: true, ...toDo(it.fix) }
-  const is = back ? `${back.to} did not start, so ${back.from} runs again.${back.reason ? ` ${back.reason}` : ''}` : 'Available.'
-  if (!s.may) return { is, failed: !!back, next: 'This device may only look. Update it from one that may trade, or on the server.' }
-  if (back) return { is, failed: true, next: 'It is not installed by itself again. The version after it is.' }
-  return { is, next: it.reason ?? (it.automatic ? 'It is installed by itself while markets are closed, or now.' : undefined) }
+  const is = back ? `${back.to} did not start, so ${back.from} runs again.${back.reason ? ` ${back.reason}` : ''}` : it.state === 'waiting' ? 'Ready.' : 'Available.'
+  const why = it.state === 'waiting' ? sentences(it.reason, it.fix) : undefined
+  if (!s.may) return { is, failed: !!back, next: sentences(why, 'This device may only look. Update it from one that may trade, or on the server.') }
+  if (back) return { is, failed: true, next: 'It is not installed by itself again; the next version is.' }
+  return { is, next: sentences(why, 'The button below installs it now.') }
 }
+
+const sentences = (...all: (string | undefined)[]) => all.filter(Boolean).join(' ')
 
 /** What to do is a command to copy, or a sentence. */
 const toDo = (fix?: string) => (fix && /^(tdsrv|sudo) [^,]*$/.test(fix) ? { command: fix } : { next: fix })

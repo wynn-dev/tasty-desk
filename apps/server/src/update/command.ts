@@ -1,9 +1,9 @@
-import { existsSync, linkSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, linkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import type { ServiceManifest } from '../service'
+import { readManifest, type ServiceManifest } from '../service'
 import { RELEASE_KEY, RELEASES_API, VERSION } from '../version'
 import { programDir, programFiles, writable, type ProgramFiles } from './files'
-import { assetName, download, findRelease, isHigher, UpdateError, versionOf } from './release'
+import { assetName, download, findRelease, isHigher, UpdateError, versionOf, type Found } from './release'
 import { describeLast, describeState, readState } from './updater'
 
 // `tdsrv update`, and what `tdsrv version` and `doctor` say about updates.
@@ -13,25 +13,42 @@ export const fromSource = () => /(^|\/)bun(-[a-z0-9]+)?$/.test(process.execPath)
 
 const FROM_SOURCE = { why: 'This server runs from its source code.', fix: 'git pull, then start it again' }
 
+const SYSTEM_FIX = 'sudo tdsrv update && sudo tdsrv service restart'
+
+/** Root's record of a system-wide service may be closed to the service itself and to others. That stops nothing. */
+const unreadable = (e: unknown) => ({ why: `The record of the service can't be read: ${(e as Error).message}.`, fix: (e as { code?: string }).code === 'EACCES' ? SYSTEM_FIX : undefined })
+
 /** Why the service of this config can't update itself, and the exact next step; undefined when it can. */
 export function serviceCannot(m: ServiceManifest | null, dataDir: string): { why: string; fix: string } | undefined {
   if (fromSource()) return FROM_SOURCE
   if (!m) return { why: 'No service is installed, so nothing updates by itself.', fix: 'tdsrv update' }
-  if (m.scope === 'system') return { why: 'A system-wide service has no right to replace its own program.', fix: 'sudo tdsrv update && sudo tdsrv service restart' }
+  if (m.scope === 'system') return { why: 'A system-wide service has no right to replace its own program.', fix: SYSTEM_FIX }
   if (!m.programDir) return { why: 'The service was installed by a version that could not update itself.', fix: 'tdsrv service install' }
   if (m.programDir !== programDir(dataDir)) return { why: 'The data folder was changed since the service was installed.', fix: 'tdsrv service install' }
   return undefined
 }
 
 /** The same for this very process, which `start` runs. */
-export function startCannot(m: ServiceManifest | null, dataDir: string, files: ProgramFiles | undefined, launchdLabel: string): { why: string; fix: string } | undefined {
+export function startCannot(configDir: string, dataDir: string, files: ProgramFiles | undefined, launchdLabel: string): { why: string; fix?: string } | undefined {
   const asService = !!files || process.env.SYSTEMD_EXEC_PID === String(process.pid) || process.env.XPC_SERVICE_NAME === launchdLabel
-  if (asService || fromSource()) return serviceCannot(m, dataDir)
+  if (asService || fromSource())
+    try {
+      return serviceCannot(readManifest(configDir), dataDir)
+    } catch (e) {
+      return unreadable(e)
+    }
   return { why: 'This server was started by hand, so it never restarts itself.', fix: 'tdsrv update, then start it again' }
 }
 
 /** For `version` and `doctor`: the last update, and what is next or in the way. */
-export function updateReport(m: ServiceManifest | null, dataDir: string, automatic: boolean): { ok: boolean; text: string } {
+export function updateReport(configDir: string, dataDir: string, automatic: boolean): { ok: boolean; text: string } {
+  let m: ServiceManifest | null
+  try {
+    m = readManifest(configDir)
+  } catch (e) {
+    const { why, fix } = unreadable(e)
+    return { ok: false, text: `${why}${fix ? ` To update: ${fix}` : ''}` }
+  }
   const cannot = serviceCannot(m, dataDir)
   if (cannot) return { ok: !m || cannot === FROM_SOURCE, text: `${cannot.why} To update: ${cannot.fix}` }
   const { last, status } = readState(programFiles(programDir(dataDir)))
@@ -93,7 +110,10 @@ export async function updateService(files: ProgramFiles, say: Say) {
 export async function updateProgram(say: Say, after: string) {
   const { release } = await newest()
   if (!release) return say(`${VERSION} is the newest version.`)
-  const program = realpathSync(process.execPath)
+  await replaceProgram(release, realpathSync(process.execPath), say, after)
+}
+
+export async function replaceProgram(release: Found, program: string, say: Say, after: string) {
   const dir = dirname(program)
   if (process.getuid?.() === 0 && existsSync(join(dir, 'run'))) throw new UpdateError(`${program} belongs to a user's service, which updates itself.`, 'tdsrv update, without sudo')
   if (!writable(dir)) throw new UpdateError(`Version ${release.version} is out, but you may not write in ${dir}, where tdsrv is.`, 'sudo tdsrv update')
@@ -110,6 +130,10 @@ export async function updateProgram(say: Say, after: string) {
     // Another update may have been faster.
     const there = await versionOf(program)
     if (/^\d+\.\d+\.\d+$/.test(there) && !isHigher(release.version, there)) return say(`Version ${there} was installed in the meantime.`)
+    // Whoever could run the old one can run the new one: a service with an account of its own, for one.
+    const { uid, gid, mode } = statSync(program)
+    if (process.getuid?.() === 0) chownSync(next, uid, gid)
+    chmodSync(next, mode & 0o7777)
     rmSync(`${program}.previous`, { force: true })
     linkSync(program, `${program}.previous`)
     renameSync(next, program)

@@ -158,6 +158,24 @@ describe('the button', () => {
   })
 })
 
+it('goes on working when the database can not take the update down', async () => {
+  const h = await startServer()
+  const { client } = await pairClient(h, ['read', 'preview', 'trade'])
+  await waitFor(() => h.server.session.status.api === 'connected', 10_000)
+  const audit = h.store.audit.bind(h.store)
+  h.store.audit = (r) => {
+    if (r.action === 'server.update') throw new Error('disk I/O error')
+    audit(r)
+  }
+  const order = { accountNumber: '5WT00001', order: limitBuy() }
+  const open = await client.preview(order)
+  expect(await (h.server as any).installUpdate({ from: '1.0.0', to: '2.0.0' })).toMatch(/can't write to its database: disk I\/O error/)
+  expect((await client.submitIntent({ intentId: open.id, accountNumber: '5WT00001' })).outcome).toBe('accepted')
+  expect((await client.preview(order)).outcome).toBe('reviewed')
+  client.close()
+  await h.close()
+})
+
 it('a server that cannot update itself says why', async () => {
   const h = await startServer()
   const { client } = await pairClient(h, ['read', 'preview', 'trade'])
@@ -177,6 +195,9 @@ it('a new version on trial answers its health check and nobody else', async () =
   expect(await (await fetch(new URL('/healthz', server.listenUrl))).json()).toEqual({ ok: true, version: VERSION })
   for (const path of ['/', '/v1/ws', '/mcp']) expect((await fetch(new URL(path, server.listenUrl))).status).toBe(503)
   expect(existsSync(join(h.config.dataDir, 'server.json'))).toBe(false)
+  // What fails while it begins to work still finds the trial open, and everybody else outside.
+  expect(() => server.open(() => { throw new Error('not yet') })).toThrow('not yet')
+  expect((await fetch(new URL('/', server.listenUrl))).status).toBe(503)
   server.open()
   expect((await fetch(new URL('/', server.listenUrl))).status).toBe(200)
   await server.stop()
@@ -186,15 +207,19 @@ it('a new version on trial answers its health check and nobody else', async () =
 describe('`tdsrv start` on trial', () => {
   it('ends the trial when it works, and says what went wrong when it does not', async () => {
     const h = await startServer()
+    const { client } = await pairClient(h)
+    await waitFor(() => h.server.session.status.api === 'connected', 10_000)
+    await client.preview({ accountNumber: '5WT00001', order: limitBuy() })
+    client.close()
     await h.server.stop()
     h.store.close()
     const dataDir = join(h.configDir, 'data')
     const files = placeProgram(process.execPath, join(dataDir, 'bin'))
     const db = join(h.config.dataDir, DB_FILE)
-    const start = (config = h.configDir) => {
+    const start = (env: Record<string, string | undefined> = {}) => {
       writeFileSync(files.trial, `0.0.1\n${VERSION}\n${db}\n`)
       writeFileSync(databaseCopy(db), 'copy')
-      return Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'start', '--config', config], { env: { PATH: process.env.PATH!, HOME: h.configDir, [SERVICE_DIR_ENV]: files.dir }, stdout: 'pipe', stderr: 'pipe' })
+      return Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'start', '--config', h.configDir], { env: { PATH: process.env.PATH!, HOME: h.configDir, [SERVICE_DIR_ENV]: files.dir, ...env }, stdout: 'pipe', stderr: 'pipe' })
     }
     // The port is another program's.
     writeFileSync(join(h.configDir, 'config.json'), JSON.stringify({ ...JSON.parse(await Bun.file(join(h.configDir, 'config.json')).text()), listen: { host: '127.0.0.1', port: 1 } }))
@@ -205,6 +230,25 @@ describe('`tdsrv start` on trial', () => {
     expect(await Bun.file(files.error).text()).not.toBe('')
 
     writeFileSync(join(h.configDir, 'config.json'), JSON.stringify({ ...JSON.parse(await Bun.file(join(h.configDir, 'config.json')).text()), listen: { host: '127.0.0.1', port: 0 } }))
+    // Healthy at first, and fails when it begins to work: that must not end the trial either.
+    const change = (sql: string) => {
+      const d = new Database(db)
+      d.exec(sql)
+      d.close()
+    }
+    change("CREATE TRIGGER broken BEFORE DELETE ON intents BEGIN SELECT RAISE(ABORT, 'the orders do not load'); END")
+    p = start()
+    expect(await p.exited).toBe(1)
+    expect([existsSync(files.trial), existsSync(databaseCopy(db))]).toEqual([true, true])
+    expect(await Bun.file(files.error).text()).toContain('the orders do not load')
+    change('DROP TRIGGER broken')
+
+    // By hand, not as the service: what it writes could be undone.
+    p = start({ [SERVICE_DIR_ENV]: undefined })
+    expect(await p.exited).toBe(1)
+    expect(await new Response(p.stderr).text()).toContain('An update of the server is being put in place')
+    expect(existsSync(files.trial)).toBe(true)
+
     p = start()
     await waitFor(() => !existsSync(files.trial), 10_000)
     await waitFor(() => existsSync(join(h.config.dataDir, 'server.json')), 10_000)
@@ -212,7 +256,7 @@ describe('`tdsrv start` on trial', () => {
     p.kill()
     await p.exited
     const d = new Database(db, { readonly: true })
-    expect(d.query("SELECT args FROM audit WHERE action = 'server.updated'").all()).toEqual([{ args: `0.0.1 to ${VERSION}` }])
+    expect(d.query("SELECT args FROM audit WHERE action = 'server.updated'").all()).toContainEqual({ args: `0.0.1 to ${VERSION}` })
     d.close()
     rmSync(join(h.configDir, '..'), { recursive: true, force: true })
   }, 40_000)

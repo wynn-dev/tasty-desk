@@ -9,7 +9,7 @@ import { basename, dirname, join } from 'node:path'
 //
 //  1. <database>.before-update   the database, copied when nobody writes to it
 //  2. tdsrv.previous             the program that runs now
-//  3. trial                      from now on, `run` knows that a new version is being tried
+//  3. trial                      from now on, `tdsrv-service` knows that a new version is being tried
 //  4. tdsrv.next -> tdsrv        the new version is in place; the server exits and is started again
 //
 // Cut off before 3, nothing has changed. Between 3 and 4 the old version
@@ -18,11 +18,12 @@ import { basename, dirname, join } from 'node:path'
 // check while everybody else is refused, so no order can be sent, and nothing
 // else be changed, before `trial` is gone. Only then does it open. Started
 // again with `trial` still there (it crashed, hung for 90 seconds, or the
-// power went), `run` puts 1 and 2 back. Once `trial` is gone the copy is never
+// power went), `tdsrv-service` puts 1 and 2 back. Once `trial` is gone the copy is never
 // used again: orders sent since would be forgotten. A server started by hand
 // refuses to start while `trial` is there.
 
-const FILES = { program: 'tdsrv', previous: 'tdsrv.previous', next: 'tdsrv.next', run: 'run', state: 'update.json', request: 'update.request', trial: 'trial', started: 'trial.started', failed: 'trial.failed', error: 'trial.error' } as const
+// macOS shows people the name of the file a service starts, `run` here, in its notice and in Login Items.
+const FILES = { program: 'tdsrv', previous: 'tdsrv.previous', next: 'tdsrv.next', run: 'tdsrv-service', state: 'update.json', request: 'update.request', trial: 'trial', started: 'trial.started', failed: 'trial.failed', error: 'trial.error' } as const
 export type ProgramFiles = Record<keyof typeof FILES, string> & { dir: string }
 
 export const programFiles = (dir: string): ProgramFiles => ({ dir, ...(Object.fromEntries(Object.entries(FILES).map(([k, v]) => [k, join(dir, v)])) as Record<keyof typeof FILES, string>) })
@@ -32,12 +33,14 @@ export const programDir = (dataDir: string) => join(dataDir, 'bin')
 
 export const databaseCopy = (db: string) => `${db}.before-update`
 
-/** Set by `run`: the folder this server can replace its own program in. */
+/** Set by `tdsrv-service`: the folder this server can replace its own program in. */
 export const SERVICE_DIR_ENV = 'TDSRV_SERVICE_DIR'
 /** The exit code that asks the service manager for another start. */
 export const EXIT_RESTART = 75
 /** A new version that has not shown by then that it works is stopped. */
 export const TRIAL_SECONDS = 90
+/** A server that hangs is killed this long after it was told to stop. */
+const STOP_SECONDS = 4
 
 const sh = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
@@ -48,17 +51,30 @@ export function runScript(dir: string): string {
 # After an update the new version has one start to show that it works, in which
 # it lets nobody in. If it is started again before it did, the version and the
 # database from before the update are put back.
+
+# Stopped on purpose it ends without an error, so that it stays stopped.
+# launchd kills only this script when a stop takes 5 seconds. A server that
+# hangs would live on, and keep every later one from starting.
+stop= pid=
+stop_server() {
+  kill -TERM $pid
+  ( sleep ${STOP_SECONDS}; kill -9 $pid 2>/dev/null ) &
+}
+trap 'stop=1; [ -z "$pid" ] || stop_server' TERM INT HUP
+
 cd ${sh(dir)} || exit 1
 if [ -e trial ]; then
   if [ ! -e trial.started ] && touch trial.started; then
     sync
+    [ -z "$stop" ] || exit 0
     ${SERVICE_DIR_ENV}=${sh(dir)}
     export ${SERVICE_DIR_ENV}
     # Not in place of this script: ending without an error before it showed
     # that it works must also lead to another start.
     ./tdsrv "$@" &
     pid=$!
-    trap 'kill -TERM $pid' TERM INT HUP
+    # A stop from just before there was a server to pass it on to.
+    [ -z "$stop" ] || stop_server
     ( sleep ${TRIAL_SECONDS}; [ ! -e trial ] || kill -9 $pid ) &
     wait $pid
     code=$?
@@ -66,6 +82,7 @@ if [ -e trial ]; then
       wait $pid
       code=$?
     done
+    [ -z "$stop" ] || exit 0
     [ ! -e trial ] || exit ${EXIT_RESTART}
     exit $code
   else
@@ -83,6 +100,7 @@ if [ -e trial ]; then
     echo "Version $to did not show that it works. Version $from and its database are back."
   fi
 fi
+[ -z "$stop" ] || exit 0
 ${SERVICE_DIR_ENV}=${sh(dir)}
 export ${SERVICE_DIR_ENV}
 exec ./tdsrv "$@"

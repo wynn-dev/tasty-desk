@@ -16,7 +16,7 @@ export interface ServiceSpec {
   scope: ServiceScope
   /** program + leading args, e.g. ['/usr/local/bin/tdsrv'] or ['/usr/bin/bun', '/opt/tdsrv/src/cli.ts'] */
   command: string[]
-  /** the service gets a copy of `program` in a folder of its own, where it can update itself; `command` is the `run` in there */
+  /** the service gets a copy of `program` in a folder of its own, where it can update itself; `command` is the `tdsrv-service` in there */
   own?: { dir: string; program: string }
   configDir: string
   dataDir: string

@@ -639,7 +639,7 @@ test('"was cleared" is there until the next order, and no longer', async () => {
   const t = ticketOf(page)
   const notice = t.ticket.locator('.ticket-notice')
   const close = () => panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
-  const link = (symbol: string) => page.evaluate(async (s) => { const t = window.tasty; t.setLink('red', await t.resolve(s)) }, symbol)
+  const link = (symbol: string) => pickSymbol(panel(page, 'chart'), symbol)
   await close()
   await expect(t.review).toContainText('SELL TO CLOSE 100 AAPL')
   await link('MSFT')

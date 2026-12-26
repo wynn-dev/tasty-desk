@@ -5,7 +5,7 @@ import { applyEdit, mergeImported, NAME_MAX, newListError, renamedTo, type Watch
 import { bare, closeItem, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
 import {
-  canvasHeight,
+  clipToBox,
   COLOR_CELL,
   COLOR_DOWN,
   COLOR_MUTED,
@@ -926,8 +926,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const resize = () => {
+      clipToBox(scrollEl, canvas)
       const w = Math.max(1, scrollEl.clientWidth)
-      const h = canvasHeight(scrollEl)
+      const h = Math.max(1, scrollEl.clientHeight)
       const ratio = window.devicePixelRatio || 1
       if (w === width && h === height && ratio === dpr) return
       dpr = ratio

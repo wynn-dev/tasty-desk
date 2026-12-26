@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { instrumentTypeOfSymbol, nameOfSymbol } from '@shared/symbols'
 import { bare, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
-import { canvasHeight, COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, onDensity, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
+import { clipToBox, COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, onDensity, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { atMenuPlace, menuPlace, openMenu } from '../components/ContextMenu'
 import { fmtPrice, fmtTimeET, priceDecimals } from '../format'
@@ -252,8 +252,9 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     scheduleRef.current = schedule
 
     const resize = () => {
+      clipToBox(scrollEl, canvas)
       const width = Math.max(1, scrollEl.clientWidth)
-      const height = canvasHeight(scrollEl)
+      const height = Math.max(1, scrollEl.clientHeight)
       const ratio = window.devicePixelRatio || 1
       if (width === w && height === h && ratio === dpr) return
       dpr = ratio

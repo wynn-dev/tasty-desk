@@ -164,8 +164,11 @@ export const headText = (theme: GridTheme, label: string) => (theme.caps || ACRO
 
 export const GRID_FLASH_MS = 260
 
-/** Whole pixels that fit in the box. `clientHeight` rounds up too, as at another zoom: a canvas taller than its box by less than a pixel makes it scroll. */
-export const canvasHeight = (box: HTMLElement) => Math.max(1, Math.floor(box.getBoundingClientRect().height))
+/** A canvas of `clientHeight` can be taller than its box by less than a pixel, as that rounds up too. Cut off what stands over, or the box scrolls by it. */
+export function clipToBox(box: HTMLElement, canvas: HTMLElement): void {
+  const { height } = box.getBoundingClientRect()
+  Object.assign(canvas.parentElement!.style, { height: `${height}px`, marginBottom: `${-height}px`, overflowY: 'clip' })
+}
 
 /**
  * Calls back when the window comes to a screen with more or fewer pixels to the point. Nothing on the page changes

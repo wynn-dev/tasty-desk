@@ -10,16 +10,16 @@ import { useAlerts, useLock } from '../store/app'
 import { Box } from '../store/box'
 import { useQuote } from '../store/quotes'
 import { cleanError, Icon, SymbolInput } from './common'
-import { inMenu } from './ContextMenu'
+import { inMenu, type Point } from './ContextMenu'
 import { NumberField } from './NumberField'
 
 type On = Pick<Instrument, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'tickSize' | 'tickSizes'>
 
-/** The list is open: beside what was pressed, and for which symbol. */
-const openBox = new Box<{ by: Element | null; on?: On; reached?: boolean } | null>(null)
+/** The list is open: beside what was pressed, or where a menu was, and for which symbol. */
+const openBox = new Box<{ by: Element | Point | null; on?: On; reached?: boolean } | null>(null)
 
 /** Open the list beside `by`, ready for a price of `on`; pressed there again, it closes. */
-export function openAlerts(by: Element | null, on?: On) {
+export function openAlerts(by: Element | Point | null, on?: On) {
   openBox.set(openBox.get()?.by === by ? null : { by, on })
 }
 
@@ -63,8 +63,8 @@ const WIDTH = 372
 /** room for a new one and a few that wait */
 const ROOM = 240
 /** Under what was pressed, or over it in the lower half of the window; always whole within it, also where that fills the window. */
-function place(by: Element | null): CSSProperties {
-  const r = by?.isConnected ? by.getBoundingClientRect() : undefined
+function place(by: Element | Point | null): CSSProperties {
+  const r = by instanceof Element ? (by.isConnected ? by.getBoundingClientRect() : undefined) : by && new DOMRect(by.x, by.y, 1)
   // the status bar hides its button when it has more to say
   const at = r?.width ? r : { left: innerWidth, top: innerHeight - 26, bottom: innerHeight }
   const left = `clamp(8px, ${Math.round(at.left)}px, calc(100vw - ${WIDTH + 8}px))`
@@ -219,9 +219,11 @@ function Waiting({ a, locked, onRemove }: { a: PriceAlert; locked: boolean; onRe
 }
 
 function NewAlert({ on: first }: { on?: On }) {
-  const [on, setOn] = useState(first)
-  /** typed in the symbol box and not taken yet */
-  const typed = useRef<string | null>(null)
+  const [taken, setTaken] = useState(first)
+  /** what the symbol box says in place of `taken`, and its symbol once that is known */
+  const typed = useRef<{ text: string; inst?: On }>(undefined)
+  const [untaken, setUntaken] = useState(false)
+  const on = untaken ? undefined : taken
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -231,17 +233,24 @@ function NewAlert({ on: first }: { on?: On }) {
   const ready = price !== undefined && !Number.isNaN(price)
   const priceBox = () => form.current?.querySelector<HTMLInputElement>('input.num')
 
+  const know = (inst: On | undefined) => {
+    setTaken(inst)
+    setUntaken(false)
+    return inst
+  }
   /** The symbol is the one in the box, also when it was left without Enter. */
   const take = async (): Promise<On | undefined> => {
-    const said = typed.current?.trim()
-    if (said === undefined) return on
-    if (!said) return void setOn(undefined)
-    const inst = await tasty.resolve(said)
-    if (typed.current?.trim() === said) {
-      typed.current = null
-      setOn(inst)
+    const mine = typed.current
+    if (!mine) return taken
+    const said = mine.text.trim()
+    if (!said) return know(undefined)
+    try {
+      mine.inst ??= await tasty.resolve(said)
+    } catch (e) {
+      if (typed.current === mine) throw e
     }
-    return inst
+    if (typed.current !== mine) throw new Error('The symbol was changed. Press Set again.')
+    return know(mine.inst)
   }
   const set = async () => {
     if (!ready || busy) return
@@ -279,17 +288,23 @@ function NewAlert({ on: first }: { on?: On }) {
     >
       <div
         className="alert-symbol"
-        onInput={(e) => (typed.current = (e.target as HTMLInputElement).value)}
-        onBlur={() => void take().catch((e) => setErr(cleanError(e)))}
+        onBlur={() => {
+          const left = typed.current
+          void take().catch((e) => typed.current === left && setErr(cleanError(e)))
+        }}
         // Enter there takes the symbol, it sets nothing; Escape closes the symbols found first
         onKeyDown={(e) => (e.key === 'Enter' || (e.key === 'Escape' && e.currentTarget.querySelector('.search-hits'))) && e.preventDefault()}
       >
         <SymbolInput
-          initial={on?.symbol ?? ''}
+          initial={taken?.symbol ?? ''}
+          onText={(text) => {
+            typed.current = text === undefined ? undefined : { text }
+            setUntaken(text !== undefined)
+          }}
           onResolve={(inst) => {
-            typed.current = null
+            if (typed.current) typed.current.inst = inst
             setErr(null)
-            setOn(inst)
+            know(inst)
             priceBox()?.focus()
           }}
         />

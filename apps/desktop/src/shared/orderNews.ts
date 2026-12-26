@@ -33,8 +33,10 @@ interface Told {
   price?: number
   /** the status it ended with */
   end?: string
+  /** when the broker said so, or the last time it gave: not every report has one */
+  endAt?: number
   receivedAt?: string
-  /** as it worked: what to call it if it ends while nobody looks and is then no longer listed */
+  /** what to call it if its end, or a fill reported after that, comes when it is no longer listed */
   order?: Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger' | 'complexOrderId' | 'complexOrderTag' | 'underlying'> & { legs: Pick<Order['legs'][number], 'action' | 'symbol' | 'instrumentType' | 'quantity'>[] }
   /** since when it is no longer listed */
   gone?: number
@@ -65,6 +67,10 @@ const FORGET_MS = 7 * 86_400_000
 /** What explains a cancel (the change, the other exit's fill, the cancel sent on the iPhone) can come a moment after it. */
 export const EXPLAIN_MS = 5000
 
+/** `filledQuantity`: of all legs together, when how much of each filled is not known. */
+type Known = Order & { filledQuantity?: number }
+const executed = (o: Known) => o.filledQuantity ?? executedOf(wholeOrder(o))
+
 const keyOf = (o: Pick<Order, 'accountNumber' | 'id'>) => `${o.accountNumber}:${o.id}`
 
 /** Did several fills at different prices make the average? */
@@ -91,10 +97,10 @@ function legsText(o: Order, filled: boolean): string | undefined {
 /** What it was sent as: only said of a fill, as the price of one that did not fill says it. */
 const role = (o: Order) => (o.orderType?.startsWith('Stop') ? ' · stop' : o.complexOrderId && orderRole(o) === 'take profit' ? ' · take profit' : '')
 
-function wordsOf(o: Order, replaced: boolean): Pick<NewsItem, 'kind' | 'words' | 'price' | 'rest' | 'why'> {
+function wordsOf(o: Known, replaced: boolean): Pick<NewsItem, 'kind' | 'words' | 'price' | 'rest' | 'why'> {
   const status = orderStatus(o) ?? 'Status unknown'
   const why = status === 'Rejected' && o.rejectReason ? ` · ${plainWords(o.rejectReason)}` : undefined
-  if (status !== 'Filled' && executedOf(wholeOrder(o)) <= QTY_EPS) {
+  if (status !== 'Filled' && executed(o) <= QTY_EPS) {
     const asked = legsText(o, false)
     // paid or received is said of a spread; one leg says it by itself
     const net = (p: string) => (wholeOrder(o).legs.length > 1 ? p.replace(/ (cr|db)$/, (x) => x.toUpperCase()) : p.replace(/ (cr|db)$/, ''))
@@ -105,7 +111,7 @@ function wordsOf(o: Order, replaced: boolean): Pick<NewsItem, 'kind' | 'words' |
   const ended = isDone(o) && status !== 'Filled' && !replaced ? ` · rest ${status.toLowerCase()}` : ''
   return {
     kind: 'fill',
-    words: legsText(o, true) ?? `Order #${o.id} ${status === 'Filled' ? 'filled' : 'partly filled'}`,
+    words: (o.filledQuantity === undefined ? legsText(o, true) : undefined) ?? `Order #${o.id} ${status === 'Filled' ? 'filled' : 'partly filled'}`,
     price: p === undefined ? undefined : ` at ${paidText(o, p)}`,
     rest: role(o) + ended || undefined,
     why
@@ -119,27 +125,28 @@ function happenedAt(o: Order, now: number): number {
   return (filled && fills.length ? Math.max(...fills) : Number.isFinite(end) ? end : o.updatedAt) || now
 }
 
-const asWorked = ({ orderType, price, priceEffect, stopTrigger, complexOrderId, complexOrderTag, underlying, legs }: Order): Told['order'] => ({
+const nameOnly = ({ orderType, price, priceEffect, stopTrigger, complexOrderId, complexOrderTag, underlying, legs }: Order): Told['order'] => ({
   orderType, price, priceEffect, stopTrigger, complexOrderId, complexOrderTag, underlying,
   legs: legs.map(({ action, symbol, instrumentType, quantity }) => ({ action, symbol, instrumentType, quantity }))
 })
 
 /**
- * An order that worked when it was last listed, as the action that sent it knows
- * it: tastytrade's lists drop an order a day after it ended. Its fill price is
- * then not known here.
+ * An order that is no longer listed, as the action that sent it knows it:
+ * tastytrade's lists drop an order a day after it ended. Its fill price is then
+ * not known here.
  */
-function afterwards(id: string, accountNumber: string, was: NonNullable<Told['order']>, intents: readonly OrderIntent[]): Order | undefined {
+function afterwards(id: string, accountNumber: string, { order: was, filled: known, end }: Told, intents: readonly OrderIntent[]): Known | undefined {
   const ended = intents.flatMap((i) => (i.accountNumber === accountNumber && !i.gone && i.broker?.orders?.filter((x) => x.id === id && isDone(x) && !isUnconfirmed(x))) || [])
   // Several actions can have it, each as it last saw it: the one that got furthest counts, most filled and then newest.
   const got = (x: (typeof ended)[number]) => (orderStatus(x) === 'Filled' ? Infinity : (x.filledQuantity ?? 0))
   const [last] = ended.sort((a, b) => (got(a) === got(b) ? (b.updatedAt ?? 0) - (a.updatedAt ?? 0) : got(b) > got(a) ? 1 : -1))
-  if (!last) return undefined
-  const filled = last.filledQuantity ?? 0
+  if (!last || !was) return undefined
+  const filled = Math.max(last.filledQuantity ?? 0, known)
   const status = orderStatus(last) as Order['status']
-  // of several legs, how much of each filled is not on record
-  if (status !== 'Filled' && filled > QTY_EPS && was.legs.length > 1) return undefined
-  return { ...was, id, accountNumber, status, rejectReason: last.rejectReason, updatedAt: last.updatedAt, cancellable: false, editable: false, legs: was.legs.map((l) => ({ ...l, filled: status === 'Filled' ? l.quantity : filled })) }
+  // of several legs, how much of each filled is not on record: then only that more did, or a corrected end, is told
+  const unsplit = status !== 'Filled' && filled > QTY_EPS && was.legs.length > 1
+  if (unsplit && !end && filled <= known + QTY_EPS) return undefined
+  return { ...was, id, accountNumber, status, rejectReason: last.rejectReason, updatedAt: last.updatedAt, cancellable: false, editable: false, ...(unsplit ? { filledQuantity: filled, legs: was.legs } : { legs: was.legs.map((l) => ({ ...l, filled: status === 'Filled' ? l.quantity : filled })) }) }
 }
 
 const SENT = ['pending', 'accepted', 'unknown', 'settled']
@@ -174,10 +181,9 @@ export interface News {
   wait: number
 }
 
-const toldOf = (o: Order, was?: Told, gone?: number): Told => {
-  const end = isDone(o) ? orderStatus(o) : undefined
-  return { filled: executedOf(wholeOrder(o)), price: paid(o), end, receivedAt: o.receivedAt ?? was?.receivedAt, order: end ? undefined : asWorked(o), gone }
-}
+const toldOf = (o: Known, was?: Told, gone?: number): Told => ({
+  filled: executed(o), price: paid(o), end: isDone(o) ? orderStatus(o) : undefined, endAt: isDone(o) ? (o.updatedAt ?? was?.endAt) : undefined, receivedAt: o.receivedAt ?? was?.receivedAt, order: nameOnly(o), gone
+})
 
 /**
  * Follow an account from its first complete report on: what that has is how things
@@ -213,17 +219,27 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
     let next: ReturnType<typeof replacements> | undefined
     const replaced = (o: Order) => !!(next ??= replacements({ orders, intents })).successor(o)?.accepted
 
-    const look = (reported: Order, gone?: number) => {
+    const look = (reported: Known, gone?: number) => {
       if (isUnconfirmed(reported)) return
-      const o = withKnownEffect(reported, intents)
+      const o: Known = withKnownEffect(reported, intents)
       const id = keyOf(o)
       let was: Told | undefined = book.orders[id]
       // a restarted simulator gives its order numbers out again
       if (was?.receivedAt && o.receivedAt && Math.abs(Date.parse(o.receivedAt) - Date.parse(was.receivedAt)) > 60_000) was = undefined
       const is = toldOf(o, was, gone)
+      // one whose legs nobody can name is Filled without a quantity
+      const allFilled = was?.end === 'Filled'
+      const more = (is.end === 'Filled' && !allFilled) || (is.filled > (was?.filled ?? 0) + QTY_EPS && (!allFilled || is.end === 'Filled'))
+      // An older report, or one with fewer of its fills, takes nothing back. A newer one corrects how it ended, except that it filled.
+      if (was) {
+        const fewer = is.filled < was.filled - QTY_EPS
+        if (was.end && is.end !== 'Filled' && (allFilled || fewer || (o.updatedAt !== undefined && was.endAt !== undefined && o.updatedAt < was.endAt))) Object.assign(is, { end: was.end, endAt: was.endAt })
+        if (!more) {
+          if (is.price === undefined || fewer) is.price = was.price
+          is.filled = was.filled
+        }
+      }
       const { end } = is
-      // a later report that lists fewer of the fills takes back no price
-      if (is.price === undefined && was && is.filled <= was.filled + QTY_EPS) is.price = was.price
       const say = (note = ''): NewsItem => {
         const w = wordsOf(o, !!end && replaced(o))
         return { id, accountNumber, orderId: o.id, ...w, rest: (w.rest ?? '') + note || undefined, at: happenedAt(o, now), told: now }
@@ -232,10 +248,8 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
         book.line = [item, ...book.line.filter((x) => x.id !== id)].slice(0, LINE_MAX)
         if (call) calls.push(item)
       }
-      // one whose legs nobody can name is Filled without a quantity
-      const more = is.filled > (was?.filled ?? 0) + QTY_EPS || (end === 'Filled' && was?.end !== end)
       const quiet = () => cancelledByOwner(o, intents) || replaced(o) || endedWithBracket(o, orders, replaced)
-      if (more && (end || !was?.filled)) tell(say(), true)
+      if (more && !allFilled && (end || !was?.filled)) tell(say(), true)
       else if (!more && end && end !== was?.end && (end === 'Rejected' || !quiet())) {
         if (end !== 'Rejected' && end !== 'Expired') {
           const from = held.get(id) ?? now
@@ -266,7 +280,7 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
         book.orders[id] = { ...was, gone }
         changed = true
       }
-      const last = was.order && afterwards(id.slice(accountNumber.length + 1), accountNumber, was.order, intents)
+      const last = afterwards(id.slice(accountNumber.length + 1), accountNumber, was, intents)
       if (last) look(last, gone)
       if (now - gone > FORGET_MS) {
         delete book.orders[id]

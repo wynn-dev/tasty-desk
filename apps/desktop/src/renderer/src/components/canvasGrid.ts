@@ -164,6 +164,30 @@ export const headText = (theme: GridTheme, label: string) => (theme.caps || ACRO
 
 export const GRID_FLASH_MS = 260
 
+/** A canvas of `clientHeight` can be taller than its box by less than a pixel, as that rounds up too. Cut off what stands over, or the box scrolls by it. */
+export function clipToBox(box: HTMLElement, canvas: HTMLElement): void {
+  const { height } = box.getBoundingClientRect()
+  Object.assign(canvas.parentElement!.style, { height: `${height}px`, marginBottom: `${-height}px`, overflowY: 'clip' })
+}
+
+/**
+ * Calls back when the window comes to a screen with more or fewer pixels to the point. Nothing on the page changes
+ * size then, so no ResizeObserver tells a canvas that it is too coarse now.
+ */
+export function onDensity(act: () => void): () => void {
+  let query: MediaQueryList
+  const watch = () => {
+    query = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    query.addEventListener('change', change, { once: true })
+  }
+  const change = () => {
+    watch()
+    act()
+  }
+  watch()
+  return () => query.removeEventListener('change', change)
+}
+
 /** Snap a 1px horizontal line to physical device pixels. */
 export function snapH(y: number, dpr: number): number {
   return (Math.round(y * dpr) - 0.5) / dpr

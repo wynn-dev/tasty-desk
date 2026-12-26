@@ -119,9 +119,11 @@ export function openNext(build: BuildMenu) {
 }
 /** the menu whose item is being done */
 let last: Open | null = null
+/** Where the menu was whose item is being done: for what opens in its place. */
+export const menuAt = (): Point => last?.at ?? lastPointer
 
 /** Says something where the menu was. It goes with the next press; what went well also by itself. */
-export function notice(text: string | null, at: Point = last?.at ?? lastPointer, ok = false) {
+export function notice(text: string | null, at: Point = menuAt(), ok = false) {
   noticeBox.set(text ? { text, at, ok } : null)
 }
 

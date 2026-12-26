@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { nameOf, underlyingSymbol } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
 import { newYorkDate } from '@tasty-desk/core/pnl'
-import { bare, cached, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, shownFor, watchItem } from '../actions'
+import { alertItem, bare, cached, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, shownFor, watchItem } from '../actions'
 import { ActButton } from '../components/ActButton'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
@@ -51,7 +51,7 @@ interface RowProps {
   current: boolean
   /** one of several under their underlying */
   leg: boolean
-  /** the account does not hold it any more: it stays, as it last was, only until the pointer and the keyboard leave the list */
+  /** the account does not hold it any more, whatever is looked for: it stays, as it last was, only until the pointer and the keyboard leave the list */
   gone: boolean
 }
 
@@ -367,7 +367,8 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
   const sort = params.sort && (params.sort.by === 'symbol' || columns.some((c) => c.id === params.sort!.by)) ? params.sort : undefined
   const moving = !!sort && sort.by !== 'symbol' && !POSITION_COLUMNS.find((c) => c.id === sort.by)!.still
   useThrottledQuotes(useMemo(() => (moving ? found.map((p) => p.streamerSymbol ?? '') : NONE), [found, moving]), 2000)
-  const byKey = useMemo(() => new Map(found.map((p) => [keyOf(p), p])), [found, link])
+  /** all that is held: a row that a search no longer finds stays current until the list is left */
+  const byKey = useMemo(() => new Map(positions.map((p) => [keyOf(p), p])), [positions, link])
   const view = JSON.stringify([accountNumber ?? selected, find.trim(), sort])
   const now = withHeadings(sortPositions(finding ? groupPositions(found) : groups, sort, getQuote, today), groups, keyOf)
   // the link is in every key: with another one none of the rows is the same
@@ -511,6 +512,7 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
           { label: 'Add to position in ticket', hint: long ? 'buy' : 'sell', disabled: cached(p) ? 'Waiting for live account data: this position may have changed' : undefined, act: () => fillNew(link, instrument, long ? 'buy' : 'sell') },
           'line',
           ...showItems(link, shownOf(p)),
+          alertItem(p.symbol),
           watchItem(instrument),
           'line',
           copyItem(p.symbol),

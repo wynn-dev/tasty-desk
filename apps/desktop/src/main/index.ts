@@ -1080,7 +1080,11 @@ function registerIpc() {
   ipcMain.on(SEND.newsMute, (_e, muted: boolean) => news.mute(muted === true))
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
   handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))
-  handle(IPC.addAlert, (_e, { symbol, instrumentType, streamerSymbol, price }: PriceAlert) => alerts.add({ symbol, instrumentType, streamerSymbol, price }))
+  handle(IPC.addAlert, async (_e, { symbol, instrumentType, streamerSymbol, price }: PriceAlert) => {
+    const set = await alerts.add({ symbol, instrumentType, streamerSymbol, price })
+    news.ask()
+    return set
+  })
   handle(IPC.moveAlert, (_e, id: string, price: number) => alerts.move(id, price))
   handle(IPC.removeAlerts, (_e, ids: string[]) => alerts.remove(ids))
 

@@ -117,7 +117,7 @@ export class OrderNews {
 
   /**
    * A Mac asks once whether the app may notify, and shows nothing until that is answered. So it is asked when the first
-   * order goes out, not by the first fill nobody saw. Electron asks when notifications are first used, for anything.
+   * order goes out or the first price alert is set, not by the first fill nobody saw. Electron asks when notifications are first used, for anything.
    */
   ask() {
     this.asked = true

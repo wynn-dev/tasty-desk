@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Instrument, Quote, WatchItem } from '@shared/types'
 import { nameOfSymbol } from '@shared/symbols'
 import { applyEdit, mergeImported, NAME_MAX, newListError, renamedTo, type WatchlistEdit } from '@shared/watchlists'
-import { bare, closeItem, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
+import { alertItem, bare, closeItem, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
 import {
   clipToBox,
@@ -351,6 +351,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           'line',
           ...showItems(params.link, symbol),
           'line',
+          alertItem(symbol),
           watchItem(instrument, list),
           { label: `Remove from ${list}`, disabled: now.locked, act: () => act.current.remove(item, list) },
           'line',

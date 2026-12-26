@@ -84,6 +84,17 @@ test('panels moved to new windows from the same place open a step beside each ot
   expect(all[0]).toMatchObject({ x: s.x + 160, y: s.y + 40 })
 })
 
+test('a panel moved to a new window at a full corner leaves the title bars of the others in sight', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const s = await area()
+  await (await a.app.browserWindow(a.page)).evaluate((w, b) => (w.setMinimumSize(480, 380), w.setBounds(b)), { x: s.x, y: s.y, width: 730, height: 530 })
+  await (await a.app.browserWindow(await popout('positions'))).evaluate((w, b) => w.setBounds(b), { x: s.x + s.width - 480, y: s.y + s.height - 380, width: 480, height: 380 })
+  await expect.poll(async () => (await bounds(a.page)).width).toBe(730)
+  const [page] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(([x, y]) => window.tasty.popout({ component: 'orders', params: { link: 'none' } }, x, y), [s.x + s.width - 40, s.y + s.height - 34] as const)])
+  expect((await bounds(page)).y).toBeGreaterThanOrEqual(s.y + 32)
+})
+
 test('a window moved and resized in one step, as window tools do, comes back there after a restart', async () => {
   a = await launch()
   await expectConnected(a.page)

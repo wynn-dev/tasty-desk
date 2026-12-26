@@ -3115,6 +3115,12 @@ body:has(.app.locked) .modal-backdrop {
     }
   }
 }
+/* With READ-ONLY there too, which server it is stays in the title bar alone */
+@media (max-width: 540px) {
+  .statusbar:has(.order-news button):has(> .badge.warn) > .env:not(.env-offline) {
+    display: none;
+  }
+}
 /* no room for the price beside the symbol */
 @container (max-width: 190px) {
   .quote-head {

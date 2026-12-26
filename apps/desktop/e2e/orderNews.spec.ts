@@ -261,6 +261,18 @@ test('in the smallest window order news keeps the side, the quantity and the sym
     await expect.poll(() => words.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth), look).toBe(true)
     for (const name of ['.news-more', '.env', '.acct-select', '.agents-btn', '.lock-btn']) await expect(pop.locator(`.statusbar ${name}`), `${name}, ${look}`).toBeInViewport({ ratio: 1 })
   }
+  // the warning stays too, with agents on, and then which server it is stands in the title bar alone
+  await page.evaluate(async () => {
+    await window.tasty.updateAgent({ enabled: true })
+    await window.tasty.updateSettings({ readOnly: true })
+  })
+  await expect(pop.locator('.statusbar .badge.warn')).toBeVisible()
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(pop.locator('html')).toHaveAttribute('data-look', look)
+    await expect.poll(() => words.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth), `READ-ONLY, ${look}`).toBe(true)
+    for (const name of ['.titlebar .env-tag', '.statusbar .badge.warn', '.statusbar .acct-select', '.statusbar .agents-btn', '.statusbar .lock-btn']) await expect(pop.locator(name), `${name}, ${look}`).toBeInViewport({ ratio: 1 })
+  }
   // a light that is not fine stays
   const light = pop.locator('.statusbar .conn').first()
   await expect(light).toBeHidden()

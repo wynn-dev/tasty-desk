@@ -268,7 +268,7 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
 
     const place = () => {
       at = el.scrollLeft
-      const under = places.map((p) => p.from - at < start - 1 || p.to - at > end + 1)
+      const under = places.map((p) => p.from - at < start - 2 || p.to - at > end + 1)
       // none of them is where all fit: a toggle without a yes or no would flip it
       between.forEach((th, i) => th.classList.toggle('under', !!under[i]))
       table.dataset.under = under.flatMap((u, i) => (u ? [i + 2] : [])).join(' ')
@@ -302,7 +302,8 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
     }
     const onMore = () => {
       const next = places.find((p) => p.to - at > end + 1)
-      if (next) el.scrollLeft = next.from - start
+      // one wider than the room ends at Close, so that the next click goes on from there
+      if (next) el.scrollLeft = Math.max(next.from - start, next.to - end)
     }
     const ro = new ResizeObserver(measure)
     for (const x of [el, table, ...heads]) ro.observe(x)

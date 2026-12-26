@@ -563,6 +563,28 @@ test('Positions: narrow, Tab reaches the headers that are out of sight, brings e
   expect(await intents()).toBe(0)
 })
 
+test('Positions: in the smallest panel, each click over Close goes on, also past a number wider than the room', async () => {
+  const page = await open()
+  await churn((positions) => positions.map((p) => (p.symbol === 'AAPL' ? { ...p, quantity: 10_000, averageOpenPrice: 100 } : p)))
+  await expect(row('AAPL').locator('td').nth(2)).toHaveText(/^\+1,\d{3},/)
+  await list().locator('.panel').evaluate((el) => Object.assign(el.style, { width: '160px', height: '140px' }))
+  const over = box().locator('th').last()
+  const said = () => over.evaluate((th) => Number(th.dataset.more ?? 0))
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(page.locator('html')).toHaveAttribute('data-look', look)
+    await box().evaluate((el) => (el.scrollLeft = 0))
+    await expect.poll(said, look).toBeGreaterThan(4)
+    const shown = new Set<string>()
+    for (let left = await said(); left; left = await said()) {
+      await over.click()
+      await expect.poll(said, look).toBeLessThan(left)
+      for (const name of await box().locator('th:not(.under)').allTextContents()) shown.add(name)
+    }
+    for (const name of ['Day P/L', 'Avg', 'Mark', 'Δ']) expect([...shown], look).toContain(name)
+  }
+})
+
 test('Positions: a long list keeps its place behind another tab and in a sort that moves its rows', async () => {
   const page = await open({ preload: 'manyPositions' })
   const top = () => box().evaluate((el) => el.scrollTop)

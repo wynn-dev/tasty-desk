@@ -147,10 +147,12 @@ export class WindowManager {
     let y = Math.max(a.y, from ? Math.min(Math.round(from.y - 20), bottom - size.height) : start.y + STEP)
     for (; fits(x, y) && (hides(at(x, y)) || over(x, y)); x += STEP) y += STEP
     if (fits(x, y)) return at(x, y)
-    // no room left below it: the first place that hides no other window whole, if need be at its smallest size
-    for (const s of [size, { ...size, ...min }])
-      for (y = a.y; fits(a.x, y); y += STEP)
-        for (x = a.x; fits(x, y); x += STEP) if (!hides(at(x, y, s))) return at(x, y, s)
+    // no room left below it: the first place that hides no other window whole, if need be at its smallest size, and
+    // not over the corner of one unless they are everywhere; down before right, which leaves a title bar in sight
+    for (const apart of [over, () => false])
+      for (const s of [size, { ...size, ...min }])
+        for (x = a.x; fits(x, a.y); x += STEP)
+          for (y = a.y; fits(x, y); y += STEP) if (!hides(at(x, y, s)) && !apart(x, y)) return at(x, y, s)
     return at(a.x, a.y)
   }
 

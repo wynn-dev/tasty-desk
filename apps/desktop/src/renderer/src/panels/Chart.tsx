@@ -260,7 +260,9 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
 
   // ---------------------------------------------------------------- price alerts (never an order)
 
-  const { alerts, locked: alertsLocked } = useAlerts()
+  const { alerts, locked } = useAlerts()
+  // until a future's tick is known, a price here could be one that never trades: the list takes a typed one
+  const alertsLocked = locked || (symbol?.startsWith('/') && own === undefined && !known ? `Looking up the prices ${symbol} trades at` : undefined)
   const on = symbol && streamer ? { symbol, streamerSymbol: streamer, instrumentType: linked?.instrumentType ?? instrumentTypeOfSymbol(symbol), tickSize: tick } : undefined
   const setAlert = (price: number) => {
     if (on) tasty.addAlert({ symbol: on.symbol, instrumentType: on.instrumentType, streamerSymbol: on.streamerSymbol, price }).catch((e) => setNotice(cleanError(e)))

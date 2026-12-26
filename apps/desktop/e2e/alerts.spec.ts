@@ -211,12 +211,15 @@ test('on the chart of a future from the watchlist an alert is set and dragged to
   a = await launch()
   const { page } = a
   await expectConnected(page)
+  // its tick is looked up, and that takes until the test lets it
+  const es = await page.evaluate(() => window.tasty.resolve('/ES'))
+  await a.app.evaluate(({ ipcMain }, es) => {
+    ipcMain.removeHandler('sym:resolve')
+    ipcMain.handle('sym:resolve', () => new Promise((ok) => ((globalThis as any).__answers ??= []).push(() => ok(es))))
+  }, es)
   // as a row of the watchlist gives it: without the tick
-  const symbol = await page.evaluate(async () => {
-    const { symbol, instrumentType, streamerSymbol } = await window.tasty.resolve('/ES')
-    await window.tasty.setLink('red', { symbol, instrumentType, streamerSymbol })
-    return symbol
-  })
+  const symbol = es.symbol
+  await page.evaluate(({ symbol, instrumentType, streamerSymbol }) => window.tasty.setLink('red', { symbol, instrumentType, streamerSymbol }), es)
   const chart = panel(page, 'chart')
   await expect(chart.locator('.symbol-input input')).toHaveValue(symbol)
   await expect(chart.locator('.overlay-note')).toHaveCount(0)
@@ -224,11 +227,24 @@ test('on the chart of a future from the watchlist an alert is set and dragged to
   const engine = <T,>(fn: (e: any, x: any) => T, x?: unknown) => host.evaluate((el: any, [fn, x]) => (0, eval)(`(${fn})`)(el.__engine, x), [String(fn), x] as const) as Promise<T>
   await expect.poll(() => engine((e, symbol) => (e.hitTest(0, 0), e.symbol === symbol && e.series.length > 50 && e.mainPane.height > 50), symbol)).toBe(true)
   await host.locator('.tdc-chart').focus()
-  await page.waitForTimeout(500) // the tick has been looked up
   const box = (await host.boundingBox())!
   const plot = await engine((e) => ({ w: e.plotWidth, top: e.mainPane.top, h: e.mainPane.height }))
   const x = box.x + plot.w / 3
   const prices = async () => (await alerts(page)).map((x) => x.price)
+  // until then no price can be picked here: Alt+A opens the list, and a line cannot be dragged
+  await page.evaluate(({ symbol, instrumentType, streamerSymbol }) => window.tasty.addAlert({ symbol, instrumentType, streamerSymbol, price: 5000 }), es)
+  await expect.poll(() => engine((e) => e.alerts.map((l: any) => l.draggable))).toEqual([false])
+  await page.evaluate(async () => window.tasty.removeAlerts((await (window as any).tasty.init()).boot.alerts.alerts.map((x: any) => x.id)))
+  await page.mouse.move(x, box.y + plot.top + plot.h * 0.13, { steps: 3 })
+  await page.keyboard.press('Alt+KeyA')
+  await expect(page.getByRole('dialog', { name: 'Price alerts' })).toBeVisible()
+  await expect(chart.locator('.alert-at')).toHaveCount(0)
+  expect(await prices()).toEqual([])
+  await page.keyboard.press('Escape')
+  await a.app.evaluate(() => (globalThis as any).__answers.forEach((f: () => void) => f()))
+  await expect(chart.locator('.alert-at')).toHaveCount(1)
+  await host.locator('.tdc-chart').focus()
+
   const seen: number[] = []
   // one place alone could be on the tick by chance
   for (const part of [0.13, 0.17, 0.22]) {

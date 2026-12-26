@@ -217,7 +217,8 @@ test('in the smallest window Positions shows Open P/L, and says how many columns
     await pos.locator('.positions-list').evaluate((el) => (el.scrollLeft = 0))
     for (const head of ['Open P/L', 'Day P/L']) await expect(pos.locator('th', { hasText: head }), look).not.toHaveClass(/under/)
     await expect.poll(async () => (await said()) - (await hidden()), look).toBe(0)
-    expect(await said(), look).toBeGreaterThan(0)
+    // a Mac's font is narrow enough in Workstation for all of them to fit
+    expect((await said()) > 0, look).toBe(await pos.locator('.positions-list').evaluate((el) => el.scrollWidth > el.clientWidth))
     // each click shows the next ones, until none is left
     for (let left = await said(); left; left = await said()) {
       await over.click()

@@ -280,9 +280,11 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
     }
     const measure = () => {
       if (!el.clientWidth) return
-      const symbol = heads[0].offsetWidth
-      end = el.clientWidth - last.offsetWidth
-      places = between.map((th) => ({ from: th.offsetLeft, to: th.offsetLeft + th.offsetWidth }))
+      // to the fraction: rounded, a number could reach nearly 2 px under Close
+      const symbol = heads[0].getBoundingClientRect().width
+      const left = table.getBoundingClientRect().left
+      end = el.clientWidth - last.getBoundingClientRect().width
+      places = between.map((th) => th.getBoundingClientRect()).map((r) => ({ from: r.left - left, to: r.right - left }))
       const over = table.offsetWidth > el.clientWidth
       const pinned = over && end - symbol >= Math.max(0, ...between.map((th) => th.offsetWidth))
       start = pinned ? symbol : 0

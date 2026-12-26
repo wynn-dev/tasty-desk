@@ -1318,4 +1318,21 @@ test('Close stays whole and in view in Positions at any width, and no number bes
       await check(`${w}x${h}, ${Math.round(await group(page, 'positions').evaluate((p) => p.getBoundingClientRect().width))} px`)
     }
   }
+  // A Mac's text gives columns widths in fractions of a pixel, and so does a little space between letters here.
+  const cut = await positions.locator('.scroll').evaluate(async (s) => {
+    const heads = [...s.querySelector('thead tr')!.children]
+    const wrong: string[] = []
+    for (let space = 0; space < 0.3; space += 0.03) {
+      for (const el of s.querySelectorAll<HTMLElement>('th, th button, td')) el.style.letterSpacing = `${space}px`
+      await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok))))
+      for (let left = 0; left <= s.scrollWidth - s.clientWidth; left++) {
+        s.scrollLeft = left
+        s.dispatchEvent(new Event('scroll'))
+        const over = Math.max(...heads.slice(1, -1).filter((th) => !th.classList.contains('under')).map((th) => th.getBoundingClientRect().right)) - heads.at(-1)!.getBoundingClientRect().left
+        if (over > 1.02) wrong.push(`${over.toFixed(2)} px at ${left}, letters ${space.toFixed(2)} px apart`)
+      }
+    }
+    return wrong.slice(0, 5)
+  })
+  expect(cut).toEqual([])
 })

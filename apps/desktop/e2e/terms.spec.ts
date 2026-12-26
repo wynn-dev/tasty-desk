@@ -216,7 +216,7 @@ test('a list of cancels whose bracket changed is not sent: the dialog shows it a
   const p = await pairPhone(a.server, 'all')
   await phoneCancels(p, stop)
   p.close()
-  await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(2)
+  await expect(orders.locator('tbody tr:not(.dim)', { hasText: 'MSFT' })).toHaveCount(2)
   const before = await sent(page)
   await dialog.getByRole('button', { name: 'Cancel orders' }).click()
   await expect(dialog.locator('.error-box')).toContainText('Changed since the review')

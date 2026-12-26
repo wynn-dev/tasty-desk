@@ -350,6 +350,8 @@ test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the or
   const ticket = await reviewed()
   const { page } = a
   await menu('Chart')
+  // the menu's message can take longer than the next key, and in the ticket ⌘4 changes nothing
+  await expect(panel(page, 'chart').locator(':focus')).toBeVisible()
   await press(...cut('4', 'Order Ticket'), ENTER, 35, ENTER)
   expect(await sent()).toBe(0)
   await expect(around(page, 'ticket')).toBeFocused()

@@ -58,6 +58,23 @@ const slowToAnswer = () =>
     })
   })
 
+/** From now on the window in front is this one, or the last one the app or a test has shown, whatever other apps are on this screen. */
+const inFront = async (page: Page) =>
+  (await a.app.browserWindow(page)).evaluate((w) => {
+    const { BrowserWindow } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+    let front = w
+    BrowserWindow.getFocusedWindow = () => front
+    for (const one of BrowserWindow.getAllWindows()) {
+      const show = one.show
+      one.show = () => {
+        front = one
+        show.call(one)
+      }
+    }
+  })
+const enterInFront = () =>
+  a.app.evaluate(({ BrowserWindow }, key) => BrowserWindow.getFocusedWindow()!.webContents.sendInputEvent({ type: 'keyDown', ...key } as any), ENTER)
+
 /** One share of MSFT far below the market, reviewed. */
 async function reviewed() {
   a = await launch()
@@ -173,25 +190,13 @@ test('a window with the ticket does not come up for ⌘4 once ⌘3 was pressed a
   await expect(panel(other, 'chain')).toBeVisible()
   await other.waitForTimeout(500) // its layout is kept
   await inTicket()
-  // which window is in front, whatever other apps are on this screen
-  await (await a.app.browserWindow(other)).evaluate((w) => {
-    const { BrowserWindow } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
-    let front = w
-    BrowserWindow.getFocusedWindow = () => front
-    for (const one of BrowserWindow.getAllWindows()) {
-      const show = one.show
-      one.show = () => {
-        front = one
-        show.call(one)
-      }
-    }
-  })
+  await inFront(other)
   await slowToAnswer()
   await at('Order Ticket', [], other)
   await other.waitForTimeout(20)
   await at('Option Chain', [], other)
   await other.waitForTimeout(150)
-  await a.app.evaluate(({ BrowserWindow }, key) => BrowserWindow.getFocusedWindow()!.webContents.sendInputEvent({ type: 'keyDown', ...key } as any), ENTER)
+  await enterInFront()
   expect(await sent()).toBe(0)
   await expect(panel(other, 'chain')).toBeVisible()
 
@@ -199,7 +204,50 @@ test('a window with the ticket does not come up for ⌘4 once ⌘3 was pressed a
   await at('Order Ticket', [], other)
   await other.waitForTimeout(150)
   await settled()
-  await a.app.evaluate(({ BrowserWindow }, key) => BrowserWindow.getFocusedWindow()!.webContents.sendInputEvent({ type: 'keyDown', ...key } as any), ENTER)
+  await enterInFront()
+  expect(await sent()).toBe(1)
+})
+
+test('⌘4 in a window that was left does not bring the ticket back once ⌘3 was pressed in the other one', async () => {
+  await reviewed()
+  const { page } = a
+  await at('Option Chain')
+  await expect(panel(page, 'chain')).toBeVisible()
+  const [other] = await Promise.all([a.app.waitForEvent('window'), at('New Window')])
+  await expect(panel(other, 'watchlist')).toBeVisible()
+  await settled()
+  await inFront(page)
+  await inTicket()
+  await inFront(other)
+  await slowToAnswer()
+  await at('Order Ticket', [], other)
+  await other.waitForTimeout(20)
+  await (await a.app.browserWindow(page)).evaluate((w) => w.show())
+  await at('Option Chain')
+  await page.waitForTimeout(150)
+  await enterInFront()
+  expect(await sent()).toBe(0)
+
+  // A busy page gives its key to the menu late. On a Mac that acts on the window in front by then; here the item is chosen.
+  await inTicket()
+  await inFront(other)
+  await (await a.app.browserWindow(other)).evaluate((w) => void w.webContents.executeJavaScript('for (const end = Date.now() + 1000; Date.now() < end; );'))
+  await page.waitForTimeout(50)
+  await at(undefined, [{ keyCode: '4', modifiers: [MOD] }], other)
+  await (await a.app.browserWindow(page)).evaluate((w) => w.show())
+  await at(undefined, [{ keyCode: '3', modifiers: [MOD] }])
+  await page.waitForTimeout(100)
+  await at('Order Ticket')
+  await page.waitForTimeout(100)
+  await enterInFront()
+  expect(await sent(), 'busy').toBe(0)
+
+  // pressed here it is for this window
+  await settled()
+  await at(undefined, [{ keyCode: '4', modifiers: [MOD] }])
+  await at('Order Ticket')
+  await settled()
+  await enterInFront()
   expect(await sent()).toBe(1)
 })
 

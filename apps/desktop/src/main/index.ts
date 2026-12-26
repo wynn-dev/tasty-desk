@@ -1465,10 +1465,10 @@ function buildMenu() {
         ...PANEL_KEYS.map(([kind, label], i): MenuItemConstructorOptions => ({
           label: label.replace('&', '&&'),
           accelerator: `CmdOrCtrl+${i + 1}`,
-          click: () => !lock.isLocked && windows.command({ do: 'go', kind })
+          click: (item) => !lock.isLocked && windows.command({ do: 'go', kind }, item.accelerator as string)
         })),
         { type: 'separator' },
-        { label: 'Order Quantity', accelerator: MENU_KEYS.quantity, click: () => !lock.isLocked && windows.command({ do: 'quantity' }) }
+        { label: 'Order Quantity', accelerator: MENU_KEYS.quantity, click: (item) => !lock.isLocked && windows.command({ do: 'quantity' }, item.accelerator as string) }
       ]
     },
     {

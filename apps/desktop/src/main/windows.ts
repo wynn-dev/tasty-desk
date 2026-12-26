@@ -74,12 +74,13 @@ const SCREENS_SETTLE_MS = 1000
 /** How often a window that has not said that its keyboard has moved is asked again. */
 const ASK_KEYS_MS = 250
 
-/** This key is one of the menu's that move the keyboard. */
-function movesKeys(i: Input): boolean {
+/** The menu's shortcut this key is, when it is one that moves the keyboard. */
+function movingKey(i: Input): string | undefined {
   const [mod, other] = process.platform === 'darwin' ? [i.meta, i.control] : [i.control, i.meta]
-  if (!mod || other || i.alt) return false
+  if (!mod || other || i.alt) return undefined
   const key = /^Digit(\d)$/.exec(i.code)?.[1] ?? i.key.toUpperCase()
-  return MOVING_KEYS.has(`${i.shift ? 'Shift+' : ''}CmdOrCtrl+${key}`)
+  const shortcut = `${i.shift ? 'Shift+' : ''}CmdOrCtrl+${key}`
+  return MOVING_KEYS.has(shortcut) ? shortcut : undefined
 }
 
 interface Managed {
@@ -98,8 +99,8 @@ interface Managed {
   moving?: NodeJS.Timeout
   /** which move that is */
   move?: number
-  /** its shortcut was pressed, and the menu has not done anything with it so far */
-  pressed?: boolean
+  /** the shortcut pressed in it, while the menu has not done anything with it so far */
+  pressed?: string
   /** its last panel moved to another window: nothing to reopen */
   movedBack?: boolean
 }
@@ -248,7 +249,8 @@ export class WindowManager {
     win.webContents.on('render-process-gone', () => this.releaseKeys(m))
     // Main sees every key first. After a shortcut that moves the keyboard none goes on to what had it.
     win.webContents.on('before-input-event', (e, input) => {
-      if (movesKeys(input)) return void (input.type === 'keyDown' && this.holdKeys(m, true))
+      const shortcut = movingKey(input)
+      if (shortcut) return void (input.type === 'keyDown' && this.holdKeys(m, shortcut))
       if (m.moving) e.preventDefault()
     })
 
@@ -356,7 +358,7 @@ export class WindowManager {
    * pressed meanwhile are dropped. It ends with the page's answer, which a busy page gives once it has caught
    * up and one the shortcut did nothing in gives too, or with the page itself.
    */
-  private holdKeys(m: Managed, pressed = false): number {
+  private holdKeys(m: Managed, pressed?: string): number {
     this.releaseKeys(m)
     m.pressed = pressed
     const move = (m.move = ++this.moves)
@@ -414,7 +416,10 @@ export class WindowManager {
     return (has(front) ? front : (all.find(has) ?? front))?.win
   }
 
-  command(command: DeskCommand) {
+  command(command: DeskCommand, shortcut?: string) {
+    // The menu can get a key late, from a window that was busy and is no longer the one in front. It is not for this one.
+    const waiting = [...this.windows.values()].filter((m) => m.moving && m.pressed && m.pressed === shortcut)
+    if (waiting.length && !waiting.some((m) => m.win === BrowserWindow.getFocusedWindow())) return
     this.sendToFocused(EVT.desk, command)
   }
 
@@ -469,8 +474,8 @@ export class WindowManager {
   }
 
   askOther(webContentsId: number, kind: PanelKind, command: DeskCommand & { move?: number }): boolean {
-    // the keyboard was sent somewhere else since: nothing more is to be done for this one
-    if (command.move !== this.byWebContents.get(webContentsId)?.move) return true
+    // the keyboard was sent somewhere else since, here or in another window: nothing more is to be done for this one
+    if (command.move !== this.moves) return true
     const m = [...this.byWebContents].find(([id, o]) => id !== webContentsId && o.ready && Object.values(panelsIn(o.record.layout)).some((p) => p.contentComponent === kind))?.[1]
     if (m) this.show(m, command)
     return !!m

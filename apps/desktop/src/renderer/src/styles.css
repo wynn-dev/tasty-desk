@@ -3191,7 +3191,8 @@ body:has(.app.locked) .modal-backdrop {
 .wl .symbol-input input {
   width: 100%;
 }
-.wl-lists {
+.wl-lists,
+.wl-lists .col-picker {
   display: inline-flex;
   gap: 6px;
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { AccountStore, mapOrder, type SymbolResolver, type TastyApi } from '@tasty-desk/core'
 import type { Order, OrderIntent, OrderLeg } from '@shared/types'
 import { EXPLAIN_MS, follow, fullText, inOrder, isLate, lookForNews, newBook, noticeOf, ofFirst, type NewsBook } from '@shared/orderNews'
 
@@ -427,6 +428,65 @@ describe('order news', () => {
     }
   })
 
+  const raw7 = (status: string, at: number | undefined, filled = 0) => ({
+    id: 7, 'account-number': ACCT, status, 'order-type': 'Limit', 'time-in-force': 'Day', price: '480', 'updated-at': at,
+    legs: [{ 'instrument-type': 'Equity', symbol: 'MSFT', quantity: '2', 'remaining-quantity': `${2 - filled}`, action: 'Buy to Open', fills: filled ? [{ quantity: `${filled}`, 'fill-price': '480' }] : [] }]
+  })
+
+  it('has the end that Orders shows, whatever the times of the reports are and however the server settles them', () => {
+    const steps = ['Live', 'Rejected', 'Cancelled', 'Expired', 'Filled'].flatMap((status) => [undefined, T0 + 3000, T0 + 5000].map((at) => ({ status, at })))
+    for (const a of steps) for (const b of steps) for (const c of steps) {
+      const store = new AccountStore(ACCT, {} as TastyApi, {} as SymbolResolver, () => [], () => {})
+      const d = desk()
+      const shown: string[] = []
+      const look = () => {
+        const [o] = store.snapshot().orders
+        if (!o || o.uncertain) return
+        for (const later of [0, EXPLAIN_MS]) d.at([o], [], later)
+        const { end } = d.book.orders[`${ACCT}:7`]
+        shown.push(o.status!)
+        if (end !== (o.status === 'Live' ? undefined : o.status)) expect.fail(`${JSON.stringify([a, b, c])}: Orders shows ${shown}, the news has ${end}`)
+      }
+      for (const { status, at } of [{ status: 'Live', at: T0 + 4000 }, a, b, c]) {
+        store.apply({ type: 'Order', data: raw7(status, at, status === 'Filled' ? 2 : 0) })
+        look()
+      }
+      // read again twice, as the server does when reports disagree
+      for (let i = 0; i < 2; i++) {
+        store.observeOrder(mapOrder(raw7(c.status, c.at, c.status === 'Filled' ? 2 : 0)), store.readMark)
+        look()
+      }
+      store.dispose()
+    }
+  })
+
+  it('tells an end dated before the last report that it works, and how the rest ended once the server settled it', () => {
+    const cancelled = buy7(2, { status: 'Cancelled', updatedAt: T0 + 5000 })
+    const rejected = buy7(2, { status: 'Rejected', updatedAt: T0 + 5000, rejectReason: 'Exchange closed' })
+    let d = following([buy7(2, { updatedAt: T0 + 6000 })])
+    expect(d.at([rejected]).calls).toEqual(['Rejected: Buy 2 MSFT · limit 480.00 · Exchange closed'])
+    // settled as cancelled at the same time, also when an action followed only after the list
+    for (const place of [[], [saw7('place', 2, 'Rejected', 0, T0 + 5000)]]) {
+      d = following([buy7(2)])
+      d.at([rejected], place)
+      d.at([cancelled], place)
+      d = restarted(d)
+      const now = place.map(() => saw7('place', 2, 'Cancelled', 0, T0 + 5000))
+      d.at([cancelled], now)
+      expect(d.at([cancelled], now, EXPLAIN_MS).calls).toEqual(['Cancelled: Buy 2 MSFT · limit 480.00'])
+      expect(d.at([buy7(2, { status: 'Cancelled', updatedAt: T0 + 5000 }, [[1, 480]])], now).calls).toEqual(['Bought 1 of 2 MSFT at 480.00 · rest cancelled'])
+    }
+  })
+
+  it('adds the reason to the line when the list has it after the action, and does not call again', () => {
+    const d = following([buy7(2, {}, [[1, 480]])])
+    const place = saw7('place', 2, 'Rejected', 1, T0 + 5000)
+    place.broker!.orders![0].rejectReason = undefined
+    expect(d.at([buy7(2, {}, [[1, 480]])], [place]).calls).toEqual(['Bought 1 of 2 MSFT at 480.00 · rest rejected'])
+    expect(d.at([buy7(2, { status: 'Rejected', updatedAt: T0 + 5000, rejectReason: 'Exchange closed' }, [[1, 480]])], [place]).calls).toEqual([])
+    expect(d.line()).toEqual(['Bought 1 of 2 MSFT at 480.00 · rest rejected · Exchange closed'])
+  })
+
   // Sequences of three reports, each from the list or an action, with every end, fill and time, and with a restart between any two.
   for (const size of [1, 2])
     it(`says what is true of an order for ${size}, whatever is reported in whatever order`, () => {
@@ -440,12 +500,23 @@ describe('order news', () => {
       const truth = (all: Report[]) => {
         const filled = Math.max(...all.map((r) => r.filled))
         if (filled === size) return { filled, end: 'Filled' }
-        const live = Math.max(...all.map((r) => (r.status === 'Live' ? (r.at ?? 0) : 0)))
-        const ends = all.filter((r) => r.status !== 'Live' && !(r.at && r.at < live))
-        const rejected = ends.filter((r) => r.status === 'Rejected')
+        const older = (a: Report, b: Report) => !!a.at && !!b.at && a.at < b.at
+        let ends: Report[] = []
+        const listed = new Set<string>()
+        for (const [i, r] of all.entries()) {
+          // the list takes back an end that it said itself, unless an action still says it or the list had a later one
+          if (r.from === 'list' && !ends.some((e) => listed.has(e.status) && older(r, e))) {
+            const acts = ['cancel', 'place'].map((from) => all.slice(0, i).filter((x) => x.from === from).at(-1)?.status)
+            ends = ends.filter((e) => !listed.has(e.status) || acts.includes(e.status) || e.status === r.status || (r.status === 'Live' ? !older(e, r) : e.status === 'Cancelled' || older(e, r)))
+          }
+          if (r.status === 'Live') continue
+          if (r.from === 'list') listed.add(r.status)
+          ends.push(r)
+        }
         const cancelled = ends.filter((r) => r.status === 'Cancelled')
-        const older = rejected.length && rejected.every((r) => r.at && cancelled.some((c) => c.at && c.at > r.at!))
-        return { filled, end: rejected.length && !older ? 'Rejected' : cancelled.length ? 'Cancelled' : undefined }
+        const rejected = ends.filter((r) => r.status === 'Rejected')
+        const over = rejected.length && rejected.every((r) => cancelled.some((c) => older(r, c)))
+        return { filled, end: rejected.length && !over ? 'Rejected' : cancelled.length ? 'Cancelled' : undefined }
       }
       const words = ({ filled, end }: ReturnType<typeof truth>) =>
         end === 'Filled' ? `Bought ${size} MSFT` : filled ? `Bought ${filled} of ${size} MSFT${end ? ` · rest ${end.toLowerCase()}` : ''}` : end && `${end}: Buy ${size} MSFT`

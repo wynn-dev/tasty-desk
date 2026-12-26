@@ -28,8 +28,8 @@ export interface NewsItem {
   told: number
 }
 
-/** `at`: when the broker last changed what says so, which not every report has. */
-type End = { end: string; at?: number; endedAt?: number; why?: string }
+/** `at`: when the broker last changed what says so, which not every report has. `listed`: the account's list said so too. */
+type End = { end: string; at?: number; endedAt?: number; why?: string; listed?: boolean }
 
 /** What is known of an order: each report is read as this, and the book has them combined. */
 interface Known extends Partial<End> {
@@ -41,15 +41,13 @@ interface Known extends Partial<End> {
   filledAt?: number
   /** the latest of each that was reported, with a time and without; `end` is the one that counts */
   ends?: End[]
-  /** when the broker last changed what says that it works */
-  worked?: number
   receivedAt?: string
   /** what to call it; `filled` of a leg only as a list said */
   order?: Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger' | 'complexOrderId' | 'complexOrderTag' | 'legs'>
   /** since when it is no longer listed */
   gone?: number
   /** what was told, while there is more that waits to be */
-  said?: Pick<Known, 'filled' | 'end' | 'price'>
+  said?: Pick<Known, 'filled' | 'end' | 'price' | 'why'>
 }
 
 /** Kept on disk: nothing is said twice, also not after a restart. Of one server. */
@@ -88,7 +86,7 @@ function listed(o: Order): Known {
   const k = reported(o, Date.parse(o.terminalAt ?? '') || o.updatedAt)
   const { orderType, price: limit, priceEffect, stopTrigger, complexOrderId, complexOrderTag } = o
   return {
-    ...k, filled: legs.reduce((a, l) => a + l.filled, 0), averaged, filledAt: times.length ? Math.max(...times) : k.filledAt, receivedAt: o.receivedAt,
+    ...k, ends: k.ends?.map((e) => ({ ...e, listed: true })), filled: legs.reduce((a, l) => a + l.filled, 0), averaged, filledAt: times.length ? Math.max(...times) : k.filledAt, receivedAt: o.receivedAt,
     // as Orders shows it
     price: price === undefined ? undefined : Number(price.toFixed(averaged ? 4 : 8)),
     order: { orderType, price: limit, priceEffect, stopTrigger, complexOrderId, complexOrderTag, legs }
@@ -97,7 +95,7 @@ function listed(o: Order): Known {
 /** An order as an action has it: without its price, or how much of each leg filled. */
 function reported(o: Order | IntentBrokerOrder, endedAt = o.updatedAt): Known {
   const end = isDone(o) ? orderStatus(o) : undefined
-  return { filled: executedOf(o), filledAt: endedAt, end, ends: end ? [{ end, at: o.updatedAt, endedAt, why: o.rejectReason }] : [], worked: end ? undefined : o.updatedAt }
+  return { filled: executedOf(o), filledAt: endedAt, end, at: o.updatedAt, ends: end ? [{ end, at: o.updatedAt, endedAt, why: o.rejectReason }] : [] }
 }
 
 /** One whose legs nobody can name is Filled without a quantity. */
@@ -108,17 +106,23 @@ const endTime = (k: End) => (k.end === 'Filled' ? Infinity : (k.at ?? (k.end ===
 const byEnd = (a: End, b: End) => endTime(b) - endTime(a) || RANKED.indexOf(b.end) - RANKED.indexOf(a.end) || a.end.localeCompare(b.end)
 
 /**
- * THE state of an order, from every confirmed report and what the book has: the
- * most that any shows as filled, at that report's price and time, and the first
- * end (`byEnd`), unless it worked after that.
+ * THE state of an order, from every confirmed report and what the book has (`was`):
+ * the most that any shows as filled, at that report's price and time, and the first
+ * end (`byEnd`). An end stays, also when it is dated before a report that it works.
+ * Only the list takes back what it said itself, as the server has settled it then:
+ * by a report that is not known to be older, and while no action says it still.
  */
-function combined(reports: readonly Known[]): Known {
+function combined(list?: Known, was?: Known, acted: readonly Known[] = []): Known {
+  const reports = [list, was, ...acted].filter((k) => k !== undefined)
   const { filled, price, averaged, filledAt, order } = reports.reduce((a, b) => (got(b) > got(a) + QTY_EPS || (got(b) >= got(a) - QTY_EPS && a.price === undefined && b.price !== undefined) ? b : a))
-  const worked = Math.max(0, ...reports.map((k) => k.worked ?? 0)) || undefined
-  const all = reports.flatMap((k) => k.ends ?? (k.end ? [{ end: k.end }] : [])).sort(byEnd)
-  const ends = all.filter((k, i) => i === all.findIndex((x) => x.end === k.end && !x.at === !k.at)).map((k) => ({ ...k, why: k.why ?? all.find((x) => x.end === k.end && x.why)?.why }))
-  const last = ends.find((k) => k.end === 'Filled' || !(k.at! < worked!))
-  return { filled, price, averaged, filledAt, ...last, ends, worked, order: order ?? reports.find((k) => k.order)?.order }
+  const had: End[] = was?.ends ?? (was?.end ? [{ end: was.end }] : [])
+  const stays = (k: End) => !k.listed || k.end === 'Filled' || k.end === list!.end || acted.some((a) => a.end === k.end) || (list!.end ? byEnd(list as End, k) < 0 : !(k.at! < list!.at!))
+  const all = [...(!list || had.some((k) => k.listed && list.at! < k.at!) ? had : had.filter(stays)), ...[list, ...acted].flatMap((k) => k?.ends ?? [])].sort(byEnd)
+  const ends = all.filter((k, i) => i === all.findIndex((x) => x.end === k.end && !x.at === !k.at)).map((k) => {
+    const same = all.filter((x) => x.end === k.end)
+    return { ...k, why: k.why ?? same.find((x) => x.why)?.why, listed: same.some((x) => x.listed) || undefined }
+  })
+  return { filled, price, averaged, filledAt, ...ends[0], ends, order: order ?? reports.find((k) => k.order)?.order }
 }
 
 const asOrder = (id: string, accountNumber: string, { order, filled, end }: Known) =>
@@ -199,7 +203,7 @@ export interface News {
 export function follow(book: NewsBook, { accountNumber, orders }: AccountSnapshot, now: number): boolean {
   if (!accountNumber || book.since[accountNumber] !== undefined) return false
   book.since[accountNumber] = now
-  for (const o of orders) book.orders[keyOf(o)] = combined([listed(o)])
+  for (const o of orders) book.orders[keyOf(o)] = combined(listed(o))
   return true
 }
 
@@ -234,9 +238,8 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
       const was = old(Date.parse(before?.receivedAt ?? '')) ? undefined : before
       const list = order && !isUnconfirmed(order) ? listed(withKnownEffect(order, intents)) : undefined
       const acted = intents.flatMap((i) => (i.gone || i.accountNumber !== accountNumber || old(i.updatedAt) ? [] : (i.broker?.orders ?? []).filter((x) => x.id === id && !isUnconfirmed(x)).map((x) => reported(x))))
-      const reports = [list, was, ...acted.sort((a, b) => (a.filledAt ?? 0) - (b.filledAt ?? 0))].filter((k) => k !== undefined)
-      if (!reports.length) return
-      const is: Known = { ...combined(reports), receivedAt, gone: order ? undefined : (was?.gone ?? now) }
+      if (!list && !was && !acted.length) return
+      const is: Known = { ...combined(list, was, acted.sort((a, b) => (a.filledAt ?? 0) - (b.filledAt ?? 0))), receivedAt, gone: order ? undefined : (was?.gone ?? now) }
       const { end, price } = is
       const said = was?.said ?? was
       const o = asOrder(id, accountNumber, is)
@@ -259,11 +262,11 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
         if (waits && left > 0) {
           held.set(key, from)
           wait = Math.min(wait || left, left)
-          is.said = { filled: said?.filled ?? 0, end: said?.end, price: said?.price }
+          is.said = { filled: said?.filled ?? 0, end: said?.end, price: said?.price, why: said?.why }
         } else if (end || !said?.filled) tell(more || end !== 'Expired')
         else refresh()
       } else if (price !== undefined && said?.price !== undefined && price !== said.price) tell(false, ` · price corrected, was ${priceText(said.price)}`)
-      else if (end !== said?.end || price !== said?.price) refresh()
+      else if (end !== said?.end || price !== said?.price || is.why !== said?.why) refresh()
       if (!is.said) held.delete(key)
       if (JSON.stringify(is) === JSON.stringify(before)) return
       book.orders[key] = is

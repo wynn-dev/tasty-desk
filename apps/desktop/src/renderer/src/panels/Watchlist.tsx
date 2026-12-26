@@ -5,6 +5,7 @@ import { applyEdit, mergeImported, NAME_MAX, newListError, renamedTo, type Watch
 import { bare, closeItem, columnMenu, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
 import {
+  canvasHeight,
   COLOR_CELL,
   COLOR_DOWN,
   COLOR_MUTED,
@@ -14,6 +15,7 @@ import {
   getGridTheme,
   GRID_FLASH_MS,
   headText,
+  onDensity,
   snapH,
   tryGetNumericAtlas,
   type NumericAtlas
@@ -925,7 +927,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
     const resize = () => {
       const w = Math.max(1, scrollEl.clientWidth)
-      const h = Math.max(1, scrollEl.clientHeight)
+      const h = canvasHeight(scrollEl)
       const ratio = window.devicePixelRatio || 1
       if (w === width && h === height && ratio === dpr) return
       dpr = ratio
@@ -1200,6 +1202,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     window.addEventListener('keydown', onEscape, true)
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
+    const offDensity = onDensity(resize)
     resize()
     reveal()
 
@@ -1226,6 +1229,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       canvas.removeEventListener('contextmenu', onContextMenu)
       unbind()
       ro.disconnect()
+      offDensity()
     }
   }, [items, params.link, current?.name, look, sortKey])
 

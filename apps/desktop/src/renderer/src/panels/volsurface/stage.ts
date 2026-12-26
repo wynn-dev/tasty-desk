@@ -1,3 +1,4 @@
+import { onDensity } from '../../components/canvasGrid'
 import { bindCanvasPress } from '../../components/canvasPress'
 import { lookBox } from '../../look'
 import { windowVisibleBox } from '../../store/app'
@@ -49,7 +50,8 @@ export class Stage {
     this.host = canvas.parentElement!
     ;(canvas as unknown as { __stage: Stage }).__stage = this
 
-    const ro = new ResizeObserver(() => this.resize() && this.shown && this.drawNow())
+    const size = () => this.resize() && this.shown && this.drawNow()
+    const ro = new ResizeObserver(size)
     ro.observe(this.host)
     const io = new IntersectionObserver((e) => {
       this.onScreen = e[e.length - 1].isIntersecting
@@ -60,6 +62,7 @@ export class Stage {
     document.addEventListener('visibilitychange', onVisible)
     this.cleanup.push(
       () => ro.disconnect(),
+      onDensity(size),
       () => io.disconnect(),
       () => document.removeEventListener('visibilitychange', onVisible),
       windowVisibleBox.subscribe(onVisible),
@@ -134,7 +137,8 @@ export class Stage {
     const quoted = (p: { key: string; strike?: number } | undefined): PointRef | undefined => (p?.strike === undefined ? undefined : { key: p.key, strike: p.strike })
     let last: { x: number; y: number } | undefined
     on('pointerdown', (e) => {
-      if (e.button !== 0 || !e.isPrimary) return
+      // with Control held, a Mac's click is a right-click: its menu gets the drag and the release
+      if (e.button !== 0 || e.ctrlKey || !e.isPrimary) return
       c.setPointerCapture(e.pointerId)
       this.down = { x: e.offsetX, y: e.offsetY, moved: false, id: e.pointerId }
       last = { x: e.offsetX, y: e.offsetY }

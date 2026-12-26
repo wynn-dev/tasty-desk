@@ -3,12 +3,19 @@ import { useLayoutEffect, useRef, type ComponentProps } from 'react'
 /** The fade grows with the first pixels of what is hidden, up to this. */
 const FADE_W = 24
 
-/** Tells `.side-scroll` how wide to fade each side: a row that hides nothing has no mask to pay for. */
+/**
+ * Tells `.side-scroll` how wide to fade each side, and how far from the edge: beyond a chosen cell pinned there, which
+ * stays whole. A row that hides nothing has no mask to pay for.
+ */
 function markCuts(row: HTMLElement) {
   // a pixel is a divider under the clipped edge, or rounding
   const [left, right] = [row.scrollLeft, row.scrollWidth - row.clientWidth - row.scrollLeft].map((px) => (px <= 1 ? 0 : Math.min(FADE_W, px)))
+  const on = row.querySelector('.on')
+  const [box, cell] = [row.getBoundingClientRect(), on && getComputedStyle(on).position === 'sticky' ? on.getBoundingClientRect() : undefined]
   row.style.setProperty('--cut-left', `${left}px`)
   row.style.setProperty('--cut-right', `${right}px`)
+  row.style.setProperty('--pin-left', `${left && cell && cell.left - box.left < 1 ? cell.width : 0}px`)
+  row.style.setProperty('--pin-right', `${right && cell && box.right - cell.right < 1 ? cell.width : 0}px`)
   row.toggleAttribute('data-cut', left + right > 0)
 }
 
@@ -61,6 +68,7 @@ export function SideScroll({ chosen, className = '', ...props }: ComponentProps<
       el.style.position = ''
       const box = row.getBoundingClientRect()
       if (on.left < box.left + FADE_W || on.right > box.right - FADE_W) row.scrollLeft += (on.left + on.right - box.left - box.right) / 2
+      markCuts(row)
     }
     // It also calls back once when it starts, before the next paint.
     const ro = new ResizeObserver(show)

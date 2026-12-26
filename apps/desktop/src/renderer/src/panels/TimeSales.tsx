@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { instrumentTypeOfSymbol, nameOfSymbol } from '@shared/symbols'
 import { bare, copyItem, fillNew, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
-import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
+import { canvasHeight, COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, onDensity, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { atMenuPlace, menuPlace, openMenu } from '../components/ContextMenu'
 import { fmtPrice, fmtTimeET, priceDecimals } from '../format'
@@ -47,6 +47,8 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const spacerRef = useRef<HTMLDivElement>(null)
   const scheduleRef = useRef<() => void>(() => {})
+  /** Reads where the list is scrolled to: the browser does not always tell. */
+  const readPlace = useRef<() => void>(() => {})
   /** What is on the screen: the newest prints and scroll come a frame later. */
   const drawn = useRef<{ rows: readonly Print[]; top: number }>({ rows: [], top: 0 })
   /** the print the arrow keys are on, for the menu key: not its place, as new ones move it down */
@@ -66,6 +68,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     tape.current!.release()
     setFresh(undefined)
     if (scrollRef.current) scrollRef.current.scrollTop = 0
+    readPlace.current()
     scheduleRef.current()
   }
 
@@ -250,7 +253,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
 
     const resize = () => {
       const width = Math.max(1, scrollEl.clientWidth)
-      const height = Math.max(1, scrollEl.clientHeight)
+      const height = canvasHeight(scrollEl)
       const ratio = window.devicePixelRatio || 1
       if (width === w && height === h && ratio === dpr) return
       dpr = ratio
@@ -261,6 +264,12 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       canvas.height = Math.round(h * dpr)
       canvas.style.width = `${w}px`
       canvas.style.height = `${h}px`
+      // Behind another tab the browser takes the list back to the top, and tells nobody. Who was reading goes on there.
+      if (scrollEl.clientHeight) {
+        fit(tape.current!.shown.length)
+        if (tape.current!.reading) scrollEl.scrollTop = scrollTop
+        onScroll()
+      }
       // Setting the size cleared the canvas: draw now, not a frame later, so resizing never blinks.
       if (raf) cancelAnimationFrame(raf)
       paint()
@@ -280,6 +289,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       }
       schedule()
     }
+    readPlace.current = onScroll
 
     // For the tests: a canvas has no text to read.
     ;(canvas as unknown as Record<string, unknown>).__tape = {
@@ -293,7 +303,9 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       return i
     }
     /** Marks print `i`, or the nearest there is (without one: the first that is all in view), and scrolls until all of it is in view. */
-    const markKey = (i = Math.ceil(scrollTop / ROW_H)) => {
+    const markKey = (i?: number) => {
+      resize() // the panel can have come to the front this very moment: measured by its old size, no row is in view
+      i ??= Math.ceil(scrollTop / ROW_H)
       const { shown } = tape.current!
       i = Math.max(0, Math.min(shown.length - 1, i))
       fit(shown.length) // also those not painted yet
@@ -338,6 +350,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
+    const offDensity = onDensity(resize)
     resize()
 
     return () => {
@@ -349,6 +362,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       scrollEl.removeEventListener('blur', schedule)
       canvas.removeEventListener('pointermove', onPointer)
       ro.disconnect()
+      offDensity()
     }
   }, [hasRows, look])
 

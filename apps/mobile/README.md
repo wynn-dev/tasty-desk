@@ -217,7 +217,7 @@ See [docs/PERFORMANCE.md](docs/PERFORMANCE.md):
 `one.config.ts` sets:
 
 - the name Tasty Desk, bundle id `dev.wynn.tastydesk` and team `G6U9X94K54`;
-- version 0.2.5, iOS 18+, iPhone and iPad, every orientation, dark by default;
+- version 0.2.6, iOS 18+, iPhone and iPad, every orientation, dark by default;
 - the icon from `assets/icon.png` (1024 px, full bleed, opaque; made from `assets/icon-ios.svg`) and a launch-screen mark;
 - the Face ID, camera and local-network usage strings;
 - `ITSAppUsesNonExemptEncryption = false`;

@@ -1,6 +1,6 @@
 {
   "name": "@tasty-desk/server",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "type": "module",
   "description": "Tasty Desk server (tdsrv): owns the tastytrade session and streams to paired clients",

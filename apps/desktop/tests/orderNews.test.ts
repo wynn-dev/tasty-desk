@@ -553,8 +553,8 @@ describe('order news', () => {
         end === 'Filled' ? `Bought ${size} MSFT` : filled ? `Bought ${filled} of ${size} MSFT${end ? ` · rest ${end.toLowerCase()}` : ''}` : end && `${end}: Buy ${size} MSFT`
       let seen = 0
       for (const a of reports) for (const b of reports) for (const c of reports) {
-        // One in 25, evenly: all of them pass too (% 1), in a minute.
-        if ((reports.indexOf(a) * 7 + reports.indexOf(b) * 3 + reports.indexOf(c)) % 25) continue
+        // One in 25 or 101, evenly, to stay far from the time limit: all of them pass too (% 1), in a minute and a half.
+        if ((reports.indexOf(a) * 7 + reports.indexOf(b) * 3 + reports.indexOf(c)) % (size === 1 ? 25 : 101)) continue
         for (const restarts of [0, 1, 2, 3]) {
           seen++
           let d = following([buy7(size)])

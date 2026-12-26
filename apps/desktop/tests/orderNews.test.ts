@@ -317,7 +317,7 @@ describe('order news', () => {
     d.at([stop([], { status: 'Cancelled' })])
     expect(d.at([stop([], { status: 'Cancelled' })], [], EXPLAIN_MS).calls).toEqual(['Cancelled: Sell 100 MSFT · stop 492.50'])
     // from before the cancel, and late
-    expect(d.at([stop([[60, 492.1]])]).calls).toEqual(['Sold 60 of 100 MSFT at 492.10 · stop'])
+    expect(d.at([stop([[60, 492.1]], { updatedAt: T0 })]).calls).toEqual(['Sold 60 of 100 MSFT at 492.10 · stop'])
     const ended = stop([[60, 492.1]], { status: 'Cancelled' })
     d.at([ended])
     expect(d.at([ended], [], EXPLAIN_MS).calls).toEqual([])
@@ -331,6 +331,52 @@ describe('order news', () => {
     }
     expect(f.at([stop([[100, 492.1]], { status: 'Filled' })]).calls).toEqual([])
     expect(f.line()).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+  })
+
+  it('corrects how an order ended by a newer report, and by no older one, listed or not', () => {
+    const end = (status: Order['status'], updatedAt: number, fills: [number, number][] = []) => stop(fills, { status, updatedAt, rejectReason: status === 'Rejected' ? 'Exchange closed' : undefined })
+    const saw = (status: string, updatedAt: number, filledQuantity = 0) => intent({ operation: 'place', broker: { orderId: '7', orders: [{ id: '7', status, filledQuantity, quantity: 100, updatedAt, rejectReason: status === 'Rejected' ? 'Exchange closed' : undefined }] } })
+    const rejected = 'Rejected: Sell 100 MSFT · stop 492.50 · Exchange closed'
+    for (const listed of [true, false]) {
+      const say = (d: ReturnType<typeof desk>, status: Order['status'], at: number) => {
+        const see = () => (listed ? d.at([end(status, at)], [], EXPLAIN_MS) : d.at([], [saw(status!, at)], EXPLAIN_MS)).calls
+        return [...see(), ...see()]
+      }
+      const d = following([stop([])])
+      expect(say(d, 'Cancelled', T0 + 5000)).toEqual(['Cancelled: Sell 100 MSFT · stop 492.50'])
+      // settled as rejected, with the same time or a later one
+      expect(say(d, 'Rejected', T0 + 5000)).toEqual([rejected])
+      expect(say(d, 'Cancelled', T0 + 4000)).toEqual([])
+      expect(d.line()).toEqual([rejected])
+    }
+    // what filled stays, whatever the end is corrected to
+    const part = following([stop([])])
+    part.at([end('Cancelled', T0 + 5000, [[40, 492.1]])])
+    expect(part.at([end('Rejected', T0 + 6000, [[40, 492.1]])]).calls).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest rejected · Exchange closed'])
+    part.at([end('Cancelled', T0 + 7000)])
+    expect(part.at([end('Cancelled', T0 + 7000)], [], EXPLAIN_MS).calls).toEqual([])
+    expect(part.line()).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest rejected · Exchange closed'])
+    // it works after all
+    const back = following([stop([])])
+    back.at([end('Cancelled', T0 + 5000)])
+    back.at([end('Cancelled', T0 + 5000)], [], EXPLAIN_MS)
+    back.at([end('Live', T0 + 6000)])
+    expect(back.line()).toEqual(['Live: Sell 100 MSFT · stop 492.50'])
+  })
+
+  it('tells once that a spread it had as cancelled filled in part, without guessing which legs', () => {
+    const vertical = (status: Order['status']) => order('7', { underlying: 'SPY', price: 1.2, priceEffect: 'Credit', status, legs: [leg('Sell to Open', SPY('P', 600), 2, [], 'Equity Option'), leg('Buy to Open', SPY('P', 590), 2, [], 'Equity Option')] })
+    const own = (status: string, filledQuantity: number, patch: object = {}) => intent({ operation: 'cancel', targetOrderId: '7', outcome: 'settled', broker: { orders: [{ id: '7', status, filledQuantity, quantity: 4, updatedAt: T0 + 5000, ...patch }] } })
+    let d = following([vertical('Live')])
+    d.at([vertical('Cancelled')], [own('Cancelled', 0)])
+    expect(d.at([], [own('Cancelled', 0)], EXPLAIN_MS).calls).toEqual([])
+    expect(d.at([], [own('Cancelled', 2)]).calls).toEqual(['Order #7 partly filled · rest cancelled'])
+    d = desk(JSON.parse(JSON.stringify(d.book)))
+    for (const filled of [2, 0, 2]) expect(d.at([], [own('Cancelled', filled)], EXPLAIN_MS)).toMatchObject({ calls: [], changed: false })
+    expect(d.line()).toEqual(['Order #7 partly filled · rest cancelled'])
+    expect(d.at([], [own('Rejected', 2, { rejectReason: 'Exchange closed', updatedAt: T0 + 6000 })]).calls).toEqual(['Order #7 partly filled · rest rejected · Exchange closed'])
+    expect(d.at([], [own('Filled', 4)]).calls).toEqual(['Sold 2 SPY 12/19/26 590/600P vertical'])
+    expect(d.at([], [own('Filled', 4)])).toMatchObject({ calls: [], changed: false })
   })
 
   it('takes an order number given out again for another order', () => {

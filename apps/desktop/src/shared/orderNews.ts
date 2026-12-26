@@ -109,7 +109,7 @@ const byEnd = (a: End, b: End) => endTime(b) - endTime(a) || RANKED.indexOf(b.en
  * THE state of an order, from every confirmed report and what the book has (`was`):
  * the most that any shows as filled, at that report's price and time, and the first
  * end (`byEnd`). An end stays, also when it is dated before a report that it works.
- * Only who said it takes it back, the list or an action, as the server has settled
+ * Who said it takes it back, and the list any by another end, as the server has settled
  * it then: by a report that is not known to be older, and while no other says it still.
  */
 function combined(list?: Known, was?: Known, acted: readonly Known[] = []): Known {
@@ -117,7 +117,7 @@ function combined(list?: Known, was?: Known, acted: readonly Known[] = []): Know
   const { filled, price, averaged, filledAt, order } = reports.reduce((a, b) => (got(b) > got(a) + QTY_EPS || (got(b) >= got(a) - QTY_EPS && a.price === undefined && b.price !== undefined) ? b : a))
   const had: End[] = was?.ends ?? (was?.end ? [{ end: was.end }] : [])
   const now = [list, ...acted].filter((k) => k !== undefined)
-  const said = (k: End, r: Known) => !!k.by?.includes(r.by![0])
+  const said = (k: End, r: Known) => (r === list && !!r.end) || !!k.by?.includes(r.by![0])
   const takesBack = (r: Known, k: End) => said(k, r) && k.end !== 'Filled' && k.end !== r.end && (r.end ? byEnd(r as End, k) > 0 : k.at! < r.at!) && !had.some((x) => said(x, r) && r.at! < x.at!)
   const all = [...had.filter((k) => !now.some((r) => takesBack(r, k))), ...now.flatMap((r) => r.ends!)].sort(byEnd)
   const ends = all.filter((k, i) => i === all.findIndex((x) => x.end === k.end && !x.at === !k.at)).map((k) => {

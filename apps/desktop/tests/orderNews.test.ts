@@ -478,7 +478,7 @@ describe('order news', () => {
     }
   })
 
-  it('has the end that an action corrected itself, but keeps a rejection while another action says it, and when that is gone', () => {
+  it('has the end that an action corrected itself, and that the list has once no action says another', () => {
     const says = (id: string, status: string, filled = 0) => saw7(id, 2, status, filled, T0 + 5000)
     const cancelled = (fills: [number, number][] = []) => buy7(2, { status: 'Cancelled', updatedAt: T0 + 5000 }, fills)
     // the list never had the rejection
@@ -488,11 +488,20 @@ describe('order news', () => {
     d.at([cancelled()], [says('place', 'Cancelled')])
     expect(d.at([cancelled()], [says('place', 'Cancelled')], EXPLAIN_MS).calls).toEqual(['Cancelled: Buy 2 MSFT · limit 480.00'])
     expect(d.at([cancelled([[1, 480]])], [says('place', 'Cancelled', 1)]).calls).toEqual(['Bought 1 of 2 MSFT at 480.00 · rest cancelled'])
-    // two actions disagree
+    // two actions disagree: a rejection stays, also when its action is gone, until the list has another end
+    const rejected = 'Rejected: Buy 2 MSFT · limit 480.00 · Exchange closed'
     d = following([buy7(2)])
     d.at([], [says('place', 'Rejected'), says('cancel', 'Rejected')])
-    for (const seen of [[says('place', 'Rejected'), says('cancel', 'Cancelled')], [says('cancel', 'Cancelled')]]) expect(d.at([cancelled()], seen, EXPLAIN_MS).calls).toEqual([])
-    expect(d.line()).toEqual(['Rejected: Buy 2 MSFT · limit 480.00 · Exchange closed'])
+    for (const seen of [[says('place', 'Rejected'), says('cancel', 'Cancelled')], [says('cancel', 'Cancelled')]]) expect(d.at([], seen, EXPLAIN_MS).calls).toEqual([])
+    expect(d.line()).toEqual([rejected])
+    // an old action that still says it is not there after a restart, whether the list had the rejection too or not
+    for (const list of [buy7(2), buy7(2, { status: 'Rejected', updatedAt: T0 + 5000, rejectReason: 'Exchange closed' })]) {
+      d = following([buy7(2)])
+      expect(d.at([list], [says('place', 'Rejected')]).calls).toEqual([rejected])
+      expect(d.at([cancelled()], [says('place', 'Rejected')], EXPLAIN_MS).calls).toEqual([])
+      d = restarted(d)
+      expect(d.at([cancelled([[1, 480]])]).calls).toEqual(['Bought 1 of 2 MSFT at 480.00 · rest cancelled'])
+    }
   })
 
   it('adds the reason to the line when the list has it after the action, and does not call again', () => {
@@ -521,11 +530,12 @@ describe('order news', () => {
         let ends: Report[] = []
         const said: Record<string, Set<string>> = { Cancelled: new Set(), Rejected: new Set() }
         for (const [i, r] of all.entries()) {
-          // who said an end takes it back, unless another action still says it or it had a later one itself
-          if (!ends.some((e) => said[e.status].has(r.from) && older(r, e)))
+          // who said an end takes it back, and the list any by another end, unless another action still says it or it had a later one itself
+          const over = (status: string) => said[status].has(r.from) || (r.from === 'list' && r.status !== 'Live')
+          if (!ends.some((e) => over(e.status) && older(r, e)))
             for (const status of ['Cancelled', 'Rejected']) {
               const last = ends.filter((e) => e.status === status)
-              if (status === r.status || !said[status].has(r.from) || !last.length || !(r.status === 'Live' ? last.every((e) => older(e, r)) : status === 'Rejected' || last.every((e) => older(e, r)))) continue
+              if (status === r.status || !over(status) || !last.length || !(r.status === 'Live' ? last.every((e) => older(e, r)) : status === 'Rejected' || last.every((e) => older(e, r)))) continue
               const still = ['cancel', 'place'].filter((from) => from !== r.from).flatMap((from) => all.slice(0, i).filter((x) => x.from === from).slice(-1)).filter((x) => x.status === status)
               ends = [...ends.filter((e) => e.status !== status), ...still]
               said[status] = new Set(still.map((x) => x.from))
@@ -536,8 +546,8 @@ describe('order news', () => {
         }
         const cancelled = ends.filter((r) => r.status === 'Cancelled')
         const rejected = ends.filter((r) => r.status === 'Rejected')
-        const over = rejected.length && rejected.every((r) => cancelled.some((c) => older(r, c)))
-        return { filled, end: rejected.length && !over ? 'Rejected' : cancelled.length ? 'Cancelled' : undefined }
+        const past = rejected.length && rejected.every((r) => cancelled.some((c) => older(r, c)))
+        return { filled, end: rejected.length && !past ? 'Rejected' : cancelled.length ? 'Cancelled' : undefined }
       }
       const words = ({ filled, end }: ReturnType<typeof truth>) =>
         end === 'Filled' ? `Bought ${size} MSFT` : filled ? `Bought ${filled} of ${size} MSFT${end ? ` · rest ${end.toLowerCase()}` : ''}` : end && `${end}: Buy ${size} MSFT`

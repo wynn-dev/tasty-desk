@@ -41,6 +41,9 @@ describe('importing tastytrade watchlists', () => {
     expect(newListError(remote, 'Energy')).toBeNull()
     expect(newListError(remote, '  ')).toMatch(/Enter a name/)
     expect(newListError(remote, ' tech ')).toMatch(/already have a list named “Tech”/)
+    // renamed, it may keep its own name in other letters
+    expect(newListError(remote, 'TECH', 'Tech')).toBeNull()
+    expect(newListError(remote, 'futures', 'Tech')).toMatch(/“Futures”/)
   })
 })
 
@@ -64,7 +67,10 @@ describe('lists shared with other devices', () => {
     for (const e of [
       { op: 'add', list: 'Main', item },
       { op: 'add', list: 'Gone', item },
+      { op: 'add', list: 'Main', item, above: ['Gone', 'SPY'] },
       { op: 'remove', list: 'Main', symbol: 'SPY' },
+      { op: 'move', list: 'Main', symbol: 'SPY', anchor: 'QQQ', after: true },
+      { op: 'rename', list: 'Main', to: 'Mine' },
       { op: 'create', list: 'New' },
       { op: 'delete', list: 'Main' },
       { op: 'import', lists: [list('Main', 'IWM')] }
@@ -153,5 +159,18 @@ describe('watchlist columns', () => {
     expect(chosen(206, 'last', 'chg', 'bid', 'ask')).toBe('sym,last,chg,act')
     // the last one keeps its place beside a slimmer remove button
     expect(chosen(145, 'vol')).toBe('sym,vol,act')
+  })
+})
+
+describe('a sorted column', () => {
+  const text: TextWidths = { sym: 46, last: 42, chg: 36, pct: 47, bid: 42, ask: 42, vol: 42, high: 42, low: 42 }
+  it('stays in a panel too narrow for the others, and any width still fits', () => {
+    for (const keep of ['vol', 'low', 'chg', 'ask'] as const)
+      for (let width = 145; width <= 900; width++) {
+        const cols = layoutCols(width, text, 6, undefined, keep)
+        expect(cols.map((c) => c.id), `${keep} at ${width}`).toContain(keep)
+        expect(cols.reduce((n, c) => n + c.w, 0)).toBeLessThanOrEqual(width)
+      }
+    expect(layoutCols(260, text, 6, undefined, 'sym')).toEqual(layoutCols(260, text))
   })
 })

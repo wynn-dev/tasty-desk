@@ -387,6 +387,8 @@ const ICONS: Record<string, string> = {
   moveback: 'M7.5 4.5v4h4M7.5 8.5L13 3M11 9.5V13H3V5h2.5',
   putback: 'M9.5 3v3.5H13M6.5 13V9.5H3M9.5 6.5L13 3M6.5 9.5L3 13',
   trash: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5',
+  import: 'M8 2.5v7M5 7l3 3 3-3M3 10v3.5h10V10',
+  pencil: 'M3 13l.7-3L11 2.7 13.3 5 6 12.3zM9.5 4.2l2.3 2.3',
   chevron: 'M4 6l4 4 4-4',
   check: 'M3.5 8.5l3 3 6-7',
   stop: 'M4 4h8v8H4z',

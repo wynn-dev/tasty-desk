@@ -3108,6 +3108,56 @@ body:has(.app.locked) .modal-backdrop {
   width: 120px;
   max-width: 100%;
 }
+.wl:focus {
+  outline: none;
+}
+/* naming a list takes the line's other fields away: the rows below stay where they are */
+.wl .new-list ~ * {
+  display: none;
+}
+/* over its heading, which the canvas draws and the pointer clicks */
+.wl-head {
+  all: unset;
+  position: absolute;
+  top: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.wl-head:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+/* over the rows, so that none moves when it comes or goes */
+.wl-pill {
+  position: absolute;
+  bottom: 10px;
+  left: 8px;
+  right: 8px;
+  z-index: 3;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.wl-pill > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.3);
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.wl-pill button {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
 .panel-note {
   flex: none;
   padding: 4px 8px;

@@ -2,9 +2,13 @@ import type { WatchItem, Watchlist } from './types'
 
 /** One change to the lists. Made again on the newest lists when another device got there first, so making it twice is the same as once. */
 export type WatchlistEdit =
-  | { op: 'add'; list: string; item: WatchItem }
+  /** `above`: put back below the first of these that is still there, and on top without any; else it goes last */
+  | { op: 'add'; list: string; item: WatchItem; above?: string[] }
   | { op: 'remove'; list: string; symbol: string }
+  /** next to `anchor`, wherever that is by then: the iPhone app's rule too, so two devices end up with the same order */
+  | { op: 'move'; list: string; symbol: string; anchor: string; after: boolean }
   | { op: 'create'; list: string }
+  | { op: 'rename'; list: string; to: string }
   | { op: 'delete'; list: string }
   /** the owner's tastytrade lists */
   | { op: 'import'; lists: Watchlist[] }
@@ -19,7 +23,7 @@ export interface WatchlistsView {
 }
 
 /** The longest list name the server takes. */
-const NAME_MAX = 64
+export const NAME_MAX = 64
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
@@ -86,20 +90,40 @@ export function applyEdit(lists: Watchlist[], e: WatchlistEdit): Watchlist[] {
     case 'add':
       // The list may be gone by now (deleted on another device): the symbol is kept, and brings it back.
       if (!at) return [...lists, { name: e.list, items: [e.item] }]
-      return at.items.some((i) => i.symbol === e.item.symbol) ? lists : items([...at.items, e.item])
+      if (at.items.some((i) => i.symbol === e.item.symbol)) return lists
+      if (e.above) {
+        const next = at.items.slice()
+        // -1 + 1: on top
+        next.splice(next.findIndex((i) => i.symbol === e.above!.find((s) => at.items.some((x) => x.symbol === s))) + 1, 0, e.item)
+        return items(next)
+      }
+      return items([...at.items, e.item])
     case 'remove':
       return at?.items.some((i) => i.symbol === e.symbol) ? items(at.items.filter((i) => i.symbol !== e.symbol)) : lists
+    case 'move': {
+      const moved = at?.items.find((i) => i.symbol === e.symbol)
+      if (!at || !moved || e.symbol === e.anchor) return lists
+      const next = at.items.filter((i) => i !== moved)
+      const target = next.findIndex((i) => i.symbol === e.anchor)
+      if (target < 0) return lists
+      next.splice(target + Number(e.after), 0, moved)
+      return next.every((x, i) => x === at.items[i]) ? lists : items(next)
+    }
     case 'create':
       return lists.some((l) => same(l.name, e.list)) ? lists : [...lists, { name: e.list, items: [] }]
+    case 'rename':
+      // A name another device took meanwhile is the server's to refuse: never two lists in one.
+      return at && e.to !== e.list ? lists.map((l) => (l === at ? { ...l, name: e.to } : l)) : lists
     case 'delete':
       return at ? lists.filter((l) => l !== at) : lists
   }
 }
 
-/** This computer's own lists after `e`: what is removed goes from them too; the rest is for the server's lists alone. */
+/** This computer's own lists after `e`: what is removed or renamed is so in them too; the rest is for the server's lists alone. */
 export function editOwn(own: Watchlist[], e: WatchlistEdit): Watchlist[] {
   if (e.op === 'delete') return own.filter((l) => !same(l.name, e.list))
   if (e.op === 'remove') return own.map((l) => (same(l.name, e.list) ? { ...l, items: l.items.filter((i) => i.symbol !== e.symbol) } : l))
+  if (e.op === 'rename') return own.map((l) => (same(l.name, e.list) ? { ...l, name: e.to } : l))
   return own
 }
 
@@ -111,9 +135,9 @@ export function renamedTo(before: Watchlist[], after: Watchlist[], name: string)
   return was && after.find((l) => !before.some((b) => b.name === l.name) && symbols(l) === symbols(was))?.name
 }
 
-/** Why `name` can't be a new list's name, or null when it can. */
-export function newListError(lists: Watchlist[], name: string): string | null {
+/** Why `name` can't be the name of a new list, or of the one called `from`; null when it can. */
+export function newListError(lists: Watchlist[], name: string, from?: string): string | null {
   if (!name.trim()) return 'Enter a name for the list.'
-  const twin = lists.find((l) => same(l.name, name))
+  const twin = lists.find((l) => l.name !== from && same(l.name, name))
   return twin ? `You already have a list named “${twin.name}”.` : null
 }

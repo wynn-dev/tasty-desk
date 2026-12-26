@@ -33,6 +33,12 @@ import type { OrderResult } from './results'
 import type { DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
+/** The symbol of every link group, and which group's pick this answers when it was made in the window it goes to. */
+export interface LinkUpdate {
+  links: LinkState
+  answers?: LinkColor
+}
+
 /** invoke() channels: renderer -> main request/response */
 export const IPC = {
   init: 'win:init',
@@ -294,7 +300,7 @@ export interface TastyApi {
   on(evt: 'timesales', cb: (p: TimeSaleUpdate) => void): () => void
   on(evt: 'account', cb: (p: AccountSnapshot) => void): () => void
   on(evt: 'status', cb: (p: ConnectionStatus) => void): () => void
-  on(evt: 'link', cb: (p: LinkState) => void): () => void
+  on(evt: 'link', cb: (p: LinkUpdate) => void): () => void
   on(evt: 'linkPick', cb: (color: LinkColor) => void): () => void
   on(evt: 'stage', cb: (p: StagedOrder) => void): () => void
   on(evt: 'stageTaken', cb: (id: string) => void): () => void

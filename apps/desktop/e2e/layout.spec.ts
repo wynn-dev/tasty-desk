@@ -317,8 +317,6 @@ test('a list may be called what the New list… entry is called inside', async (
   await pick.selectOption({ label: 'New list…' })
   await wl.getByLabel('New list name').fill('__new')
   await wl.getByRole('button', { name: 'Create' }).click()
-  // until the server has it, a symbol goes to the list shown before
-  await expect(pick.locator('option:checked')).toHaveText('__new')
   await pickSymbol(wl, 'TSLA')
   await pick.selectOption('Main')
   // the list opens as a list

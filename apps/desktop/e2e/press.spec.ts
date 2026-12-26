@@ -562,6 +562,49 @@ test('ticket: up and down in the price box step it like the buttons beside it, a
   await onlySent(page, [])
 })
 
+test('watchlist: every press of up and down counts while the app is busy, and two windows end on the same symbol', async () => {
+  const page = await open({ quick: true })
+  const other = a.app.waitForEvent('window')
+  await page.evaluate(() => window.tasty.popout({ component: 'watchlist', params: { link: 'red' } }, 200, 200))
+  const two = await other
+  const rows = (p: Page) => panel(p, 'watchlist').locator('canvas.grid-canvas')
+  const symbol = (p: Page, row: number) => rows(p).evaluate((el: any, row) => el.__grid?.getRow(row)?.symbol as string | undefined, row)
+  await expect.poll(() => symbol(page, 9)).toBeTruthy()
+  await expect.poll(() => symbol(two, 9)).toBeTruthy()
+  // The main process takes 300 ms to tell a window about a pick.
+  await a.app.evaluate(({ BrowserWindow }) => {
+    for (const { webContents } of BrowserWindow.getAllWindows()) {
+      const send = webContents.send.bind(webContents)
+      webContents.send = (channel, ...args) => (channel === 'link:update' ? void setTimeout(send, 300, channel, structuredClone(args[0])) : send(channel, ...args))
+    }
+  })
+  const chart = panel(page, 'chart').locator('.symbol-input input')
+  const linked = () => page.evaluate(async () => (await window.tasty.linkState()).red?.symbol)
+  const box = (await rows(page).boundingBox())!
+  await page.mouse.click(box.x + 20, box.y + 24 + 11)
+  await page.keyboard.press('ArrowDown', { delay: 50 })
+  for (let i = 0; i < 7; i++) {
+    await page.waitForTimeout(50)
+    await page.keyboard.press('ArrowDown')
+  }
+  await expect(chart).toHaveValue((await symbol(page, 8))!)
+  await page.waitForTimeout(600) // every answer is in, and none took a pick back
+  await expect(chart).toHaveValue((await symbol(page, 8))!)
+  expect(await linked()).toBe(await symbol(page, 8))
+
+  // Each window picks before it hears of the other's pick: the later one holds in both.
+  const place = (await rows(two).boundingBox())!
+  await two.mouse.click(place.x + 20, place.y + 24 + 11)
+  await page.keyboard.press('ArrowUp')
+  await page.waitForTimeout(600)
+  const last = await linked()
+  await expect(chart).toHaveValue(last!)
+  await two.bringToFront()
+  await two.keyboard.press('ArrowDown')
+  const names = await rows(two).evaluate((el: any) => Array.from({ length: el.__grid.rowCount() }, (_, i) => el.__grid.getRow(i).symbol as string))
+  await expect(chart).toHaveValue(names[names.indexOf(last!) + 1]!)
+})
+
 test('watchlist: up and down pick the next row for the linked panels, only while the list has the focus', async () => {
   const page = await open({ quick: true })
   await msftTicket(page)

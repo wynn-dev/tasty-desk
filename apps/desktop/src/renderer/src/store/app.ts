@@ -3,6 +3,7 @@ import { workingOrders } from '@tasty-desk/core/replaced'
 import type { AlertsView } from '@shared/alerts'
 import type { Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { LinkUpdate } from '@shared/ipc'
 import type { OrderResult } from '@shared/results'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
@@ -156,7 +157,7 @@ export async function initAppStores() {
   tasty.on('settings', afterSnapshot((s) => settingsBox.set(s)))
   tasty.on('look', afterSnapshot(showLook))
   tasty.on('account', afterSnapshot(putAccount))
-  tasty.on('link', afterSnapshot((l) => linkBox.set({ ...l })))
+  tasty.on('link', afterSnapshot(takeLinks))
   tasty.on('stage', (o) => {
     const taken = [...stageListeners].map((cb) => cb(o)).includes(true)
     if (taken && o.id) tasty.stageTaken(o.id)
@@ -276,9 +277,20 @@ export function startPick(color: LinkColor): () => boolean {
   return () => picks[color] === mine
 }
 
+/** This window's picks per link group that the main process has not answered yet. */
+const unanswered: Partial<Record<LinkColor, number>> = {}
+
+/** What every window shows. A group picked in here since keeps that pick: these links are older, and the answer to it comes after. */
+function takeLinks({ links, answers }: LinkUpdate) {
+  if (answers && unanswered[answers]) unanswered[answers]--
+  const newer = Object.entries(linkBox.get()).filter(([color]) => unanswered[color as LinkColor])
+  linkBox.set({ ...links, ...Object.fromEntries(newer) })
+}
+
 export function setLinked(color: LinkColor, inst: Instrument) {
   if (color === 'none') return
   startPick(color)
+  unanswered[color] = (unanswered[color] ?? 0) + 1
   linkBox.set({ ...linkBox.get(), [color]: inst })
   tasty.setLink(color, inst)
 }

@@ -49,6 +49,8 @@ export const SHORTCUTS: ShortcutGroup[] = [
       ['⇧F10', 'Open the right-click menu'],
       [keyText(MENU_KEYS.closeTab), 'Close the tab'],
       [keyText(MENU_KEYS.reopen), 'Reopen what was closed last'],
+      [keyText(MENU_KEYS.undo), 'Undo in the chart or watchlist'],
+      [keyText(MENU_KEYS.redo), 'Redo it'],
       ...PANEL_KEYS.map(([, name], i): [string, string] => [`⌘${i + 1}`, name])
     ]
   },
@@ -88,8 +90,6 @@ export const SHORTCUTS: ShortcutGroup[] = [
       ['← →', 'Scroll'],
       ['↑ ↓', 'Zoom'],
       ['end', 'Back to the latest bar'],
-      [keyText(MENU_KEYS.undo), 'Take back a drawing'],
-      [keyText(MENU_KEYS.redo), 'Redo it'],
       ['⌥A', 'Price alert at the crosshair'],
       ['⌥H', 'Horizontal line at the crosshair'],
       ['⌥J', 'Horizontal ray at the crosshair'],
@@ -118,6 +118,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
     title: 'Watchlist',
     rows: [
       ['↑ ↓', 'Pick the row above or below'],
+      ['⌥↑ ⌥↓', 'Move the picked symbol, in your own order'],
       ['⌘C', 'Copy the picked row']
     ]
   },

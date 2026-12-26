@@ -5,7 +5,7 @@ import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, powerMonitor
 import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, OrdersToShow, StartupMark, StartupTimes } from '@shared/desktop'
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
-import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
+import { EVT, IPC, SEND, type CancelPlan, type LinkUpdate } from '@shared/ipc'
 import { asLook, lookOf } from '@shared/looks'
 import { ofFirst, type NewsItem } from '@shared/orderNews'
 import { MENU_KEYS, PANEL_KEYS } from '@shared/shortcuts'
@@ -1110,7 +1110,8 @@ function registerIpc() {
   ipcMain.on(SEND.linkSet, (e, color: LinkColor, inst: Instrument) => {
     if (reloading.has(e.sender) || color === 'none') return
     linkState[color] = inst
-    broadcast(EVT.link, linkState)
+    broadcast(EVT.link, { links: linkState } satisfies LinkUpdate, e.sender.id)
+    e.sender.send(EVT.link, { links: linkState, answers: color } satisfies LinkUpdate)
     cache.touch()
   })
   ipcMain.on(SEND.linkPick, (e, color: LinkColor) => {

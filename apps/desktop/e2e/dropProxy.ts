@@ -3,13 +3,14 @@ import type { SimServer } from '../scripts/sim-server.mjs'
 
 /**
  * A TCP proxy in front of the simulator server that can lose traffic, so an
- * order request reaches the server (or not) and its answer never comes back.
+ * order request reaches the server (or not) and its answer never comes back, or late.
  */
 export async function dropProxy(server: SimServer) {
   const target = new URL(server.url)
   const live = new Set<Socket>()
   let mode: 'pass' | 'lose-answers' | 'lose-requests' = 'pass'
   let refuse = false
+  let late = 0
   const proxy = createServer((inn) => {
     if (refuse) return void inn.destroy()
     const out = connect(Number(target.port), target.hostname)
@@ -23,7 +24,11 @@ export async function dropProxy(server: SimServer) {
       out.write(Buffer.from(first.toString('latin1').replace(/^host: .*$/im, `Host: ${target.host}`), 'latin1'))
       inn.on('data', (d) => mode !== 'lose-requests' && out.write(d))
     })
-    out.on('data', (d) => mode === 'pass' && inn.write(d))
+    out.on('data', (d) => {
+      if (mode !== 'pass') return
+      if (late) setTimeout(() => inn.write(d), late)
+      else inn.write(d)
+    })
   })
   await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r))
   const url = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`
@@ -35,6 +40,8 @@ export async function dropProxy(server: SimServer) {
       return { TASTY_DESK_PAIR: link.toString() }
     },
     lose: (what: 'answers' | 'requests') => void (mode = `lose-${what}`),
+    /** from now on every answer takes this long */
+    slow: (ms: number) => void (late = ms),
     /** cut every connection and refuse new ones */
     cut() {
       refuse = true

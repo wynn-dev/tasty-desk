@@ -52,16 +52,18 @@ export function normalizeWatchlistColumns(saved: unknown): WatchlistColumnId[] {
 const DROP: ColId[][] = [['high', 'low'], ['vol'], ['chg'], ['bid', 'ask'], ['pct'], ['last']]
 const DROP_WITHOUT_PCT: ColId[][] = [['high', 'low'], ['vol'], ['bid', 'ask'], ['chg'], ['last']]
 
-/** Columns for a grid `width`: each one holds its widest text plus a gutter, or is not shown at all. All of them wait for a comfortable width; a choice shows whatever has room. */
-export function layoutCols(width: number, text: TextWidths, padX = 6, chosen?: readonly WatchlistColumnId[]): ColSpec[] {
+/** Columns for a grid `width`: each one holds its widest text plus a gutter, or is not shown at all. All of them wait for a comfortable width; a choice shows whatever has room. `keep`, the one the list is sorted by, stays longest. */
+export function layoutCols(width: number, text: TextWidths, padX = 6, chosen?: readonly WatchlistColumnId[], keep?: ColId): ColSpec[] {
   const min = (id: Exclude<ColId, 'act'>) => Math.ceil(id === 'sym' ? Math.min(text.sym, MAX_SYM_W) : text[id]) + padX * 2
   const avail = Math.max(0, width - ACT_W)
   const all = !chosen || chosen.length === WATCHLIST_COLUMNS.length
-  const wanted = COLS.filter((c) => (all ? width > (c.from ?? 0) : c.id === 'sym' || chosen.includes(c.id)))
+  const wanted = COLS.filter((c) => (all ? c.id === keep || width > (c.from ?? 0) : c.id === 'sym' || chosen.includes(c.id)))
   let shown = wanted
   const need = () => shown.reduce((a, c) => a + min(c.id), 0)
   const gone: ColId[][] = []
-  for (const ids of !chosen || chosen.includes('pct') ? DROP : DROP_WITHOUT_PCT) {
+  let order = !chosen || chosen.includes('pct') ? DROP : DROP_WITHOUT_PCT
+  if (keep && keep !== 'sym') order = [...order.map((ids) => ids.filter((id) => id !== keep)), [keep]]
+  for (const ids of order) {
     const left = shown.filter((c) => !ids.includes(c.id))
     // the remove button slims down before the last number goes
     if (need() <= (left.length === 1 ? width - ACT_MIN_W : avail)) break

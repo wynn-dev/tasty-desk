@@ -2,7 +2,7 @@ import pkg from '../package.json'
 
 /**
  * Set only by the build of the update test (`--define`, see
- * scripts/try-update.ts): it plays another version, looks at its own releases
+ * scripts/tryUpdate.ts): it plays another version, looks at its own releases
  * and trusts its own key. A release is built without it, and nothing can
  * change these three in a program once it is built.
  */

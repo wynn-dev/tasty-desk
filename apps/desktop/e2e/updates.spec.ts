@@ -173,7 +173,7 @@ test('an order on its way is asked about, and is not sent once the restart began
     return window.tasty.preview({ accountNumber: boot.account.selected!, clientRequestId: crypto.randomUUID(), operation: 'place', order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] } } as any)
   })
   expect(intent.outcome).toBe('reviewed')
-  await page.evaluate((i) => void window.tasty.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }).catch(() => {}), intent)
+  await page.evaluate((i) => void (window as any).tasty.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }).catch(() => {}), intent)
   await item().click()
   await box().getByRole('button', { name: 'Update', exact: true }).click()
   await expect(box()).toContainText('An order, change or cancel is being sent.')

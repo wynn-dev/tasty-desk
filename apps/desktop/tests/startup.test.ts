@@ -17,6 +17,7 @@ vi.mock('../src/renderer/src/api', () => ({
     intents: async () => [],
     agentStatus,
     updateAgent,
+    setDraft: () => {},
     init: async () => {
       for (const event of ['status', 'settings', 'account', 'lock', 'freshness', 'userState']) {
         expect(events.listenerCount(event), event).toBe(1)

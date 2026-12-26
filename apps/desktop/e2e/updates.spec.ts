@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions } from './app'
 
 // Updating the app from a release page of the test's own, up to what macOS would be given. Which release counts, and what is refused: tests/updates.test.ts.
@@ -36,9 +36,11 @@ async function release() {
   source = JSON.stringify({ releases: `${base}/releases`, key: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') })
 }
 const open = async (opts: LaunchOptions = {}) => {
-  a = await launch({ ...opts, env: { TASTY_DESK_TEST_UPDATES: source } })
+  a = await launch({ ...opts, env: { TASTY_DESK_TEST_UPDATES: source, ...opts.env } })
   await expectConnected(a.page)
 }
+/** Once it went: as the version it was to install. */
+const reopen = () => open({ server: a.server, home: a.home, env: { TASTY_DESK_TEST_VERSION: newest as string } })
 const item = () => a.page.locator('.statusbar').getByRole('button', { name: 'Update', exact: true })
 const box = () => a.page.getByRole('dialog', { name: 'Updates' })
 const choose = () => a.app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('update')!.click())
@@ -74,8 +76,27 @@ test('found by itself: one quiet item, its box, and a restart that keeps the des
   await expect(panel(await opened, 'orders')).toBeAttached()
   await item().click()
   await gone(() => box().getByRole('button', { name: 'Update', exact: true }).click())
-  await open({ server: a.server, home: a.home })
+  await reopen()
   await expect.poll(() => a.app.windows().length).toBe(2)
+  // in whichever window: nothing is said of a failed install
+  expect((await a.page.evaluate(() => window.tasty.init())).boot.update).toMatchObject({ version: '99.0.1', step: 'idle' })
+  for (const w of a.app.windows()) await expect(w.getByRole('dialog', { name: 'Updates' })).toHaveCount(0)
+})
+
+test('a restart that did not bring the new version says so, once, with what to do', async () => {
+  newest = '99.0.1'
+  await release()
+  await open()
+  await choose()
+  await gone(() => box().getByRole('button', { name: 'Update', exact: true }).click())
+  await open({ server: a.server, home: a.home })
+  await expect(box()).toContainText(/1\.0\.0 → 99\.0\.1/)
+  await expect(box()).toContainText('macOS did not install the new version. The old one runs, with everything as it was. Try again, or install the new version by hand from its release page.')
+  await box().getByRole('button', { name: 'Try again' }).click()
+  await expect(box()).toContainText('Ready.')
+  await a.close({ keepHome: true, keepServer: true })
+  await open({ server: a.server, home: a.home })
+  await expect(box()).toHaveCount(0)
 })
 
 test('the menu answers, and one setting turns looking by itself off', async () => {
@@ -141,10 +162,11 @@ test('unsent input in a ticket or in Orders is asked about first, and nothing is
   await item().click()
   await press('Update')
   await gone(() => press('Restart anyway'))
-  await open({ server: a.server, home: a.home })
+  await reopen()
   await expect.poll(orders).toEqual(before)
 
   // so is a price being changed in Orders
+  newest = '99.0.2'
   await choose()
   await expect(box()).toContainText('Ready.')
   await a.page.keyboard.press('Escape')
@@ -181,6 +203,92 @@ test('an order on its way is asked about, and is not sent once the restart began
   await box().getByRole('button', { name: 'Update', exact: true }).click()
   await expect(box()).toContainText('An order, change or cancel is being sent.')
   await gone(() => box().getByRole('button', { name: 'Restart anyway' }).click())
-  await open({ server: a.server, home: a.home })
+  await reopen()
+  expect(await a.page.evaluate(async () => JSON.stringify((await window.tasty.init()).boot.account.orders))).not.toContain('AAPL')
+})
+
+test('input that only one window holds counts in every window', async () => {
+  newest = '99.0.1'
+  await release()
+  await open()
+  const { page } = a
+  await choose()
+  await expect(box()).toContainText('Ready.')
+  await page.keyboard.press('Escape')
+  const asks = async (from: Page) => expect(await from.evaluate(() => window.tasty.restartToUpdate([]))).toEqual(['draft'])
+  const opened = a.app.waitForEvent('window')
+  await page.evaluate(() => window.tasty.popout({ component: 'orders', params: { link: 'none' } }, 200, 200))
+  const other = await opened
+  await expect(panel(other, 'orders')).toBeAttached()
+
+  // an order line dragged on the chart, and its review
+  await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] })
+  const first = () => page.evaluate(async () => (await window.tasty.init()).boot.account.orders[0]?.id)
+  await expect.poll(first).toBeTruthy()
+  const id = await first()
+  const chart = panel(page, 'chart')
+  await pickSymbol(chart, 'AAPL')
+  const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
+  await expect(async () => {
+    await chart.locator('.chart-canvas').evaluate((el, id) => (el as any).__engine.opts.onOrderDrag(id, 1.5, [id]), id)
+    await expect(dialog.locator('.frozen-change')).toBeVisible({ timeout: 2000 })
+  }).toPass({ timeout: 20_000 })
+  await asks(other)
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Keep' }).click()
+
+  // a symbol typed in a ticket that follows nothing
+  const ticket = panel(page, 'ticket')
+  await ticket.getByRole('button', { name: /^Link group/ }).click()
+  await ticket.getByRole('button', { name: 'none', exact: true }).click()
+  await expect(ticket.getByRole('button', { name: 'Link group none' })).toBeVisible()
+  await pickSymbol(ticket, 'AAPL')
+  await asks(other)
+})
+
+test('an order that waits for the server is not sent once the restart began, even if the server is back', async () => {
+  newest = '99.0.1'
+  await release()
+  await open()
+  const { page } = a
+  await choose()
+  await expect(box()).toContainText('Ready.')
+  // the server is not connected to tastytrade: the send is tried again and again
+  await a.app.evaluate(async () => {
+    const t = (globalThis as any).__tastyTest
+    const c = t.client()
+    const call = c.call.bind(c)
+    const RpcError = await call('no.such.method', {}).catch((e: Error) => e.constructor)
+    Object.assign(t, { down: true, tried: 0, out: 0 })
+    c.call = async (method: string, ...rest: unknown[]) => {
+      if (method === 'orders.submit' && t.down) {
+        t.tried++
+        throw new RpcError('not_connected', 'Not connected to tastytrade')
+      }
+      if (method === 'orders.submit') t.out++
+      return call(method, ...rest)
+    }
+  })
+  await page.evaluate(async () => {
+    const { boot } = await window.tasty.init()
+    const i = await window.tasty.preview({ accountNumber: boot.account.selected!, clientRequestId: crypto.randomUUID(), operation: 'place', order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] } } as any)
+    void window.tasty.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, undefined as any).catch(() => {})
+  })
+  const count = (what: 'tried' | 'out') => a.app.evaluate((_e, w) => (globalThis as any).__tastyTest[w] as number, what)
+  await expect.poll(() => count('tried')).toBeGreaterThan(1)
+  await box().getByRole('button', { name: 'Update', exact: true }).click()
+  await expect(box()).toContainText('An order, change or cancel is being sent. What has not gone out yet will not be sent')
+  // a window slow to close, and the connection comes back meanwhile
+  await a.app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].once('close', (e) => {
+      e.preventDefault()
+      ;(globalThis as any).__tastyTest.down = false
+    })
+  })
+  await box().getByRole('button', { name: 'Restart anyway' }).click()
+  await page.waitForTimeout(3000)
+  expect(await count('out')).toBe(0)
+  await gone(() => a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()))
+  await reopen()
   expect(await a.page.evaluate(async () => JSON.stringify((await window.tasty.init()).boot.account.orders))).not.toContain('AAPL')
 })

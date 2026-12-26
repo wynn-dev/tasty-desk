@@ -49,7 +49,7 @@ export function updateSource(): UpdateSource | undefined {
 /** 1.2.3 as numbers. Anything else, such as `edge` or 1.2.3-rc.1, is no finished version. */
 const numbers = (version: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number)
 
-function isNewer(a: string, b: string): boolean {
+export function isNewer(a: string, b: string): boolean {
   const [x, y] = [numbers(a), numbers(b)]
   if (!x || !y) return false
   const at = x.findIndex((n, i) => n !== y[i])
@@ -62,11 +62,11 @@ export interface Release {
   name: string
   zip: string
   size: number
-  list?: string
-  signature?: string
+  list: string
+  signature: string
 }
 
-/** The highest finished release above `current` that has a Mac app for `arch`. One without (server only) is nothing new. */
+/** The highest finished release above `current` that has a Mac app for `arch`. One without (server only), or without its signed list, is nothing new. */
 export function pickRelease(releases: unknown, current: string, arch: string): Release | undefined {
   if (!Array.isArray(releases)) throw new UpdateError('github', 'no list of releases')
   let best: Release | undefined
@@ -76,8 +76,9 @@ export function pickRelease(releases: unknown, current: string, arch: string): R
     if (!isNewer(version, best?.version ?? current)) continue
     const name = `Tasty-Desk-${version}-${arch}.zip`
     const asset = (n: string) => r.assets?.find((a: { name?: string; state?: string }) => a.name === n && a.state === 'uploaded')
-    const zip = asset(name)
-    if (zip) best = { version, name, zip: zip.browser_download_url, size: zip.size, list: asset('SHA256SUMS')?.browser_download_url, signature: asset('SHA256SUMS.sig')?.browser_download_url }
+    const [zip, list, signature] = [asset(name), asset('SHA256SUMS'), asset('SHA256SUMS.sig')]
+    // one of them missing: not all of it is published yet
+    if (zip && list && signature) best = { version, name, zip: zip.browser_download_url, size: zip.size, list: list.browser_download_url, signature: signature.browser_download_url }
   }
   return best
 }
@@ -130,6 +131,8 @@ export interface UpdaterDeps {
   arch: string
   source: UpdateSource | undefined
   auto: boolean
+  /** the version that a restart was to bring, and did not */
+  kept?: string
   changed(state: UpdateState): void
   fetch(url: string, init: RequestInit): Promise<Response>
   obstacle(size: number): UpdateFail | undefined
@@ -149,6 +152,10 @@ export class Updater {
 
   constructor(private d: UpdaterDeps) {
     this.state = { version: d.version, auto: d.auto, step: d.source ? 'idle' : 'never' }
+    if (!d.source || !d.kept) return
+    this.state = { ...this.state, step: 'failed', fail: 'kept', next: d.kept }
+    // what is said of it stays for now
+    this.nextAt = Date.now() + CHECK_EVERY_MS
   }
 
   start() {
@@ -193,7 +200,6 @@ export class Updater {
       if (!this.asked && this.refused.has(found.version)) throw new UpdateError('refused')
       const why = this.d.obstacle(found.size)
       if (why) throw new UpdateError(why)
-      if (!found.list || !found.signature) throw new UpdateError('refused', 'its list is not signed')
       const read = async (r: Response) => Buffer.from(await r.arrayBuffer())
       const hash = listedHash(await this.get(found.list, LIST_TIMEOUT_MS, read), await this.get(found.signature, LIST_TIMEOUT_MS, read), found.name, key)
 

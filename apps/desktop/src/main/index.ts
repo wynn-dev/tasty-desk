@@ -49,7 +49,7 @@ import { debuggerRequested, startupPairingLink } from './release'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
 import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, type SentAction } from './uncertain'
-import { systemUpdates, Updater, updateSource, type UpdaterDeps } from './updates'
+import { isNewer, systemUpdates, Updater, updateSource, type UpdaterDeps } from './updates'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -638,6 +638,7 @@ async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Prom
     }
     const beforeRetry = () => {
       grant.assertValid()
+      assertStaying()
       // of a list whose Stop was pressed: this one may have gone out before
       if (givenUp.has(i.id)) throw new Error('Stopped.')
     }
@@ -675,6 +676,8 @@ const assertStaying = () => {
 }
 
 let updates: Updater
+/** the first window says that the restart did not bring the new version */
+let tellKept = false
 let installUpdate = () => autoUpdater.quitAndInstall()
 
 function restartToUpdate(accepted: RestartHold[]): RestartHold[] {
@@ -686,6 +689,7 @@ function restartToUpdate(accepted: RestartHold[]): RestartHold[] {
   const open = holds.filter((h) => !accepted.includes(h))
   if (open.length) return open
   restarting = true
+  store.setInstalling(updates.state.next)
   // It closes the windows before it quits: they are saved as they are now.
   windows.setQuitting()
   installUpdate()
@@ -849,10 +853,7 @@ function offlineAgentStatus(): AgentStatus {
 
 function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEvent, ...args: A) => R | Promise<R>) {
   ipcMain.handle(channel, async (e, ...args) => {
-    if (channel === IPC.init) {
-      reloading.delete(e.sender)
-      drafts.delete(e.sender)
-    }
+    if (channel === IPC.init) reloading.delete(e.sender)
     else if (reloading.has(e.sender)) throw new Error('The server changed.')
     return fn(e, ...(args as A))
   })
@@ -878,6 +879,7 @@ function bootState(): BootState {
     news: news.state(),
     unsaved: store.unsaved,
     update: updates.state,
+    showUpdate: false,
     testHooks: testHooksEnabled()
   }
 }
@@ -892,7 +894,11 @@ async function selectAccount(acct: string) {
 }
 
 function registerIpc() {
-  handle(IPC.init, (e): DesktopInit => ({ ...windows.initFor(e.sender.id), boot: bootState() }))
+  handle(IPC.init, (e): DesktopInit => {
+    const showUpdate = tellKept
+    tellKept = false
+    return { ...windows.initFor(e.sender.id), boot: { ...bootState(), showUpdate } }
+  })
   ipcMain.on(IPC.saveLayout, (e, layout: unknown) => {
     windows.saveLayout(e.sender.id, layout)
     const panels = (layout as { panels?: Record<string, unknown> } | null)?.panels
@@ -1292,12 +1298,12 @@ function setupUpdates() {
   let version = app.getVersion()
   if (testHooksEnabled()) {
     // unpackaged, it has none
-    version = '1.0.0'
+    version = process.env.TASTY_DESK_TEST_VERSION ?? '1.0.0'
     // Squirrel takes only a signed app: e2e sees what it would be given, and quits as it does.
     system = { ...system, obstacle: () => undefined, stage: async (zip) => void stagedInTests.push(readFileSync(zip, 'utf8')) }
     installUpdate = () => {
+      app.once('window-all-closed', () => app.quit())
       for (const w of BrowserWindow.getAllWindows()) w.close()
-      app.quit()
     }
   } else if (source) {
     // after Restart, with the windows gone: open again as the version there is
@@ -1307,7 +1313,11 @@ function setupUpdates() {
       app.quit()
     })
   }
-  updates = new Updater({ version, arch: process.arch, source, auto: store.autoUpdate, changed: (s) => broadcast(EVT.update, s), ...system })
+  // after Restart, yet still the old version: macOS did not install it
+  const kept = store.installing && isNewer(store.installing, version) ? store.installing : undefined
+  store.setInstalling(undefined)
+  tellKept = !!kept
+  updates = new Updater({ version, arch: process.arch, source, auto: store.autoUpdate, kept, changed: (s) => broadcast(EVT.update, s), ...system })
 }
 
 // The menu is shared by every window, just like the app lock.

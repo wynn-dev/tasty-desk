@@ -1,19 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { HOLD_WORDS, releasePage, updateWords, type RestartHold } from '@shared/update'
 import { tasty } from '../api'
-import { useLock, useUpdate } from '../store/app'
-import { Box } from '../store/box'
+import { updateOpenBox, useLock, useUpdate } from '../store/app'
 import { place } from './Alerts'
 import { cleanError, Icon } from './common'
 
-const openBox = new Box(false)
-
 /** In the status bar, only once a newer version can be installed. */
 export function UpdateButton() {
-  const open = openBox.use()
+  const open = updateOpenBox.use()
   if (useUpdate()?.step !== 'ready') return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title="A newer version is ready" onClick={() => openBox.set(!open)}>
+    <button className="update-btn" data-updates aria-expanded={open} title="A newer version is ready" onClick={() => updateOpenBox.set(!open)}>
       Update
     </button>
   )
@@ -21,12 +18,11 @@ export function UpdateButton() {
 
 /** What there is to update, opened from the status bar or with Check for Updates… */
 export function Updates() {
-  const open = openBox.use()
+  const open = updateOpenBox.use()
   const locked = useLock()?.locked
-  useEffect(() => tasty.on('showUpdate', () => openBox.set(true)), [])
-  useEffect(() => {
-    if (locked) openBox.set(false)
-  }, [locked])
+  useEffect(() => tasty.on('showUpdate', () => updateOpenBox.set(true)), [])
+  // locking closes it; what is to be said at the start waits for the unlock
+  useEffect(() => (locked ? undefined : () => updateOpenBox.set(false)), [locked])
   return open && !locked ? <UpdateBox /> : null
 }
 
@@ -37,7 +33,7 @@ function UpdateBox() {
   const [holds, setHolds] = useState<RestartHold[]>([])
   const [restarting, setRestarting] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const close = () => openBox.set(false)
+  const close = () => updateOpenBox.set(false)
 
   useLayoutEffect(() => {
     const back = document.activeElement as HTMLElement | null

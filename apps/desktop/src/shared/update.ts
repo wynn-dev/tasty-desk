@@ -1,7 +1,7 @@
 // What the app says about its own updates. Decided and done in main/updates.ts.
 
 /** Why an update did not come. */
-export type UpdateFail = 'offline' | 'github' | 'space' | 'place' | 'rights' | 'refused' | 'install'
+export type UpdateFail = 'offline' | 'github' | 'space' | 'place' | 'rights' | 'refused' | 'install' | 'kept'
 
 export interface UpdateState {
   /** the version that runs */
@@ -29,7 +29,8 @@ const FAILED: Record<UpdateFail, [what: string, next: string]> = {
   place: ['Tasty Desk cannot replace itself where it is.', 'Quit it, drag Tasty Desk to the Applications folder and open it from there.'],
   rights: ['Your Mac account may not replace Tasty Desk.', 'Ask someone who administers this Mac to install the new version.'],
   refused: ['The new version was refused.', 'It is not exactly what was released for Tasty Desk. Nothing was installed. Do not install it by hand either; try again later.'],
-  install: ['macOS could not prepare the update.', 'Try again, or install the new version by hand from its release page.']
+  install: ['macOS could not prepare the update.', 'Try again, or install the new version by hand from its release page.'],
+  kept: ['macOS did not install the new version.', 'The old one runs, with everything as it was. Try again, or install the new version by hand from its release page.']
 }
 
 /** What each state says: first what is, then what comes of it or what to do. */
@@ -57,5 +58,5 @@ export function updateWords(s: UpdateState): [is: string, next: string] {
 export const HOLD_WORDS: Record<RestartHold, string> = {
   sending: 'An order, change or cancel is being sent. What has not gone out yet will not be sent, and nothing is sent twice. What came of the rest is looked up after the restart.',
   unsaved: 'An order action could not be saved to disk: after a restart, Tasty Desk has lost track of it. Check Orders and free up disk space first.',
-  draft: 'An order ticket, or a price being changed in Orders, has input that was not sent. A restart clears it.'
+  draft: 'An order ticket, or a price being changed in Orders or on the chart, has input that was not sent. A restart clears it.'
 }

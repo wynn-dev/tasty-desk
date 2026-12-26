@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
+import { EVT } from '../src/shared/ipc'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions } from './app'
 import { updateProxy } from './updateProxy'
 
@@ -39,7 +40,7 @@ async function release() {
     const name = `Tasty-Desk-${newest}-${process.arch}.zip`
     const zip = `Tasty Desk ${newest}`
     const list = Buffer.from(`# Tasty Desk ${newest}\n${createHash('sha256').update(zip).digest('hex')}  ${name}\n`)
-    const files: Record<string, string | Buffer> = { [name]: changed ? `${zip}!` : zip, SHA256SUMS: list, 'SHA256SUMS.sig': sign(null, list, privateKey).toString('base64') }
+    const files: Record<string, string | Buffer> = { [name]: changed ? `${zip}!` : zip, 'tdsrv-linux-x64': 'server', SHA256SUMS: list, 'SHA256SUMS.sig': sign(null, list, privateKey).toString('base64') }
     if (q.url !== '/releases') return void Promise.resolve(q.url!.endsWith('.zip') && zipHeld).then(() => r.end(files[q.url!.slice(1)]))
     r.end(JSON.stringify(newest ? [{ tag_name: `v${newest}`, draft: false, prerelease: false, assets: Object.keys(files).map((name) => ({ name, state: 'uploaded', size: 20, browser_download_url: `${base}/${name}` })) }] : []))
   })
@@ -267,8 +268,18 @@ test('input that only one window holds counts in every window', async () => {
     await expect(dialog.locator('.frozen-change')).toBeVisible({ timeout: 2000 })
   }).toPass({ timeout: 20_000 })
   await asks(other)
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: 'Keep' }).click()
+  await expect(dialog.getByRole('button', { name: /^Change to / })).toBeEnabled()
+
+  // An update expires the review even when the working order itself has not changed.
+  const reviewId = await dialog.locator('.frozen-change').getAttribute('data-intent')
+  const review = await page.evaluate(async (id) => (await window.tasty.intents()).find((i) => i.id === id)!, reviewId)
+  expect(review.outcome).toBe('reviewed')
+  await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), {
+    channel: EVT.intent, data: { ...review, outcome: 'expired', review: 'expired', updatedAt: review.updatedAt + 1 }
+  })
+  await expect(dialog).toHaveCount(0)
+  await expect(chart.locator('.chart-notice')).toContainText('expired')
+  expect(await page.evaluate(async () => (await window.tasty.init()).boot.account.orders[0]?.price)).toBe(1)
 
   // two orders on one line, dragged: the price waits for which of them
   await placeOrder(page, { orderType: 'Limit', timeInForce: 'GTC', price: 1, priceEffect: 'Debit', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] })
@@ -521,6 +532,20 @@ test('an order that is tried again is asked about before the server is updated, 
   const orders = () => a.page.evaluate(async () => JSON.stringify((await window.tasty.init()).boot.account.orders))
   await expect.poll(orders).toContain('MSFT')
   expect(await orders()).not.toContain('AAPL')
+})
+
+test('turning automatic updates off during a download keeps the available version in sight', async () => {
+  newest = '99.0.1'
+  let come = () => {}
+  zipHeld = new Promise((done) => (come = done))
+  await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  await box().getByRole('checkbox', { name: 'Update automatically' }).uncheck()
+  come()
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
+  expect(await staged()).toEqual([])
 })
 
 test('the server waits for the app’s download, which stays in sight', async () => {
@@ -776,10 +801,12 @@ test('only the server has something newer: it is updated, and the app stays open
 })
 
 test('an older server has a command to copy, and a device that may only look no button', async () => {
-  newest = null
+  newest = '0.2.7'
   let server = await openWith('0.2.6', null)
   await choose()
-  await expect(half('Server')).toContainText('0.2.6')
+  await expect(half('Server')).toContainText('0.2.6 → 0.2.7')
+  await expect(half('Server').getByRole('link', { name: /custom config or data folder/ })).toHaveAttribute('href', 'https://github.com/wynn-dev/tasty-desk#one-time-upgrade-for-a-user-service')
+  await expect(button('Copy')).toBeVisible()
   expect(server.asked).toEqual([])
   await a.close()
   await server.stop()

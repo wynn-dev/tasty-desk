@@ -36,7 +36,7 @@ import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '
 import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
 import { lookBox, useLook } from '../look'
-import { putIntent, setLinked, testHooks, useAccount, useAlerts, useDraft, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
+import { putIntent, setLinked, testHooks, useAccount, useAlerts, useDraft, useIntents, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
 import { useInstruments } from '../store/instruments'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
@@ -639,6 +639,19 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   // The confirmation is about the reviewed intent: its own price, account and environment (H13).
   const reviewedChange = pending && review?.for === pending ? review.intent : undefined
   const pendingLive = reviewedChange ? reviewedChange.env === 'production' : live
+  // A server update can expire a review early without changing the order.
+  const intents = useIntents()
+  const expired = reviewedChange && intents.get(reviewedChange.id)?.outcome === 'expired'
+  useEffect(() => {
+    if (!reviewedChange || busy) return
+    const expire = () => {
+      keep()
+      setNotice('The price change review expired. Nothing was sent. Drag the line again to review a new price.')
+    }
+    if (expired) return expire()
+    const timer = setTimeout(expire, reviewedChange.expiresAt - Date.now())
+    return () => clearTimeout(timer)
+  }, [reviewedChange, expired, busy, engine])
 
   return (
     <div className="panel chart-panel" ref={panelRef}>

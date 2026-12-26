@@ -234,8 +234,6 @@ export interface TestHooks {
   startup(): { launchedAt: number; marks: Record<string, number> }
   lockNow(): void
   resume(): void
-  /** a shortcut is moving the keyboard, and keys are dropped */
-  keysHeld(): boolean
 }
 
 /** A second device on the same server (think: the phone), speaking the protocol directly. */

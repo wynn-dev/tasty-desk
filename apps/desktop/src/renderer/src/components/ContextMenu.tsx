@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal, flushSync } from 'react-dom'
+import { LEAVING } from '@shared/shortcuts'
 import { Box } from '../store/box'
 import { rowCells, rowsText } from '../tableText'
 
@@ -237,6 +238,14 @@ function openByKeys() {
   }
 }
 
+const MAC = /Mac/.test(navigator.userAgent)
+/** One of the menu bar's shortcuts that go somewhere else. */
+function leaves(e: KeyboardEvent) {
+  if (e.repeat || e.altKey || !(MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return false
+  const key = /^Digit(\d)$/.exec(e.code)?.[1] ?? e.key.toUpperCase()
+  return LEAVING.has(`${e.shiftKey && /[A-Z]/.test(key) ? 'Shift+' : ''}CmdOrCtrl+${key}`)
+}
+
 /** set by the open menu */
 let onMenuKey: ((e: KeyboardEvent) => void) | null = null
 
@@ -254,6 +263,9 @@ window.addEventListener(
       e.preventDefault()
       openByKeys()
     } else if (e.key === 'Tab') tabbed = true
+    // The page gets a shortcut before the menu bar does, and the keys after it before what the menu bar asks. So what
+    // has the keyboard loses it here: the next key is not for the order in the ticket. Also what a closed menu gave it to.
+    if (leaves(e)) window.dispatchEvent(new Event('leave'))
   },
   true
 )

@@ -48,6 +48,15 @@ export function settleFocus() {
   to?.focus({ preventScroll: true })
 }
 
+// A shortcut went somewhere else (ContextMenu.tsx): no overlay gives the focus back to where it was, and a button of one
+// that is open does not keep it.
+window.addEventListener('leave', () => {
+  back = null
+  if (!layers.length || !focused()?.matches('button')) return
+  focused()!.blur()
+  settleFocus()
+})
+
 window.addEventListener(
   'keydown',
   (e) => {

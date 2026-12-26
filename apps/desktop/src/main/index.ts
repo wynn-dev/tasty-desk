@@ -53,7 +53,7 @@ import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, see
 import { systemUpdates, Updater, updateSource, type UpdaterDeps } from './updates'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
-import { WindowManager } from './windows'
+import { bringUp, WindowManager } from './windows'
 
 // Cache compiled code for modules loaded after this point (ws, dynamic imports).
 try {
@@ -278,7 +278,7 @@ async function showOrders(to: OrdersToShow, from?: number) {
   if (showUnlocked) void lock.unlock()
   // An account that cannot be read now stays as it is: its orders are then not found, and Orders opens all the same.
   else if (to.accountNumber !== selected) await selectAccount(to.accountNumber).catch(() => {})
-  bringUp(windows.withPanel('orders', from), EVT.showOrders, to)
+  void bringUpWith(windows.withPanel('orders', from), EVT.showOrders, to)
 }
 
 /** Bring a window to the front with the list of price alerts open. */
@@ -286,16 +286,16 @@ function showAlerts(from?: number) {
   showUnlocked = lock.isLocked ? () => showAlerts() : undefined
   if (showUnlocked) void lock.unlock()
   const all = windows.all()
-  bringUp(all.find((w) => w.webContents.id === from) ?? all.find((w) => w.isFocused()) ?? all[0], EVT.showAlerts)
+  void bringUpWith(all.find((w) => w.webContents.id === from) ?? all.find((w) => w.isFocused()) ?? all[0], EVT.showAlerts)
 }
 
-function bringUp(w: BrowserWindow | undefined, channel: string, payload?: unknown) {
+async function bringUpWith(w: BrowserWindow | undefined, channel: string, payload?: unknown) {
   if (!w) return
-  if (w.isMinimized()) w.restore()
-  w.show()
+  await bringUp(w)
+  if (w.isDestroyed()) return
   w.focus()
   if (process.platform === 'darwin') app.focus({ steal: true })
-  if (!lock.isLocked) windows.moveKeys(w, channel, payload)
+  if (!lock.isLocked) w.webContents.send(channel, payload)
 }
 
 /** The exits `i` lost, as shown everywhere. */
@@ -980,7 +980,6 @@ function registerIpc() {
   handle(IPC.newWindow, () => {
     windows.create(undefined, [{ component: 'watchlist' }])
   })
-  ipcMain.on(SEND.keysMoved, (e, move: unknown) => windows.keysMoved(e.sender.id, move))
   handle(IPC.showPanel, (e, kind: PanelKind, color: LinkColor) => windows.showPanel(e.sender.id, kind, color))
   ipcMain.on(SEND.edit, (e, what: unknown) => {
     if (what === 'cut' || what === 'copy' || what === 'paste') e.sender[what]()
@@ -1343,7 +1342,6 @@ function installTestHooks() {
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
     resume: () => powerMonitor.emit('resume'),
-    keysHeld: () => windows.keysHeld,
     staged: stagedInTests,
     news: { log: news.log, asked: () => news.asked, click: () => news.openMissed() }
   }
@@ -1440,7 +1438,7 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
-        { id: 'newWindow', label: 'New Window', accelerator: MENU_KEYS.newWindow, click: () => !lock.isLocked && windows.newWindow() },
+        { id: 'newWindow', label: 'New Window', accelerator: MENU_KEYS.newWindow, click: () => !lock.isLocked && windows.create(undefined, [{ component: 'watchlist' }]) },
         { id: 'reopen', label: 'Reopen Last Closed', accelerator: MENU_KEYS.reopen, click: () => !lock.isLocked && windows.reopen() },
         { type: 'separator' },
         { id: 'lock', label: 'Lock Tasty Desk', accelerator: MENU_KEYS.lock, click: () => !lock.isLocked && lock.lockNow('manual') },
@@ -1465,10 +1463,10 @@ function buildMenu() {
         ...PANEL_KEYS.map(([kind, label], i): MenuItemConstructorOptions => ({
           label: label.replace('&', '&&'),
           accelerator: `CmdOrCtrl+${i + 1}`,
-          click: (item) => !lock.isLocked && windows.command({ do: 'go', kind }, item.accelerator as string)
+          click: () => !lock.isLocked && windows.command({ do: 'go', kind })
         })),
         { type: 'separator' },
-        { label: 'Order Quantity', accelerator: MENU_KEYS.quantity, click: (item) => !lock.isLocked && windows.command({ do: 'quantity' }, item.accelerator as string) }
+        { label: 'Order Quantity', accelerator: MENU_KEYS.quantity, click: () => !lock.isLocked && windows.command({ do: 'quantity' }) }
       ]
     },
     {
@@ -1479,7 +1477,7 @@ function buildMenu() {
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: MENU_KEYS.shortcuts, click: () => !lock.isLocked && windows.command({ do: 'shortcuts' }, MENU_KEYS.shortcuts) }]
+      submenu: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: MENU_KEYS.shortcuts, click: () => !lock.isLocked && windows.command({ do: 'shortcuts' }) }]
     }
   ]
   const menu = Menu.buildFromTemplate(template)

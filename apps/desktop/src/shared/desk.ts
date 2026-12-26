@@ -24,7 +24,5 @@ export type DeskCommand =
   | { do: 'closeTab' }
   | { do: 'go'; kind: PanelKind }
   | { do: 'quantity' }
-  /** the keyboard goes to another window */
-  | { do: 'leave' }
   | { do: 'shortcuts' }
   | { do: 'put'; panel: PlacedPanel }

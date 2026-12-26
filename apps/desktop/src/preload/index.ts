@@ -30,10 +30,6 @@ if (process.platform === 'darwin') {
   })
 }
 
-// Main keeps keys from this window while a shortcut moves its keyboard. Messages come in order, and the
-// page has done what the ones before this asked.
-ipcRenderer.on(EVT.keysMoved, (_, move: number) => ipcRenderer.send(SEND.keysMoved, move))
-
 const events: Record<string, string> = {
   quotes: EVT.quotes,
   candles: EVT.candles,

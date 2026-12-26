@@ -278,9 +278,19 @@ test('a list that fits its panel does not scroll, at any zoom', async () => {
   }
 })
 
+const asked = () => a.app.evaluate(() => (globalThis as any).__tastyTest.news.asked() as boolean)
+
+test('a Mac is asked for its notifications with the first price alert that is set, not with one that is refused', async () => {
+  const page = await open(0)
+  const set = (price: number) => page.evaluate((price) => (window as any).tasty.addAlert({ symbol: 'MSFT', instrumentType: 'Equity', streamerSymbol: 'MSFT', price }).then(() => true, () => false), price)
+  expect(await set(-1)).toBe(false)
+  expect(await asked()).toBe(false)
+  expect(await set(5000)).toBe(true)
+  expect(await asked()).toBe(true)
+})
+
 test('a Mac is asked for its notifications with the first order that goes out, not before', async () => {
   const page = await open(0)
-  const asked = () => a.app.evaluate(() => (globalThis as any).__tastyTest.news.asked() as boolean)
   expect(await asked()).toBe(false)
   await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] } as any)
   expect(await asked()).toBe(true)

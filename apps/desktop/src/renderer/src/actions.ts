@@ -1,10 +1,11 @@
 import { instrumentTypeOfSymbol, isOption, nameOfSymbol, underlyingSymbol } from '@shared/symbols'
 import type { Instrument, LinkColor, PanelKind, Position, StagedOrder } from '@shared/types'
 import { tasty } from './api'
+import { openAlerts } from './components/Alerts'
 import { cleanError } from './components/common'
-import { notice, openNext, type MenuItem, type MenuView } from './components/ContextMenu'
+import { menuAt, notice, openNext, type MenuItem, type MenuView } from './components/ContextMenu'
 import { fmtQty } from './format'
-import { accountBox, freshnessBox, linkTo, stageOrder, watchlistsBox } from './store/app'
+import { accountBox, alertsBox, freshnessBox, linkTo, stageOrder, watchlistsBox } from './store/app'
 
 // What the right-click menus share. Nothing here sends, changes or cancels an
 // order: the ticket is filled, and what goes out is reviewed there as always.
@@ -102,6 +103,17 @@ export function showItems(link: LinkColor, symbol: string): MenuItem[] {
 }
 
 export const copyItem = (symbol: string): MenuItem => ({ label: isOption(instrumentTypeOfSymbol(symbol)) ? 'Copy option symbol' : 'Copy symbol', act: () => tasty.copyText(symbol) })
+
+/** Opens the list of price alerts for exactly this contract. Nothing without one: an alert can't be on a spread. */
+export const alertItem = (symbol: string | false | undefined): MenuItem | false => !!symbol && { label: 'Price alert…', disabled: alertsBox.get().locked, act: () => void alertOn(symbol) }
+async function alertOn(symbol: string) {
+  const at = menuAt()
+  try {
+    openAlerts(at, await tasty.resolve(symbol))
+  } catch (e) {
+    notice(cleanError(e), at)
+  }
+}
 
 /** Looked up first, as the symbol picker does: what is saved keeps its quote symbol for good, and a panel may not know the right one yet. */
 async function addTo(list: string, { symbol }: Instrument) {

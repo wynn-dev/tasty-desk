@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, panel, pickSymbol, type Launched } from './app'
+import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched } from './app'
 
 // Price alerts from setting one to being told. When one is reached: apps/server/tests/alerts.test.ts; its words: tests/alerts.test.ts.
 
@@ -303,4 +303,110 @@ test('the list is whole in the window where the chart fills it, also in one of i
   await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.getMinimumSize()[0]! < 720 && w.setSize(480, 380)))
   await expect.poll(() => pop.evaluate(() => innerHeight)).toBeLessThan(height)
   await opensWhole(pop)
+})
+
+// "Price alert…" in the menu of a row: for the contract of the row it was opened on, whatever the list does meanwhile.
+const rowItem = (page: Page) => page.getByRole('menu').locator('.ctx-item', { hasText: 'Price alert…' })
+/** Sets one with the list the menu opened, and says what the server took. */
+async function setAt(page: Page, price: number) {
+  await expect(list().getByLabel('Alert price', { exact: true })).toBeFocused()
+  await expect(list()).toBeInViewport({ ratio: 1 })
+  await page.keyboard.type(String(price))
+  await page.keyboard.press('Enter')
+  await expect.poll(() => alerts(page)).toHaveLength(1)
+  return (await alerts(page))[0]!
+}
+
+test('from the menu of a watchlist row: on that row, not on the picked one, also by keyboard', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const wl = panel(page, 'watchlist')
+  const rows = wl.locator('canvas.grid-canvas')
+  const symbol = (r: number) => rows.evaluate((el: any, r) => el.__grid?.getRow(r)?.symbol as string, r)
+  const at = (r: number) => ({ x: 20, y: 24 + (r + 0.5) * 22 })
+  await expect.poll(() => symbol(4)).toBe('MSFT')
+  const other = await symbol(2)
+  await rows.click({ position: at(4) })
+  await rows.click({ position: at(2), button: 'right' })
+  await page.getByRole('menu').getByText('Price alert…').click()
+  await expect(list().getByLabel('Alert price', { exact: true })).toBeFocused()
+  await expect(list()).toContainText(`${other} last traded at`)
+  await page.keyboard.type('4000')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => alerts(page)).toMatchObject([{ symbol: other, price: 4000, side: 'above' }])
+  await page.keyboard.press('Escape')
+  await expect(list()).toHaveCount(0)
+
+  await wl.locator('.grid-scroll').focus()
+  await page.keyboard.press('Shift+F10')
+  await expect(page.getByRole('menu').locator('.ctx-title')).toContainText('MSFT')
+  await page.getByRole('menu').getByText('Price alert…').click()
+  await expect(list().getByLabel('Alert price', { exact: true })).toBeFocused()
+  await expect(list()).toContainText('MSFT last traded at')
+})
+
+test('from the menu of a watchlist row: on its symbol, also when the rows moved; off without the server', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const rows = panel(page, 'watchlist').locator('canvas.grid-canvas')
+  const symbolAt = (r: number) => rows.evaluate((el: any, r) => el.__grid?.getRow(r)?.symbol as string, r)
+  const at = { x: 60, y: 24 + 4.5 * 22 }
+  await expect.poll(() => symbolAt(4)).toBe('MSFT')
+  await rows.click({ button: 'right', position: at })
+  await page.evaluate((symbol) => (window as any).tasty.editWatchlists({ op: 'remove', list: 'Main', symbol }), await symbolAt(0))
+  await expect.poll(() => symbolAt(3)).toBe('MSFT')
+  await rowItem(page).click()
+  await expect(list()).toContainText(/MSFT last traded at \d/)
+  // where the menu was
+  const [box, grid] = [(await list().boundingBox())!, (await rows.boundingBox())!]
+  expect(Math.abs(box.x - (grid.x + at.x))).toBeLessThan(2)
+  expect(box.y).toBeGreaterThan(grid.y + at.y)
+  expect(await setAt(page, 5000)).toMatchObject({ symbol: 'MSFT', streamerSymbol: 'MSFT', price: 5000 })
+  await page.keyboard.press('Escape')
+  await expect(list()).toHaveCount(0)
+
+  await a.server.stop()
+  await rows.click({ button: 'right', position: at })
+  await expect(rowItem(page)).toHaveAttribute('aria-disabled', 'true')
+})
+
+test('from the menu of a position: on the option held, not on its underlying or on the row in its place', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const put = (await page.evaluate(() => window.tasty.accountSnapshot())).positions.find((p) => p.instrumentType === 'Equity Option')!
+  const held = panel(page, 'positions').locator('tbody tr', { has: page.locator(`td.sym[title="${put.symbol}"]`) })
+  await held.click({ button: 'right', position: { x: 30, y: 8 } })
+  const top = (await held.boundingBox())!.y
+  // a new one of the same underlying comes in above it
+  await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 900, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'NVDA', quantity: 1, action: 'Buy to Open' }] })
+  await expect.poll(async () => (await held.boundingBox())!.y).not.toBe(top)
+  await rowItem(page).click()
+  await expect(list()).toContainText(/NVDA \S+ \d+P last traded at/)
+  expect(await setAt(page, 900)).toMatchObject({ symbol: put.symbol, instrumentType: 'Equity Option', streamerSymbol: put.streamerSymbol, price: 900 })
+})
+
+test('from the menu of an order: on its contract, also when others came in; not for a spread', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await showTab(page, 'Orders')
+  const put = (await page.evaluate(() => window.tasty.accountSnapshot())).positions.find((p) => p.instrumentType === 'Equity Option')!.symbol
+  const call = put.replace(/P(?=\d{8}$)/, 'C')
+  const place = async (...legs: [string, string, string][]) =>
+    (await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 0.05, priceEffect: 'Debit', legs: legs.map(([instrumentType, symbol, action]) => ({ instrumentType, symbol, quantity: 1, action })) })).intent.broker.orderId as string
+  const row = (id: string) => panel(page, 'orders').locator('tbody tr', { hasText: `#${id}` }).first()
+  const one = await place(['Equity Option', call, 'Buy to Open'])
+  await row(one).click({ button: 'right', position: { x: 200, y: 8 } })
+  const spread = await place(['Equity Option', call, 'Buy to Open'], ['Equity Option', put, 'Buy to Close'])
+  await rowItem(page).click()
+  await expect(list()).toContainText(/NVDA \S+ \d+C last traded at/)
+  expect(await setAt(page, 900)).toMatchObject({ symbol: call, instrumentType: 'Equity Option', price: 900 })
+  await page.keyboard.press('Escape')
+
+  await row(spread).click({ button: 'right', position: { x: 200, y: 8 } })
+  await expect(page.getByRole('menu')).toContainText('Copy order number')
+  await expect(rowItem(page)).toHaveCount(0)
 })

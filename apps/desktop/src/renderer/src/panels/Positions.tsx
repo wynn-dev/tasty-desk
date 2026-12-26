@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { nameOf } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
 import { newYorkDate } from '@tasty-desk/core/pnl'
-import { bare, cached, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, shownFor, watchItem } from '../actions'
+import { alertItem, bare, cached, closeOrder, closeThis, columnMenu, copyItem, fillNew, showItems, shownFor, watchItem } from '../actions'
 import { ActButton } from '../components/ActButton'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
@@ -263,6 +263,7 @@ export function Positions({ params, update }: PanelProps) {
           { label: 'Add to position in ticket', hint: long ? 'buy' : 'sell', disabled: cached(p) ? 'Waiting for live account data: this position may have changed' : undefined, act: () => fillNew(params.link, instrument, long ? 'buy' : 'sell') },
           'line',
           ...showItems(params.link, shownFor(p, p.underlying)),
+          alertItem(p.symbol),
           watchItem(instrument),
           'line',
           copyItem(p.symbol),

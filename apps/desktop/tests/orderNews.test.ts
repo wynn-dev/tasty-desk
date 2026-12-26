@@ -334,18 +334,18 @@ describe('order news', () => {
   })
 
   it('corrects how an order ended by a newer report, and by no older one, listed or not', () => {
-    const end = (status: Order['status'], updatedAt: number, fills: [number, number][] = []) => stop(fills, { status, updatedAt, rejectReason: status === 'Rejected' ? 'Exchange closed' : undefined })
-    const saw = (status: string, updatedAt: number, filledQuantity = 0) => intent({ operation: 'place', broker: { orderId: '7', orders: [{ id: '7', status, filledQuantity, quantity: 100, updatedAt, rejectReason: status === 'Rejected' ? 'Exchange closed' : undefined }] } })
+    const end = (status: Order['status'], updatedAt?: number, fills: [number, number][] = []) => stop(fills, { status, updatedAt, rejectReason: status === 'Rejected' ? 'Exchange closed' : undefined })
+    const saw = (status: string, updatedAt?: number) => intent({ operation: 'place', broker: { orderId: '7', orders: [{ id: '7', status, filledQuantity: 0, quantity: 100, updatedAt, rejectReason: status === 'Rejected' ? 'Exchange closed' : undefined }] } })
     const rejected = 'Rejected: Sell 100 MSFT · stop 492.50 · Exchange closed'
-    for (const listed of [true, false]) {
-      const say = (d: ReturnType<typeof desk>, status: Order['status'], at: number) => {
+    for (const listed of [true, false]) for (const settled of [T0 + 5000, T0 + 6000, undefined]) {
+      const say = (d: ReturnType<typeof desk>, status: Order['status'], at?: number) => {
         const see = () => (listed ? d.at([end(status, at)], [], EXPLAIN_MS) : d.at([], [saw(status!, at)], EXPLAIN_MS)).calls
         return [...see(), ...see()]
       }
       const d = following([stop([])])
       expect(say(d, 'Cancelled', T0 + 5000)).toEqual(['Cancelled: Sell 100 MSFT · stop 492.50'])
-      // settled as rejected, with the same time or a later one
-      expect(say(d, 'Rejected', T0 + 5000)).toEqual([rejected])
+      // settled as rejected, with the same time, a later one or none
+      expect(say(d, 'Rejected', settled)).toEqual([rejected])
       expect(say(d, 'Cancelled', T0 + 4000)).toEqual([])
       expect(d.line()).toEqual([rejected])
     }

@@ -7,7 +7,7 @@ import { createPairingCode } from '../src/auth'
 import { defaultConfig, ensureDir, saveConfig, serverFor, type ServerConfig } from '../src/config'
 import { Store } from '../src/db'
 import { createMasterKey, loadMasterKey } from '../src/secrets'
-import { DeskServer } from '../src/server'
+import { DeskServer, type DeskServerOptions } from '../src/server'
 
 export interface Harness {
   server: DeskServer
@@ -21,7 +21,7 @@ export interface Harness {
 }
 
 /** A simulator server on a random loopback port with a throwaway config dir. */
-export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; devicePollMs?: number; surface?: import('../src/analytics/surface').SurfaceOptions; log?: (line: string) => void } = {}): Promise<Harness> {
+export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; devicePollMs?: number; surface?: import('../src/analytics/surface').SurfaceOptions; log?: (line: string) => void; update?: DeskServerOptions['update'] } = {}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'tdsrv-test-'))
   const configDir = join(root, 'cfg')
   ensureDir(configDir)
@@ -39,7 +39,8 @@ export async function startServer(patch: Partial<ServerConfig> = {}, opts: { for
       log: opts.log ?? (() => {}),
       devicePollMs: opts.devicePollMs ?? 100,
       heartbeatMs: opts.heartbeatMs,
-      surface: opts.surface
+      surface: opts.surface,
+      update: opts.update
     })
     await server.start()
     return { server, store, url: server.url }

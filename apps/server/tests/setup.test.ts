@@ -13,11 +13,10 @@ it('prints its version for --version', () => {
   expect(run.stdout.toString()).toBe(`${VERSION}\n`)
 })
 
-it('points update at releases with server binaries and checksums', () => {
-  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'update'])
-  expect(run.exitCode).toBe(0)
-  expect(run.stdout.toString()).toContain('SHA256SUMS')
-  expect(run.stdout.toString()).toMatch(/https:\/\/github.com\/wynn-dev\/tasty-desk\/releases\s/)
+it('says how to update a server that runs from its source', () => {
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'update'], { env: { PATH: process.env.PATH! } })
+  expect(run.exitCode).toBe(1)
+  expect(run.stderr.toString()).toBe('tdsrv: This server runs from its source code.\nTo do: git pull, then start it again\n')
 })
 
 describe('server setup diagnostics', () => {

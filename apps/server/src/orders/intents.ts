@@ -858,6 +858,17 @@ export class IntentStore {
     return rows.map(fromRaw)
   }
 
+  /** For an update of the server: what is on its way right now, and what went out and nobody knows yet what came of it. */
+  unsettled(env: Env): { sending: IntentRow[]; lost: IntentRow[] } {
+    const rows = (this.db.query(`SELECT * FROM intents WHERE env = ? AND ${UNRESOLVED} ORDER BY created_at`).all(env) as Raw[]).map(fromRaw)
+    return { sending: rows.filter((r) => r.dispatch === 'dispatching'), lost: rows.filter((r) => r.dispatch !== 'dispatching') }
+  }
+
+  /** Reviews that could still be sent. */
+  unsent(env: Env): string[] {
+    return (this.db.query("SELECT id FROM intents WHERE env = ? AND dispatch IS NULL AND review IN ('reviewed', 'approved') AND expires_at > ?").all(env, Date.now()) as { id: string }[]).map((r) => r.id)
+  }
+
   /** Accepted placements/brackets/replaces with an order not reported finished, or whose reports disagree. */
   accepted(env: Env, account: string): IntentRow[] {
     const rows = this.db

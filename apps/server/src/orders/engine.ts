@@ -25,6 +25,7 @@ import type {
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
 import { isDiskFull } from '../reserve'
+import { when } from '../update/hours'
 import { bracketRole, bracketsOver, closingLegs, effectOf, effectWords, isOpeningEffect, isPlain, mayHaveFilled, mayOpen, mayWork, opensInstead, otherCloses, reservedBy, taken, type OtherClose } from './effects'
 import { CANCEL_AGAIN, IntentStore, isUnresolved, isWorking, outcomeOf, stillCounts, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
 import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
@@ -368,6 +369,17 @@ function checkExpected(i: OrderIntent, account: string, e: NonNullable<SubmitPar
     )
 }
 
+/** An order action for the user: which one, and when it went out. */
+function named(r: IntentRow): string {
+  const what =
+    r.operation === 'cancel'
+      ? `the cancel of ${r.targetOrderId ? `order ${r.targetOrderId}` : `complex order ${r.targetComplexId}`}`
+      : r.operation === 'replace'
+        ? `the change of order ${r.targetOrderId}`
+        : `the order "${r.view.summary[0]}"`
+  return `${what}${r.dispatchedAt ? ` from ${when(r.dispatchedAt)}` : ''}`
+}
+
 export class OrderEngine {
   readonly intents: IntentStore
   readonly reconciler: Reconciler
@@ -378,6 +390,8 @@ export class OrderEngine {
   private approving = new Map<string, Promise<boolean>>()
   /** intents whose submit took a rate limit slot, then was held back by a reconnect: the repeat is free */
   private paid = new Set<string>()
+  /** why nothing is sent or reviewed any more (`close`) */
+  private closed: string | undefined
 
   constructor(private opts: EngineOptions) {
     this.intents = opts.intents
@@ -415,6 +429,39 @@ export class OrderEngine {
     this.reconciler.stop()
     for (const t of this.persistRetries.values()) clearTimeout(t)
     this.persistRetries.clear()
+  }
+
+  /**
+   * Before the server is replaced: from here on nothing goes out, and no review
+   * that has not gone out ever will, not even after the restart. Synchronous,
+   * so it holds for every submit that is still being checked. Answers why not,
+   * and has then changed nothing, when something is on its way.
+   */
+  close(why: string): string | null {
+    const busy = this.sending()
+    if (busy) return busy
+    const ids = this.intents.unsent(this.env)
+    this.intents.atomically(() => {
+      for (const id of ids) this.intents.setReview(id, ['reviewed', 'approved'], 'expired', { error: 'The server was updated before this was sent. Nothing was sent; review it again.' })
+    })
+    this.closed = why
+    for (const id of ids) this.publishSafely(id)
+    return null
+  }
+
+  private whileOpen() {
+    if (this.closed) throw new OrderError('not_connected', this.closed)
+  }
+
+  /** What is on its way to tastytrade right now, in words, or null. */
+  sending(): string | null {
+    const { sending } = this.intents.unsettled(this.env)
+    return sending.length ? `${named(sending[0])[0].toUpperCase()}${named(sending[0]).slice(1)} is being sent.` : null
+  }
+
+  /** What went out and nobody knows yet what came of it. */
+  lost(): { id: string; name: string }[] {
+    return this.intents.unsettled(this.env).lost.map((r) => ({ id: r.id, name: named(r) }))
   }
 
   // ------------------------------------------------------------ helpers
@@ -703,6 +750,7 @@ export class OrderEngine {
 
   /** Insert a new intent; if a concurrent call stored the same key first, validate and return that one. */
   private insertOrJoin(p: EnginePrincipal, row: IntentRow): IntentRow {
+    this.whileOpen()
     try {
       this.saving(row.operation, () => this.intents.insert(row))
       return row
@@ -1017,6 +1065,7 @@ export class OrderEngine {
    * nothing left to decide (sent, refused, denied, expired): `get` says which.
    */
   private decide(p: EnginePrincipal, id: string, facts: Facts, hooks: SubmitHooks): { row: IntentRow; port: BrokerPort } | undefined {
+    this.whileOpen()
     const row = this.intents.get(id)
     if (!row || row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied' || Date.now() >= row.expiresAt) return undefined
     const port = this.reauthorize(p, row)

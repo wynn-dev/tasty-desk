@@ -167,9 +167,10 @@ function UpdateBox() {
           </button>
         ) : alone || apart ? (
           <>
-            {apart ? <button onClick={(e) => void update(e, 'server')}>Update the server</button> : <button onClick={(e) => void update(e)}>Try both again</button>}
+            {alone && <button onClick={(e) => void update(e)}>Try both again</button>}
+            {apart && <button onClick={(e) => void update(e, 'server')}>{alone ? 'Server only' : 'Update the server'}</button>}
             <button className="primary" onClick={(e) => void update(e, alone ? 'app' : undefined)}>
-              {alone ? 'Update the app' : 'Update both'}
+              {!alone ? 'Update both' : apart ? 'App only' : 'Update the app'}
             </button>
           </>
         ) : can.server || (can.app && !looking) ? (

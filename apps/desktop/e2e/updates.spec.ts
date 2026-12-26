@@ -709,6 +709,41 @@ test('a server that could not look says so, and the app goes alone only when tol
   await gone(() => button('Update the app').click())
 })
 
+test('a server that was up to date and then could not look, or was lost, keeps the app from going alone too', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'current' })
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('Up to date.')
+  await expect.poll(() => server.asked).toContain('server.checkUpdate')
+  server.onCheck(() => 'The server did not answer in time.')
+  await button('Update').click()
+  await expect(half('Server')).toContainText('Could not find out whether there is a newer version.')
+  await expect(button('Update the app')).toBeVisible()
+  // found by the next look, but the connection goes before that is said
+  server.onCheck(() => {
+    server.go()
+  })
+  await button('Try both again').click()
+  await expect(box().locator('.error-box')).toContainText('The connection to the server was lost before its update began. Nothing was updated or restarted.')
+  expect(server.asked).not.toContain('server.update')
+})
+
+test('with automatic updates off, a server whose update failed can be tried again with the app, alone, or be left out', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'failed', latest: '99.0.1', reason: 'The disk is too full.', fix: 'Free some space.' })
+  await a.page.evaluate(() => window.tasty.setAutoUpdate(false))
+  await item().click()
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  await expect(box().locator('.update-foot button')).toHaveText(['Try both again', 'Server only', 'App only'])
+  server.onPress(() => server.set({ state: 'installing', requested: true, reason: undefined, fix: undefined }))
+  await button('Try both again').click()
+  await expect.poll(() => server.asked, { timeout: 30_000 }).toContain('server.update')
+  server.go()
+  await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
+})
+
 test('a server that went back leaves the app as it is, and the app can go alone', async () => {
   newest = '99.0.1'
   const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })

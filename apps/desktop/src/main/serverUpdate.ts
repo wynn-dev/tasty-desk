@@ -37,6 +37,7 @@ export class ServerUpdateSync {
       connected,
       version: (connected ? c.server?.version : undefined) ?? this.update?.version,
       able: connected && c.features.includes('server.update'),
+      reads: this.reads(c),
       may: this.reads(c) && !!c.device?.permissions.includes('trade'),
       update: this.update,
       restarting: this.restarting,

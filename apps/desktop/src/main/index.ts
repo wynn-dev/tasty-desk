@@ -713,12 +713,13 @@ function restartHolds(accepted: RestartHold[]): RestartHold[] {
 
 /** The server first; the app only once that runs. What was accepted counts for what is done at once, not for what comes up while something is waited for. */
 async function updateNow(accepted: RestartHold[], only?: UpdateHalf): Promise<RestartHold[]> {
-  const { version, busy } = serverUpdates.view()
+  const { version, busy, able, may, update } = serverUpdates.view()
   if (both || busy) return []
   const pairedWith = store.server?.serverId
   const known = only !== 'app' && toUpdate(updatesNow()).server
   const unsure = () => only !== 'app' && serverUnsure(updatesNow().server)
-  const wanted = known || unsure()
+  /** it can be updated from here, so it has its say before the app goes alone */
+  const counts = only !== 'app' && able && may && update?.canUpdate !== false
   both = true
   pushUpdates()
   try {
@@ -730,9 +731,9 @@ async function updateNow(accepted: RestartHold[], only?: UpdateHalf): Promise<Re
       if (store.server?.serverId !== pairedWith) return []
     }
     const now = serverUpdates.view()
-    if (wanted && !toUpdate(updatesNow()).server) {
-      // still there, but not to be updated from here, or it could not look: its own line says why
-      if (now.connected && now.version === version && (known || unsure() || !now.may)) return []
+    if (counts && !toUpdate(updatesNow()).server) {
+      // still there, but it could not look, or is no longer to be updated from here: its own line says why
+      if (now.connected && (unsure() || (known ? now.version === version : !now.may && now.update?.state !== 'current'))) return []
       if (!now.connected) throw new Error('The connection to the server was lost before its update began. Nothing was updated or restarted. Try again once it is connected, or update the app alone now.')
     }
     if (only !== 'app' && toUpdate(updatesNow()).server) {

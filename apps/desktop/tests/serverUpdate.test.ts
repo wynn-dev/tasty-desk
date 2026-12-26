@@ -203,7 +203,7 @@ describe('following the server through its update', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(p.done).toBe(false)
     expect(c.call).not.toHaveBeenCalled()
-    expect(sync.view()).toMatchObject({ connected: true, able: true, may: false, busy: false, restarting: false, update: undefined })
+    expect(sync.view()).toMatchObject({ connected: true, able: true, reads: false, may: false, busy: false, restarting: false, update: undefined })
   })
 
   it('asks an older server nothing, and forgets all with another server', async () => {
@@ -227,7 +227,7 @@ describe('following the server through its update', () => {
 describe('what the box says and offers', () => {
   const both = (server: Partial<ServerHalf> | undefined, app: Partial<Updates['app']> = {}): Updates => ({
     app: { version: '0.2.7', auto: true, step: 'ready', next: '0.2.8', ...app },
-    server: server && { connected: true, version: '0.2.7', able: true, may: true, restarting: false, busy: false, update: update(), ...server },
+    server: server && { connected: true, version: '0.2.7', able: true, reads: true, may: true, restarting: false, busy: false, update: update(), ...server },
     both: false
   })
   const said = (server: Partial<ServerHalf>, app?: Partial<Updates['app']>) => {
@@ -284,7 +284,7 @@ describe('what the box says and offers', () => {
     // tried again, it failed for another reason: that is what to act on
     expect(said({ update: update({ state: 'failed', reason: 'The disk is too full to update.', fix: 'Free 300 MB there.', last: { ...updated, result: 'went_back', reason: 'It stopped.' } }) })).toBe('The disk is too full to update. | Free 300 MB there.')
     expect(said({ lookFailed: 'The server did not answer in time.' })).toBe('Could not find out whether there is a newer version. | The server did not answer in time. Try again.')
-    expect(said({ may: false, update: undefined })).toBe('This device may only look. | Update it from one that may trade, or on the server.')
+    expect(said({ reads: false, may: false, update: undefined })).toBe('This device lacks the read permission. | Grant it on the server, or update the server there.')
     expect(said({ update: update({ canUpdate: false, cannot: 'It does not run as a service.', fix: 'tdsrv service install' }) })).toBe('It does not run as a service. | tdsrv service install')
     expect(said({ may: false })).toMatch(/^Available\. \| This device may only look/)
     expect(said({ connected: false })).toBe('Not connected.')

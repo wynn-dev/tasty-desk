@@ -28,6 +28,8 @@ export interface ServerHalf {
   version?: string
   /** it can update itself: from 0.2.7 on */
   able: boolean
+  /** this device may see what the server says of its updates */
+  reads: boolean
   /** this device may have it do so, and may see what comes of it */
   may: boolean
   update?: ServerUpdate
@@ -166,8 +168,9 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
     if (serverNext(u)) return { is: 'This version cannot update itself yet.', next: 'Run this once on the server’s computer, as the user whose service it is, and not while an order is being sent. After that it updates itself.', command: SERVER_BY_HAND }
     return { is: u.app.server ? 'Up to date.' : 'This version cannot update itself yet.' }
   }
+  if (!s.reads) return { is: 'This device lacks the read permission.', next: 'Grant it on the server, or update the server there.' }
   if (s.lookFailed) return { is: 'Could not find out whether there is a newer version.', failed: true, next: `${s.lookFailed} Try again.` }
-  if (!it) return s.may ? { is: 'Asking…' } : { is: ONLY_LOOK[0], next: ONLY_LOOK[1] }
+  if (!it) return { is: 'Asking…' }
   // `latest`: right after its restart it has not looked again
   const went = it.last?.result === 'went_back' && it.last.to === (it.latest ?? it.last.to) ? it.last : undefined
   // a failure since then is what counts now; the server only repeating that one's reason is none
@@ -192,12 +195,10 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
   if (!it.canUpdate) return { is: it.cannot ?? 'It cannot update itself.', failed: true, ...toDo(it.fix) }
   const is = back ? `${back.to} did not start, so ${back.from} runs again.${back.reason ? ` ${back.reason}` : ''}` : it.state === 'waiting' ? 'Ready.' : 'Available.'
   const why = it.state === 'waiting' ? sentences(it.reason, it.fix) : undefined
-  if (!s.may) return { is, failed: !!back, next: sentences(why, ...ONLY_LOOK) }
+  if (!s.may) return { is, failed: !!back, next: sentences(why, 'This device may only look. Update it from one that may trade, or on the server.') }
   if (back) return { is, failed: true, next: 'It is not installed by itself again; the next version is.' }
   return { is, next: u.both && u.app.step === 'downloading' ? 'It follows once the Mac app is downloaded.' : sentences(why, 'The button below installs it now.') }
 }
-
-const ONLY_LOOK = ['This device may only look.', 'Update it from one that may trade, or on the server.'] as const
 
 const sentences = (...all: (string | undefined)[]) => all.filter(Boolean).join(' ')
 

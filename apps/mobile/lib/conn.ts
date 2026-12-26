@@ -35,7 +35,7 @@ import { createStore } from './store'
 import { envLabel } from './ticket'
 import { clearTicks } from './ticks'
 
-export const APP_VERSION = '0.2.5'
+export const APP_VERSION = '0.2.6'
 
 export interface Pairing {
   url: string

@@ -14,7 +14,7 @@ Clients (the desktop app, later iOS) talk to a Tasty Desk server over **one WebS
 ## 1. Handshake
 
 ```
-server → {"t":"hello","protocol":2,"minProtocol":2,"server":{"id":"<serverId>","name":"…","version":"0.2.5"},"nonce":"<32 random bytes, base64url>"}
+server → {"t":"hello","protocol":2,"minProtocol":2,"server":{"id":"<serverId>","name":"…","version":"0.2.6"},"nonce":"<32 random bytes, base64url>"}
 client → {"t":"auth", …}   or   {"t":"pair", …}
 server → {"t":"ready", …}  or   {"t":"error","code":"4401","message":"…"} and close
 ```
@@ -48,7 +48,7 @@ Signatures may be raw `r||s` (64 bytes, what WebCrypto produces) or DER (what th
 
 ```json
 {"t":"pair","protocol":2,"code":"7KQ2M-9XD4P","publicKey":"<b64url SPKI>","name":"Ada's MacBook",
- "signature":"<b64url>","tlsFingerprint":"<hex, optional>","client":{"name":"Tasty Desk","version":"0.2.5","platform":"darwin"}}
+ "signature":"<b64url>","tlsFingerprint":"<hex, optional>","client":{"name":"Tasty Desk","version":"0.2.6","platform":"darwin"}}
 ```
 
 The code comes from `tdsrv pair` (Crockford base32, 10 characters, single use, 10 minutes by default; the server stores only its SHA-256). The server checks the signature **before** spending the code, then registers the device with the permissions the code carries (default `read`, `preview`). After 20 wrong codes, pairing is locked until the owner runs `tdsrv pair` again. Auth and pairing attempts are rate limited per client IP.

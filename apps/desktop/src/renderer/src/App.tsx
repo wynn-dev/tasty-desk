@@ -25,6 +25,7 @@ import { LookDialog } from './components/LookDialog'
 import { ServerDialog } from './components/ServerDialog'
 import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { StatusBar } from './components/StatusBar'
+import { Updates } from './components/Updates'
 import { bringForward, covered, deskKeys, kindOf, runCommand } from './deskKeys'
 import { returnTo } from './dockLayout'
 import { closeMoved, placeOf, watchClosed } from './panelPlace'
@@ -585,6 +586,7 @@ export function App({ init }: { init: DesktopInit }) {
         </div>
         <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} onOpenLook={() => setShowLooks(true)} perf={!!init.perfHud} />
         <Alerts />
+        <Updates />
         {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (
           <ServerDialog onPair={() => setConnectionDialog('manual')} onClose={() => setConnectionDialog('closed')} />
         )}

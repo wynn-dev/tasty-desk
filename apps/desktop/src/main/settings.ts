@@ -59,6 +59,8 @@ interface StateFile {
   news?: NewsBook
   /** order news makes no sound */
   muted?: boolean
+  /** does not look for updates by itself */
+  updatesOff?: boolean
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -116,7 +118,8 @@ class Store {
       lock: parsed.lock,
       look: parsed.look && asLook(parsed.look),
       news: readBook(parsed.news),
-      muted: parsed.muted === true
+      muted: parsed.muted === true,
+      updatesOff: parsed.updatesOff === true
     }
   }
 
@@ -156,6 +159,15 @@ class Store {
 
   setMuted(muted: boolean) {
     this.state.muted = muted
+    this.scheduleSave()
+  }
+
+  get autoUpdate(): boolean {
+    return !this.state.updatesOff
+  }
+
+  setAutoUpdate(on: boolean) {
+    this.state.updatesOff = !on
     this.scheduleSave()
   }
 

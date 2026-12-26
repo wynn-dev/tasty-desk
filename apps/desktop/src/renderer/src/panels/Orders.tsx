@@ -24,7 +24,7 @@ import { NumberField } from '../components/NumberField'
 import { SortTh, sortRows, type Sort } from '../components/sort'
 import { decimalsFor, fmtExact, fmtFill, fmtLeft, fmtQty, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
-import { linkTo, putIntent, showOrdersBox, useAccount, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop } from '../store/app'
+import { linkTo, putIntent, showOrdersBox, useAccount, useIntents, useLacks, useLinked, useOffline, useDraft, useSettings, useStatus, useStop } from '../store/app'
 import { useInstruments, useQuotesUp } from '../store/instruments'
 import { getLiveQuote, useQuoteSubscriptions, useThrottledQuotes } from '../store/quotes'
 import { averagesOf, cancelsFor, cancelWords, finder, keyOf, legSymbols, marketOf, NAMES, newestFirst, openQuestions, priceFrom, received, sortValue, type Average, type Market, type OrderColumn } from './orderList'
@@ -244,6 +244,8 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
     onOpen(key, true)
     return () => onOpen(key, false)
   }, [editing, key])
+
+  useDraft(editing || !!change)
 
   const startEdit = () => {
     const now = isStop ? o.stopTrigger : o.price

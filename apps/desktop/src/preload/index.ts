@@ -66,7 +66,9 @@ const events: Record<string, string> = {
   waiting: EVT.waiting,
   alarm: EVT.alarm,
   metrics: EVT.metrics,
-  surface: EVT.surface
+  surface: EVT.surface,
+  update: EVT.update,
+  showUpdate: EVT.showUpdate
 }
 
 const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
@@ -152,6 +154,11 @@ const api: TastyApi = {
   unlock: () => invoke(IPC.unlock),
   lockNow: () => ipcRenderer.send(SEND.lockNow),
   updateLock: (p) => invoke(IPC.lockUpdate, p),
+
+  checkUpdate: () => ipcRenderer.send(SEND.updateCheck),
+  setAutoUpdate: (on) => ipcRenderer.send(SEND.updateAuto, on),
+  restartToUpdate: (accepted) => invoke(IPC.updateRestart, accepted),
+  setDraft: (held) => ipcRenderer.send(SEND.draft, held),
 
   setUserState: (key, value, source) => ipcRenderer.send(SEND.userStateSet, key, value, source),
 

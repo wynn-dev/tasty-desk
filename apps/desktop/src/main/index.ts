@@ -1,7 +1,7 @@
 import { enableCompileCache } from 'node:module'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { app, autoUpdater, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, OrdersToShow, StartupMark, StartupTimes } from '@shared/desktop'
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
@@ -31,6 +31,7 @@ import type {
 import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { orderResults, resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
+import type { RestartHold } from '@shared/update'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { orderWords } from '@tasty-desk/core/orderWords'
@@ -48,6 +49,7 @@ import { debuggerRequested, startupPairingLink } from './release'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
 import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, type SentAction } from './uncertain'
+import { systemUpdates, Updater, updateSource, type UpdaterDeps } from './updates'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -621,6 +623,7 @@ const givenUp = new Set<string>()
  */
 async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Promise<OrderIntent> {
   grant.assertValid()
+  assertStaying()
   if (!sameServer(c)) throw new Error('This app was paired with another server meanwhile. Nothing was sent.')
   givenUp.delete(i.id)
   store.addSent(sentAction(i, c.server?.id, c.deviceId ?? '', Date.now()))
@@ -650,6 +653,43 @@ async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Prom
     if (c.state === 'ready') void ask(c, i.id, 'intents.get').catch(() => {})
     return shown
   }
+}
+
+/** order actions on their way, from the press to the answer */
+let sending = 0
+async function whileSending<T>(run: () => Promise<T>): Promise<T> {
+  sending++
+  try {
+    return await run()
+  } finally {
+    sending--
+  }
+}
+
+/** windows that hold order input that was not sent */
+const drafts = new Set<WebContents>()
+/** the app is quitting to open again as the new version */
+let restarting = false
+const assertStaying = () => {
+  if (restarting) throw new Error('Tasty Desk is restarting. Nothing was sent.')
+}
+
+let updates: Updater
+let installUpdate = () => autoUpdater.quitAndInstall()
+
+function restartToUpdate(accepted: RestartHold[]): RestartHold[] {
+  if (updates.state.step !== 'ready' || restarting) return []
+  const holds: RestartHold[] = []
+  if (sending) holds.push('sending')
+  if (store.unsaved) holds.push('unsaved')
+  if ([...drafts].some((w) => !w.isDestroyed())) holds.push('draft')
+  const open = holds.filter((h) => !accepted.includes(h))
+  if (open.length) return open
+  restarting = true
+  // It closes the windows before it quits: they are saved as they are now.
+  windows.setQuitting()
+  installUpdate()
+  return []
 }
 
 /** The reviewed cancels each window is confirming: exactly these are sent, once. */
@@ -809,7 +849,10 @@ function offlineAgentStatus(): AgentStatus {
 
 function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEvent, ...args: A) => R | Promise<R>) {
   ipcMain.handle(channel, async (e, ...args) => {
-    if (channel === IPC.init) reloading.delete(e.sender)
+    if (channel === IPC.init) {
+      reloading.delete(e.sender)
+      drafts.delete(e.sender)
+    }
     else if (reloading.has(e.sender)) throw new Error('The server changed.')
     return fn(e, ...(args as A))
   })
@@ -834,6 +877,7 @@ function bootState(): BootState {
     results: resultsHere(),
     news: news.state(),
     unsaved: store.unsaved,
+    update: updates.state,
     testHooks: testHooksEnabled()
   }
 }
@@ -927,7 +971,9 @@ function registerIpc() {
     return i
   }
   handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
-    if (!submit) return review(p)
+    return submit ? whileSending(() => quickSend(p, said)) : review(p)
+  })
+  const quickSend = async (p: Omit<PreviewParams, 'submit'>, said?: string) => {
     // the review takes a moment: a lock meanwhile ends this send
     const pressed = lock.press()
     const server = store.server
@@ -940,7 +986,7 @@ function registerIpc() {
     if (i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said) return submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said, pressed)
     report(server, { id: i.id, accountNumber: i.accountNumber, intent: i, error: 'the order differs from what the button said.' })
     return i
-  })
+  }
   /** What the button stood for when it was pressed must be what goes out now. (Every button says it; only a script may leave it out.) */
   const assertSaid = (said: string | undefined, now: string) => {
     if (said !== undefined && said !== now) throw new Error(CHANGED)
@@ -977,7 +1023,7 @@ function registerIpc() {
       throw e
     }
   }
-  handle(IPC.submitIntent, (_e, p: SubmitParams, said?: string) => submitIntent(p, said))
+  handle(IPC.submitIntent, (_e, p: SubmitParams, said?: string) => whileSending(() => submitIntent(p, said)))
   handle(IPC.stopSends, (_e, ids: string[]) => {
     for (const id of ids) {
       givenUp.add(id)
@@ -1006,7 +1052,7 @@ function registerIpc() {
     return plan
   })
   // Step 2: the confirmed reviews, once. One prompt with the same lists, one grant for exactly that batch.
-  handle(IPC.cancelOrders, async (e, planId: string): Promise<CancelItem[]> => {
+  handle(IPC.cancelOrders, (e, planId: string) => whileSending(async (): Promise<CancelItem[]> => {
     const plan = cancelPlans.get(e.sender.id)
     if (!plan || plan.id !== planId) throw new Error('This list of cancels is out of date. Nothing was sent; try again.')
     cancelPlans.delete(e.sender.id)
@@ -1042,7 +1088,7 @@ function registerIpc() {
     const now = plan.items.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) }))
     tell(now)
     return now
-  })
+  }))
   // Another cancel after an unknown one: the server reviews it (nothing is
   // sent), the owner confirms its summary, then it goes through submitIntent.
   handle(IPC.reviewCancelAgain, async (_e, id: string, orderId?: string) => {
@@ -1101,7 +1147,7 @@ function registerIpc() {
     const { token, url } = await call('agent.token')
     clipboard.writeText(kind === 'token' ? token : `claude mcp add --transport http tasty-desk ${url} --header "Authorization: Bearer ${token}"`)
   })
-  handle(IPC.agentRespond, async (_e, id: string, approved: boolean, said?: string) => {
+  handle(IPC.agentRespond, (_e, id: string, approved: boolean, said?: string) => whileSending(async () => {
     // Approving an agent's order is placing it.
     if (approved === true) {
       const a = approvals.get(String(id))
@@ -1109,7 +1155,19 @@ function registerIpc() {
       assertSaid(said, approvalTerms(a))
       await authorize(`approval:${a.id}`, `approve an agent's order action: ${a.title}: ${a.lines.join('; ')}`)
     }
+    assertStaying()
     await call('approvals.respond', { id: String(id), approved: approved === true })
+  }))
+
+  ipcMain.on(SEND.updateCheck, () => void updates.check(true))
+  ipcMain.on(SEND.updateAuto, (_e, on: unknown) => {
+    store.setAutoUpdate(on === true)
+    updates.setAuto(on === true)
+  })
+  handle(IPC.updateRestart, (_e, accepted: RestartHold[]) => restartToUpdate(Array.isArray(accepted) ? accepted : []))
+  ipcMain.on(SEND.draft, (e, held: unknown) => {
+    if (held === true) drafts.add(e.sender)
+    else drafts.delete(e.sender)
   })
 
   handle(IPC.linkGet, () => linkState)
@@ -1196,6 +1254,7 @@ async function autoPair() {
  * e2e hooks (TASTY_DESK_TEST_HOOKS=1, unpackaged builds only): a scripted
  * Touch ID, a way to lock and to simulate waking from sleep, startup marks.
  */
+const stagedInTests: string[] = []
 function installTestHooks() {
   if (!testHooksEnabled()) return
   const t = {
@@ -1207,6 +1266,7 @@ function installTestHooks() {
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
     resume: () => powerMonitor.emit('resume'),
+    staged: stagedInTests,
     news: { log: news.log, asked: () => news.asked, click: () => news.openMissed() }
   }
   const auth: Authenticator = (reason) => {
@@ -1226,6 +1286,30 @@ function installTestHooks() {
   ;(globalThis as Record<string, unknown>).__tastyTest = t
 }
 
+function setupUpdates() {
+  let system: Pick<UpdaterDeps, 'fetch' | 'obstacle' | 'stage'> = systemUpdates()
+  const source = updateSource()
+  let version = app.getVersion()
+  if (testHooksEnabled()) {
+    // unpackaged, it has none
+    version = '1.0.0'
+    // Squirrel takes only a signed app: e2e sees what it would be given, and quits as it does.
+    system = { ...system, obstacle: () => undefined, stage: async (zip) => void stagedInTests.push(readFileSync(zip, 'utf8')) }
+    installUpdate = () => {
+      for (const w of BrowserWindow.getAllWindows()) w.close()
+      app.quit()
+    }
+  } else if (source) {
+    // after Restart, with the windows gone: open again as the version there is
+    autoUpdater.on('error', () => {
+      if (!restarting) return
+      app.relaunch()
+      app.quit()
+    })
+  }
+  updates = new Updater({ version, arch: process.arch, source, auto: store.autoUpdate, changed: (s) => broadcast(EVT.update, s), ...system })
+}
+
 // The menu is shared by every window, just like the app lock.
 let deskCommands: Electron.MenuItem[] = []
 
@@ -1240,12 +1324,31 @@ const undoItem = (what: 'undo' | 'redo', label: string, accelerator: string): Me
   }
 })
 
+function showUpdate() {
+  if (lock.isLocked) return
+  void updates.check(true)
+  windows.sendToFocused(EVT.showUpdate, undefined)
+}
+
 function buildMenu() {
   const dev: MenuItemConstructorOptions[] = app.isPackaged ? [] : [
     { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }
   ]
   const template: MenuItemConstructorOptions[] = [
-    { role: 'appMenu' },
+    // the role's own menu, and Check for Updates… where a Mac app has it
+    {
+      role: 'appMenu',
+      submenu: [
+        { role: 'about' },
+        { id: 'update', label: 'Check for Updates…', click: showUpdate },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' }
+      ]
+    },
     {
       label: 'File',
       submenu: [
@@ -1293,6 +1396,7 @@ function buildMenu() {
   ]
   const menu = Menu.buildFromTemplate(template)
   deskCommands = [
+    menu.getMenuItemById('update')!,
     menu.getMenuItemById('newWindow')!,
     menu.getMenuItemById('reopen')!,
     menu.getMenuItemById('lock')!,
@@ -1314,6 +1418,7 @@ app.whenReady().then(async () => {
   windows = new WindowManager()
   showLook()
   setupLink()
+  setupUpdates()
   registerIpc()
   installTestHooks()
   if (benchEnabled()) {
@@ -1334,6 +1439,7 @@ app.whenReady().then(async () => {
   // Start key decryption + WebSocket connect in parallel with window creation.
   const linkBoot = autoPair().then((paired) => (paired ? undefined : link.start()))
   windows.restore()
+  updates.start()
   await linkBoot
 
   powerMonitor.on('lock-screen', () => (screenLocked = true))
@@ -1360,6 +1466,6 @@ app.on('before-quit', () => {
 })
 
 app.on('window-all-closed', () => {
-  // Trading desks are usually closed on purpose; quit fully like TWS.
-  app.quit()
+  // Trading desks are usually closed on purpose; quit fully like TWS. The updater quits by itself, to open the app again.
+  if (!restarting) app.quit()
 })

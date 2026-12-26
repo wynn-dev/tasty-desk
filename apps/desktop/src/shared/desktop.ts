@@ -5,6 +5,7 @@ import type { AlertsView } from './alerts'
 import type { Look } from './looks'
 import type { NewsItem } from './orderNews'
 import type { OrderResult } from './results'
+import type { UpdateState } from './update'
 import type { WatchlistsView } from './watchlists'
 import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
 
@@ -72,6 +73,7 @@ export interface BootState {
   news: NewsState
   /** an order action could not be written to disk, and still is not */
   unsaved: boolean
+  update: UpdateState
   /** e2e only: expose test handles in the renderer */
   testHooks: boolean
 }

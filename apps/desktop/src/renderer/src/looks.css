@@ -495,7 +495,8 @@
     color: #ff8080;
   }
   .statusbar button.agents-btn,
-  .statusbar button.look-btn {
+  .statusbar button.look-btn,
+  .statusbar button.update-btn {
     padding: 0 7px;
   }
 
@@ -1935,7 +1936,7 @@
 /* Wider type: with a result in the status bar its lesser parts give way sooner, so READ-ONLY and every button stay whole. */
 @scope (:is([data-look='workstation'], [data-look='terminal'])) to ([data-look]) {
   @media (max-width: 1200px) {
-    .statusbar:has(.order-results.some) :is(.look-btn, .conn-connected .conn-label, .conn-detail) {
+    .statusbar:has(.order-results.some) :is(.look-btn, .update-btn, .conn-connected .conn-label, .conn-detail) {
       display: none;
     }
   }

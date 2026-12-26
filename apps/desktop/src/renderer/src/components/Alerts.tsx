@@ -63,11 +63,11 @@ const WIDTH = 372
 /** room for a new one and a few that wait */
 const ROOM = 240
 /** Under what was pressed, or over it in the lower half of the window; always whole within it, also where that fills the window. */
-function place(by: Element | Point | null): CSSProperties {
+export function place(by: Element | Point | null, width = WIDTH): CSSProperties {
   const r = by instanceof Element ? (by.isConnected ? by.getBoundingClientRect() : undefined) : by && new DOMRect(by.x, by.y, 1)
   // the status bar hides its button when it has more to say
   const at = r?.width ? r : { left: innerWidth, top: innerHeight - 26, bottom: innerHeight }
-  const left = `clamp(8px, ${Math.round(at.left)}px, calc(100vw - ${WIDTH + 8}px))`
+  const left = `clamp(8px, ${Math.round(at.left)}px, calc(100vw - ${width + 8}px))`
   if (at.top > innerHeight / 2) return { left, bottom: innerHeight - at.top + 5, maxHeight: at.top - 13 }
   const top = Math.min(at.bottom + 5, Math.max(8, innerHeight - ROOM - 8))
   return { left, top, maxHeight: innerHeight - top - 8 }

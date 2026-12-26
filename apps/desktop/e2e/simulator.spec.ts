@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { mkdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { clickOption, expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
 
@@ -148,6 +148,44 @@ test('option chain stages a leg into the linked ticket', async () => {
   await expect(ticket.locator('.legs')).toContainText(new RegExp(`SPY .* ${strike}C`))
   await ticket.getByRole('button', { name: 'Review' }).click()
   await expect(ticket.locator('.review.ok')).toBeVisible()
+})
+
+test('an option click reaches the ticket at once while settings are being saved to a slow disk', async () => {
+  a = await launch()
+  const { app, home, page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  const legs = panel(page, 'ticket').locator('.legs')
+  await pickSymbol(chain, 'SPY')
+  /** from aiming at the cell: the mouse goes through the main process as well. Only calls: a Mac's wider font leaves the puts' ask no room */
+  const pick = async (rows: number) => {
+    const from = Date.now()
+    const { strike } = await clickOption(page, chain, 'cAsk', { rows })
+    await expect(legs).toContainText(new RegExp(`SPY .* ${strike}C`), { timeout: 10_000 })
+    return Date.now() - from
+  }
+  await pick(1) // the quotes are there
+  // Whatever holds up the app until it is written takes three seconds.
+  await app.evaluate(() => {
+    const fs = process.getBuiltinModule('node:fs')
+    const { writeFileSync } = fs
+    fs.writeFileSync = (...args) => {
+      if (String(args[0]).includes('state.json')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000)
+      writeFileSync(...args)
+    }
+    process.getBuiltinModule('node:module').syncBuiltinESMExports()
+  })
+  const file = join(home, 'state.json')
+  const saved = () => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).settings.flushIntervalMs === 50
+  await page.evaluate(() => window.tasty.updateSettings({ flushIntervalMs: 50 }))
+  let slowest = 0
+  for (let i = 0, done = false; !done; i++) {
+    done = saved() // one more click after it
+    slowest = Math.max(slowest, await pick(i % 2))
+  }
+  expect(slowest).toBeLessThan(2500)
 })
 
 test('the strategy builder fills the ticket and sends nothing', async () => {
@@ -517,21 +555,22 @@ test('a save that fails never blocks the app or its quit, and is written later',
   await expectConnected(a.page)
   const { home, server } = a
   const saved = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).settings.flushIntervalMs
-  const block = join(home, 'state.json.tmp') // a folder where the save writes its file
+  // folders where the saves write their file: the one that waits for nothing, and the one at quitting
+  const blocks = ['state.json.next', 'state.json.tmp'].map((f) => join(home, f))
 
-  mkdirSync(block)
+  blocks.forEach((b) => mkdirSync(b))
   let log = ''
   a.app.process().stderr!.on('data', (d) => (log += d))
   await a.page.evaluate(() => window.tasty.updateSettings({ flushIntervalMs: 50 }))
   await expect.poll(() => log).toContain('state.json not saved')
-  rmdirSync(block)
+  blocks.forEach((b) => rmdirSync(b))
   await a.close({ keepHome: true, keepServer: true })
   expect(saved()).toBe(50)
 
   // Still failing when the app quits: it exits, and the last good file stays.
   a = await launch({ home, server })
   await expectConnected(a.page)
-  mkdirSync(block)
+  blocks.forEach((b) => mkdirSync(b))
   await a.page.evaluate(() => window.tasty.updateSettings({ flushIntervalMs: 60 }))
   await a.close({ keepHome: true })
   expect(saved()).toBe(50)

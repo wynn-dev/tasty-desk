@@ -237,7 +237,12 @@ test('Positions: no notice, longer sum or wider number moves a row while the poi
   await expect.poll(scrolled).toBeGreaterThan(20)
   await expect.poll(() => box().evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1)
 
-  for (const width of ['', '231px', '300px', '381px', '431px', '521px']) {
+  // the narrowest without a scrollbar below the rows: any wider number needs one
+  await list().locator('.panel').evaluate((el) => (el.style.width = '300px'))
+  const fits = await box().evaluate((el: HTMLElement) => el.querySelector('table')!.offsetWidth + el.offsetWidth - el.clientWidth + 1)
+  const room = () => box().evaluate((el) => el.clientHeight)
+
+  for (const width of ['', '231px', '300px', '381px', '431px', '521px', `${fits}px`]) {
     await away()
     await list().locator('.panel').evaluate((el, width) => (el.style.width = width), width)
     await box().evaluate((el) => (el.scrollTop = el.scrollHeight))
@@ -247,12 +252,14 @@ test('Positions: no notice, longer sum or wider number moves a row while the poi
     const at = await close.boundingBox()
     const heights = () => box().locator('tbody tr').evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().height))
     const were = await heights()
+    const seen = await room()
     // gains a thousand times as large: every column and both sums get wider
     await a.app.evaluate(() => void ((globalThis as any).__big = true))
     await churn((positions) => ((globalThis as any).__big ? positions.map((p) => ({ ...p, averageOpenPrice: p.averageOpenPrice! + 123456 })) : positions))
     await expect(list().locator('.totals')).toContainText(/Open -\d+,\d{3},\d{3}|Open -\d{7,}|Open -\$\d+,\d{3},\d{3}/)
     expect((await close.boundingBox())!.y, `panel ${width}`).toBe(at!.y)
     expect(await heights(), `panel ${width}`).toEqual(were)
+    expect(await room(), `panel ${width}`).toBe(seen)
     await a.app.evaluate(() => void ((globalThis as any).__big = false))
     await page.waitForTimeout(500)
     expect((await close.boundingBox())!.y, `panel ${width}, back`).toBe(at!.y)
@@ -512,6 +519,8 @@ test('Positions: a long list keeps its place behind another tab and in a sort th
   await away()
   await churn(swing)
   await box().evaluate((el) => (el.scrollTop = 900))
+  // the rows there are drawn: from here on only the sort changes them
+  await page.waitForTimeout(500)
   const was = await names()
   await expect.poll(names, { timeout: 10_000 }).not.toEqual(was)
   await page.waitForTimeout(3000)

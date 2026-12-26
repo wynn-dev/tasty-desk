@@ -570,7 +570,8 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
       ) : (
         <div className="scroll positions-list" ref={list} tabIndex={0} aria-label="Positions" onKeyDown={onKey} onMouseDown={(e) => setCurrent((e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key)} {...frame.watch}>
           <table className="grid positions">
-            <thead onContextMenu={onHeadMenu}>
+            {/* a click on a header leaves the keyboard where it was: with it in the list the rows would never sort by themselves */}
+            <thead onMouseDown={(e) => e.preventDefault()} onContextMenu={onHeadMenu}>
               <tr>
                 <SortTh by="symbol" sort={sort} first="asc" onSort={(sort) => update({ sort })}>
                   Symbol

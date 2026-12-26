@@ -857,6 +857,10 @@ table.grid {
 .orders-list {
   scrollbar-gutter: stable;
 }
+/* and here that of the one below: it came and went with the width of the numbers, and moved Close under the pointer */
+.positions-list {
+  overflow-x: scroll;
+}
 /* the row the arrow keys are on: its cells draw the frame, as the buttons lie over the row's own */
 :is(.orders-list, .positions-list):focus {
   outline: none;

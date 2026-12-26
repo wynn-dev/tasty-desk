@@ -51,8 +51,9 @@ export const MIN_PROTOCOL_VERSION = 2
  * - `analytics.surface`: `analytics.surface.subscribe` / `.unsubscribe`, `surface` events
  * - `state.parts`: `state.get {after}` answers in parts
  * - `alerts`: price alerts, watched by the server (`alerts.*`, `alerts` events)
+ * - `server.update`: the server's own updates (`server.updateStatus`, `server.checkUpdate`, `server.update`, `serverUpdate` events)
  */
-export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface', 'state.parts', 'alerts'] as const
+export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface', 'state.parts', 'alerts', 'server.update'] as const
 export type ProtocolFeature = (typeof PROTOCOL_FEATURES)[number]
 
 /** WebSocket path on the server. */
@@ -202,6 +203,8 @@ export interface EventMap {
   watchlists: SyncedWatchlists
   /** price alerts changed: set, moved, removed or reached */
   alerts: PriceAlerts
+  /** the server's own update moved on (see `server.update`) */
+  serverUpdate: ServerUpdate
   /** market metrics of one symbol this connection subscribed changed (about once a minute) */
   metrics: MarketMetrics
   /** a volatility surface this connection subscribed was recomputed (every few seconds while it changes) */
@@ -218,6 +221,56 @@ export interface EventMsg<E extends EventName = EventName> {
 
 export type ServerMsg = HelloMsg | ReadyMsg | ErrorMsg | ResponseMsg | EventMsg | PingMsg
 export type ClientMsg = AuthMsg | PairMsg | RequestMsg | PingMsg
+
+// ------------------------------------------------------------------ the server's own updates
+
+/**
+ * - `unknown`: it has not looked yet
+ * - `current`: the newest finished release runs
+ * - `available`: `latest` is there and nothing is being done about it
+ * - `downloading`: also covers the checks of what was downloaded
+ * - `waiting`: `latest` is downloaded and checked, and installs once `reason` is over
+ * - `installing`: the server restarts in a moment, and refuses connections until the new version has shown that it works
+ * - `failed`: `reason` says what went wrong and `fix` what to do; the old version runs
+ */
+export type ServerUpdateState = 'unknown' | 'current' | 'available' | 'downloading' | 'waiting' | 'installing' | 'failed'
+
+/** How the last installation ended. After the restart this tells success from going back. */
+export interface ServerUpdateResult {
+  from: string
+  to: string
+  /** ms since the epoch, by the server's clock; another value than before the restart = this is about the update just made */
+  at: number
+  /** `updated`: `to` runs. `went_back`: `to` did not start properly and `from` runs again, with everything as it was. */
+  result: 'updated' | 'went_back'
+  /** why it went back */
+  reason?: string
+}
+
+/** The server's own update. Every text is for the user, as it is. */
+export interface ServerUpdate {
+  /** the version that runs */
+  version: string
+  /** the newest finished release, when it is higher than `version` */
+  latest?: string
+  /** when it last asked for releases and got an answer (ms) */
+  checkedAt?: number
+  state: ServerUpdateState
+  /** somebody asked for this one (`server.update`), so it does not wait for the markets to close */
+  requested: boolean
+  /** `downloading`: 0 to 1 */
+  progress?: number
+  /** `waiting`: what it waits for; `failed`: what went wrong */
+  reason?: string
+  /** the exact next step (a command, mostly), for `failed` or `cannot` */
+  fix?: string
+  /** whether `server.update` can work on this server; `cannot` says why not. Turning automatic updates off is no obstacle. */
+  canUpdate: boolean
+  cannot?: string
+  /** it also updates by itself, while markets are closed */
+  automatic: boolean
+  last?: ServerUpdateResult
+}
 
 // ------------------------------------------------------------------ user state
 
@@ -349,6 +402,16 @@ export interface Methods {
   /** the user saw the unknown-outcome warning or a cancel's result (kept, not erased); `seen` is the `broker.updatedAt` they were shown (0 without one), and without it no result is acknowledged; `outcome` is the one they were shown (an app's own "unknown" while an answer is lost counts), and any other one is unseen again; `hideOnly` hides it for this device and never lifts the block on another close */
   'intents.acknowledge': { params: { intentId: string; seen?: number; outcome?: IntentOutcome; hideOnly?: boolean }; result: OrderIntent }
   'server.setReadOnly': { params: { readOnly: boolean }; result: ConnectionStatus }
+  /** what the server knows about its own update; every change follows as a `serverUpdate` event */
+  'server.updateStatus': { params: void; result: ServerUpdate }
+  /** look for a newer release now; answers when it has looked */
+  'server.checkUpdate': { params: void; result: ServerUpdate }
+  /**
+   * Install the newest finished release now, whatever the markets do. The
+   * server finds and checks it itself: there is nothing to pass. Answers at
+   * once; asking again while it is under way changes nothing.
+   */
+  'server.update': { params: void; result: ServerUpdate }
   'devices.list': { params: void; result: DeviceInfo[] }
   'devices.grant': { params: { deviceId: string; permissions: DevicePermission[] }; result: DeviceInfo }
   'devices.revoke': { params: { deviceId: string }; result: DeviceInfo }
@@ -437,6 +500,9 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'intents.recheck': 'read',
   'intents.acknowledge': 'read',
   'server.setReadOnly': 'read',
+  'server.updateStatus': 'read',
+  'server.checkUpdate': 'read',
+  'server.update': 'trade',
   'devices.list': 'admin',
   'devices.grant': 'admin',
   'devices.revoke': 'admin',

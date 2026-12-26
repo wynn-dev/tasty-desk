@@ -29,7 +29,7 @@ import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '
 import { useRowMenu, type BuildMenu } from '../components/ContextMenu'
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals, signClass } from '../format'
-import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, intentsBox, resultsBox, statusBox } from '../store/app'
+import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useDraft, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, intentsBox, resultsBox, statusBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import { rememberSize, usualSizes } from '../store/usualSize'
@@ -628,6 +628,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
   /** A sent draft (any outcome, unknown included) stays latched until "New order" or an edit. */
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
+
+  /** Nothing but the symbol of its link group, which comes back by itself. */
+  const follows =
+    legs.length === 1 && legs[0].instrument.symbol === linked?.symbol && legs[0].side === 'buy' && !legs[0].action && !closeSrc &&
+    usual !== null && orderType === 'Limit' && tif === 'Day' && !(price || stop || effect || bracket) && !busy && !reviewed
+  useDraft(legs.length > 0 && !latched && !follows)
 
   /** The latched order's record: a quick send that failed has only the id it was asked with. */
   const latchedIntent = current ?? (latched && quickOp.current?.key === key ? [...intents.values()].find((i) => i.clientRequestId === quickOp.current?.id) : undefined)

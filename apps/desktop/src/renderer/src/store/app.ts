@@ -1,10 +1,11 @@
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { workingOrders } from '@tasty-desk/core/replaced'
 import type { AlertsView } from '@shared/alerts'
 import type { Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { LinkUpdate } from '@shared/ipc'
 import type { OrderResult } from '@shared/results'
+import type { UpdateState } from '@shared/update'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
 import { showLook } from '../look'
@@ -23,6 +24,8 @@ export const lockBox = new Box<LockState | null>(null)
 export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
 export const unsavedBox = new Box(false)
+export const updateBox = new Box<UpdateState | null>(null)
+export const updateOpenBox = new Box(false)
 export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
 /** price alerts, kept and watched by the server */
 export const alertsBox = new Box<AlertsView>({ alerts: [] })
@@ -180,10 +183,13 @@ export async function initAppStores() {
   tasty.on('windowVisible', (visible) => windowVisibleBox.set(visible))
   tasty.on('freshness', afterSnapshot((f) => freshnessBox.set(f)))
   tasty.on('unsaved', afterSnapshot((u) => unsavedBox.set(u)))
+  tasty.on('update', afterSnapshot((u) => updateBox.set(u)))
   tasty.on('userState', afterSnapshot(applyUserState))
   tasty.on('watchlists', afterSnapshot(putWatchlists))
   tasty.on('alerts', afterSnapshot((v) => alertsBox.set(v)))
 
+  // before a reload it may have held some
+  tasty.setDraft(false)
   const init = await tasty.init()
   const { boot } = init
   const { status } = boot
@@ -200,6 +206,8 @@ export async function initAppStores() {
   resultsBox.set(boot.results)
   newsBox.set(boot.news)
   unsavedBox.set(boot.unsaved)
+  updateBox.set(boot.update)
+  updateOpenBox.set(boot.showUpdate)
   watchlistsBox.set(boot.watchlists)
   alertsBox.set(boot.alerts)
   if (boot.agent) showAgent(boot.agent)
@@ -224,6 +232,7 @@ export const useAgent = () => agentBox.use()
 export const useLock = () => lockBox.use()
 export const useFreshness = () => freshnessBox.use()
 export const useUnsaved = () => unsavedBox.use()
+export const useUpdate = () => updateBox.use()
 export const useWatchlists = () => watchlistsBox.use()
 export const useAlerts = () => alertsBox.use()
 export const useIntents = () => intentsBox.use()
@@ -251,6 +260,18 @@ export function useHold(ids: string[]) {
     heldBox.set([...heldBox.get(), mine])
     return () => heldBox.set(heldBox.get().filter((x) => x !== mine))
   }, [key])
+}
+
+let drafts = 0
+/** While `held` anywhere, a restart for an update asks first: order input that was not sent would be gone. */
+export function useDraft(held: boolean) {
+  useEffect(() => {
+    if (!held) return
+    if (drafts++ === 0) tasty.setDraft(true)
+    return () => {
+      if (--drafts === 0) tasty.setDraft(false)
+    }
+  }, [held])
 }
 
 export const useAlarms = () => alarmsBox.use()

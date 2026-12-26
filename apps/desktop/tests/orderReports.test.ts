@@ -10,7 +10,7 @@ let orders: Order[]
 vi.hoisted(() => vi.stubGlobal('window', { addEventListener: () => {}, tasty: { on: () => {} } }))
 vi.mock('../src/renderer/src/store/app', () => ({
   useAccount: () => ({ orders }), useStatus: () => null, useIntents: () => new Map(), useSettings: () => ({}), useLacks: () => false,
-  useOffline: () => undefined, useStop: () => undefined, useLinked: () => undefined, showOrdersBox: { use: () => null }
+  useOffline: () => undefined, useStop: () => undefined, useDraft: () => undefined, useLinked: () => undefined, showOrdersBox: { use: () => null }
 }))
 
 /** The row of each, wherever the list puts it. */

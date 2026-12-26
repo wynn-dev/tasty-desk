@@ -31,6 +31,7 @@ import type { DeskCommand, PanelPlace, PlacedPanel } from './desk'
 import type { Look } from './looks'
 import type { OrderResult } from './results'
 import type { DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
+import type { RestartHold, UpdateState } from './update'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
 /** The symbol of every link group, and which group's pick this answers when it was made in the window it goes to. */
@@ -86,7 +87,8 @@ export const IPC = {
   agentCopy: 'agent:copy',
   agentRespond: 'agent:respond',
   unlock: 'lock:unlock',
-  lockUpdate: 'lock:update'
+  lockUpdate: 'lock:update',
+  updateRestart: 'update:restart'
 } as const
 
 /** send() channels: renderer -> main fire-and-forget */
@@ -113,7 +115,10 @@ export const SEND = {
   metricsSub: 'an:metricsSub',
   metricsUnsub: 'an:metricsUnsub',
   surfaceSub: 'an:surfaceSub',
-  surfaceUnsub: 'an:surfaceUnsub'
+  surfaceUnsub: 'an:surfaceUnsub',
+  updateCheck: 'update:check',
+  updateAuto: 'update:auto',
+  draft: 'win:draft'
 } as const
 
 /** main -> renderer events */
@@ -154,7 +159,9 @@ export const EVT = {
   waiting: 'intent:waiting',
   alarm: 'server:alarm',
   metrics: 'an:metrics',
-  surface: 'an:surface'
+  surface: 'an:surface',
+  update: 'update:state',
+  showUpdate: 'win:showUpdate'
 } as const
 
 /** A candle update; `stale` marks bars from the startup cache. */
@@ -292,6 +299,14 @@ export interface TastyApi {
   lockNow(): void
   updateLock(patch: Partial<LockSettings>): Promise<LockState>
 
+  /** Look for a newer Tasty Desk now. */
+  checkUpdate(): void
+  setAutoUpdate(on: boolean): void
+  /** Installs the version that is ready and opens it. Not while something would be cut off that is not in `accepted`: that comes back, and nothing happened. */
+  restartToUpdate(accepted: RestartHold[]): Promise<RestartHold[]>
+  /** Whether this window holds order input that was not sent. */
+  setDraft(held: boolean): void
+
   /** Shared through the server with the owner's other devices; null deletes. */
   setUserState(key: string, value: unknown, source?: unknown): void
 
@@ -337,6 +352,9 @@ export interface TastyApi {
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void
   on(evt: 'metrics', cb: (p: MarketMetrics) => void): () => void
   on(evt: 'surface', cb: (p: VolSurface) => void): () => void
+  on(evt: 'update', cb: (p: UpdateState) => void): () => void
+  /** to one window: Check for Updates… was chosen */
+  on(evt: 'showUpdate', cb: () => void): () => void
 }
 
 export {

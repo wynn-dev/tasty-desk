@@ -256,7 +256,9 @@ On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a
 bun apps/server/scripts/sign-release.ts <folder> <version>    # puts the version into SHA256SUMS and writes SHA256SUMS.sig
 ```
 
-Upload both with the other files, then publish. Changing a file afterwards means signing again.
+Upload both with the other files, then publish. Changing a file afterwards means signing again. The Mac ZIPs keep the names `release-mac.sh` gives them.
+
+**Updates.** A notarized release looks for a newer one shortly after it starts and every four hours, and downloads it in the background. The status bar then shows **Update**; the new version is installed when you quit Tasty Desk, or at once with the button there. Tasty Desk never restarts by itself, and asks first while an order is being sent or a ticket holds input that was not. **Tasty Desk → Check for Updates…** looks at once, says what came of it, and has the setting that turns looking by itself off. Only a finished release with a higher version counts, and it is installed only if the release's signed checksums name exactly that file and Apple's signature is of the same developer. It asks GitHub alone and sends nothing about you. Tasty Desk has to be in your Applications folder. Edge and development builds do not update themselves.
 
 On first start it opens the **Server** dialog. It needs a server; there is no direct-to-tastytrade mode any more.
 

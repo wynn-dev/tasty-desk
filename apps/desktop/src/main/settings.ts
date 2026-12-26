@@ -39,6 +39,13 @@ export interface ServerRecord {
   name?: string
 }
 
+/** A version macOS was given to install. */
+interface Installing {
+  version: string
+  /** with Restart, not just on quit */
+  asked: boolean
+}
+
 interface StateFile {
   settings: Settings
   /** this computer's lists from before the server kept them (then in `settings.watchlists`), until a server has taken them */
@@ -59,6 +66,9 @@ interface StateFile {
   news?: NewsBook
   /** order news makes no sound */
   muted?: boolean
+  /** does not look for updates by itself */
+  updatesOff?: boolean
+  installing?: Installing
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -116,7 +126,9 @@ class Store {
       lock: parsed.lock,
       look: parsed.look && asLook(parsed.look),
       news: readBook(parsed.news),
-      muted: parsed.muted === true
+      muted: parsed.muted === true,
+      updatesOff: parsed.updatesOff === true,
+      installing: typeof parsed.installing?.version === 'string' ? parsed.installing : undefined
     }
   }
 
@@ -157,6 +169,27 @@ class Store {
   setMuted(muted: boolean) {
     this.state.muted = muted
     this.scheduleSave()
+  }
+
+  get autoUpdate(): boolean {
+    return !this.state.updatesOff
+  }
+
+  setAutoUpdate(on: boolean) {
+    this.state.updatesOff = !on
+    this.scheduleSave()
+  }
+
+  /** The version the next start should be. */
+  get installing(): Installing | undefined {
+    return this.state.installing
+  }
+
+  setInstalling(next: Installing | undefined) {
+    const had = this.state.installing
+    if (next?.version === had?.version && next?.asked === had?.asked) return
+    this.state.installing = next
+    this.flush()
   }
 
   get ownLists(): Watchlist[] | undefined {

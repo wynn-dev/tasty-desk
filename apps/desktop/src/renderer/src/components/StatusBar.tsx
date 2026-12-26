@@ -7,6 +7,7 @@ import { AlertsButton } from './Alerts'
 import { cleanError, Icon } from './common'
 import { NewsSound, OrderNews } from './OrderNews'
 import { OrderResults } from './OrderResults'
+import { UpdateButton } from './Updates'
 
 const ENV_LABEL: Record<Env | 'unknown', string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE', unknown: 'UNKNOWN' }
 
@@ -153,6 +154,7 @@ export function StatusBar({
         </span>
       )}
       <Clock />
+      <UpdateButton />
       <button className="look-btn" onClick={onOpenLook} title="Choose how Tasty Desk looks">
         Look
       </button>

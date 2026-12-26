@@ -3207,7 +3207,8 @@ body:has(.app.locked) .modal-backdrop {
 .wl .symbol-input input::placeholder {
   text-transform: none;
 }
-.wl-lists {
+.wl-lists,
+.wl-lists .col-picker {
   display: inline-flex;
   gap: 6px;
 }

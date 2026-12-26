@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Icon } from './common'
 
 export interface ColumnGroup<Id extends string> {
   /** none: the only group */
@@ -14,12 +15,14 @@ interface Props<Id extends string> {
   visible: readonly Id[]
   /** how to see the ones that do not */
   hint?: string
+  /** an icon among icons, where the word leaves no room for the rest */
+  icon?: boolean
   /** `undefined`: back to the default columns */
   onChange: (ids: Id[] | undefined) => void
 }
 
 /** The Columns button of a table, and its menu: what the table shows. */
-export function ColumnPicker<Id extends string>({ groups, chosen, visible, hint = 'Widen the panel to see them all', onChange }: Props<Id>) {
+export function ColumnPicker<Id extends string>({ groups, chosen, visible, hint = 'Widen the panel to see them all', icon, onChange }: Props<Id>) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -50,8 +53,8 @@ export function ColumnPicker<Id extends string>({ groups, chosen, visible, hint 
   const hidden = chosen.filter((c) => !visible.includes(c)).length
   return (
     <div className="col-picker" ref={ref}>
-      <button onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        Columns
+      <button className={icon ? 'icon' : undefined} aria-label="Columns" title={icon ? 'Choose the columns' : undefined} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {icon ? <Icon name="columns" /> : 'Columns'}
       </button>
       {open && createPortal(
         <div className="col-menu" ref={menu}>

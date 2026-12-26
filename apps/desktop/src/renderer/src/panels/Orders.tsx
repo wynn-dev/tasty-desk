@@ -711,13 +711,14 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     list
   )
 
-  const listed = newestFirst(orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? works(o) : orderStatus(o) === 'Filled')))
+  const inFilter = (o: Order) => (filter === 'all' ? true : filter === 'working' ? works(o) : orderStatus(o) === 'Filled')
+  const listed = newestFirst(orders.filter(inFilter))
   const finding = !!find.trim()
   const finds = finding ? finder(find, listed) : () => true
   const found = listed.filter(finds)
   const undecided = openQuestions(intents.values())
-  // What is on its way, not known, or being changed right here stays on the list, whatever is looked for.
-  const shown = finding ? listed.filter((o) => finds(o) || open.has(keyOf(o)) || undecided(o, maybeReplacedText(o))) : listed
+  // What is on its way or not known stays on the list, whatever is looked for; what is being changed right here, also in every list.
+  const shown = newestFirst(orders.filter((o) => open.has(keyOf(o)) || (inFilter(o) && (finds(o) || undecided(o, maybeReplacedText(o))))))
 
   const midShown = filter === 'working'
   // Only Working has a Mid column to sort by.

@@ -30,7 +30,7 @@ import { bringForward, covered, deskKeys, kindOf, runCommand } from './deskKeys'
 import { returnTo } from './dockLayout'
 import { closeMoved, placeOf, watchClosed } from './panelPlace'
 import { Box } from './store/box'
-import { lockBox, setLinked, showOrdersBox, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
+import { lockBox, pickLinked, showOrdersBox, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { lastSetup } from './panels/chart/setup'
@@ -288,7 +288,7 @@ function useFirstSymbol(newDesk: boolean) {
   const linked = useLinked('red')
   const first = useWatchlists().lists[0]?.items[0]
   useEffect(() => {
-    if (newDesk && !linked && first && !wasPicked('red')) setLinked('red', first)
+    if (newDesk && !linked && first && !wasPicked('red')) pickLinked('red', first)
   }, [newDesk, linked, first])
 }
 

@@ -73,13 +73,31 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
   dock.addEventListener('dblclick', doubleClick)
 }
 
-/** Selects a panel and gives it the keys. */
-function goTo(panel: Panel) {
+/** what of a panel takes the keys: its rows or drawing, and the ticket's body as after a click on it */
+const KEYS = '[tabindex="0"]:not(button, input, select, a), .ticket-body'
+/** the panel gone to whose rows are not there yet */
+let coming: MutationObserver | undefined
+
+/** Selects a panel and gives it the keys, or as soon as its rows are there: unless they went anywhere else by then. */
+function goTo(api: DockviewApi, panel: Panel) {
+  coming?.disconnect()
   panel.api.setActive()
   const content = panel.view.content.element
   if (content.contains(document.activeElement)) return
   ;(document.activeElement as HTMLElement | null)?.blur()
-  content.querySelector<HTMLElement>('[tabindex="0"]:not(button, input, select, a)')?.focus({ preventScroll: true })
+  const give = () => {
+    const at = document.activeElement
+    // a symbol entered in this panel meanwhile is what its rows wait for
+    if (content.contains(at) && at!.matches(FIELDS)) return
+    if (api.activePanel !== panel || (at && at !== document.body)) return coming?.disconnect()
+    const to = covered() ? null : content.querySelector<HTMLElement>(KEYS)
+    if (!to) return
+    coming?.disconnect()
+    to.focus({ preventScroll: true })
+  }
+  coming = new MutationObserver(give)
+  coming.observe(content, { childList: true, subtree: true })
+  give()
 }
 
 /** Shows a panel without selecting it: what is typed next still goes where it did. */
@@ -125,5 +143,5 @@ export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do:
   const at = all.indexOf(api.activePanel!)
   const to = at >= 0 ? all[(at + 1) % all.length] : (all.find((p) => p.api.isVisible) ?? all[0])
   if (!to && (await tasty.askOtherWindow(c.kind, c))) return
-  goTo(to ?? add(c.kind))
+  goTo(api, to ?? add(c.kind))
 }

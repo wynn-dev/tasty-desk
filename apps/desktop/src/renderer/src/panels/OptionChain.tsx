@@ -176,7 +176,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     if (!under && params.symbol) void tasty.resolve(params.symbol).then(setLocal).catch(() => {})
   }, [params.symbol, under])
 
-  useEffect(() => setTitle(under ? `Chain · ${under.symbol}` : 'Option Chain'), [under?.symbol, setTitle])
+  useEffect(() => setTitle(under ? `Chain · ${nameOfSymbol(under.symbol)}` : 'Option Chain'), [under?.symbol, setTitle])
 
   useEffect(() => {
     if (!under) return

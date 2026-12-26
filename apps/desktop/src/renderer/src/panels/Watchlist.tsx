@@ -30,7 +30,7 @@ import { useKeepPlace } from '../components/keepPlace'
 import { holdOrder, nextSort, sortRows } from '../components/sort'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { useLook } from '../look'
-import { setLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
+import { pickLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
 import { watchlistColumns } from '../store/columns'
 import { getQuote, onQuoteFlush, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import { copyItems, rowsText } from '../tableText'
@@ -399,7 +399,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     selectedSymRef.current = rows[r].symbol
     redrawRef.current()
   }
-  const pickRow = ({ symbol, instrumentType, streamerSymbol }: WatchItem) => setLinked(params.link, { symbol, instrumentType, streamerSymbol })
+  const pickRow = ({ symbol, instrumentType, streamerSymbol }: WatchItem) => pickLinked(params.link, { symbol, instrumentType, streamerSymbol })
 
   const sortKey = sort ? `${sort.by} ${sort.dir}` : ''
   /** the rows as they are drawn, and of which list and sort */
@@ -570,7 +570,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
     /** The symbol as it fits its column. */
     const fitSymbol = (r: number, w: number) => {
-      const s = items[r].symbol
+      const s = nameOfSymbol(items[r].symbol)
       if (symW[r] <= w) return s
       let n = s.length - 1
       while (n > 0 && ctx.measureText(`${s.slice(0, n)}…`).width > w) n--
@@ -957,7 +957,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       ctx.font = theme.font
       digitW = ctx.measureText('0').width
       ctx.font = theme.fontBold
-      symW = items.map((i) => ctx.measureText(i.symbol).width)
+      symW = items.map((i) => ctx.measureText(nameOfSymbol(i.symbol)).width)
       relayout()
       // Setting the size cleared the canvas: draw now, not a frame later, so resizing never blinks.
       if (raf) cancelAnimationFrame(raf)
@@ -1397,13 +1397,13 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   )
 }
 
-const symbolOf = ({ undo }: Step) => (undo.op === 'add' ? undo.item.symbol : '')
+const symbolOf = ({ undo }: Step) => (undo.op === 'add' ? nameOfSymbol(undo.item.symbol) : '')
 
 /** What a cell says. */
 function watchText(id: 'sym' | WatchlistColumnId, symbol: string, q: Quote | undefined): string {
   switch (id) {
     case 'sym':
-      return symbol
+      return nameOfSymbol(symbol)
     case 'last':
       return fmtPrice(pricesOf(q).last)
     case 'chg':

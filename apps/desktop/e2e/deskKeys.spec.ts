@@ -168,6 +168,52 @@ test('a panel shortcut goes to the panel, then to the next of its kind, and adds
   await expect(page.locator('.dv-tab')).toHaveCount(before.length + 1)
 })
 
+test('a panel shortcut gives that panel the keys, also the first time and before its rows are there', async () => {
+  a = await launch()
+  const { page } = a
+  await chartOf('AAPL')
+  /** The keys go to the panel, and stay in it. */
+  const inside = (kind: string, what: string) => expect(panel(page, kind).locator(what).and(page.locator(':focus'))).toBeVisible({ timeout: 15_000 })
+  // each of these is new on this desk, and its rows or drawing come after it
+  await menu('Option Chain')
+  await inside('chain', '.grid-scroll')
+  await menu('Time && Sales')
+  await inside('timesales', '.grid-scroll')
+  await menu('Vol Surface')
+  await inside('surface', '.vs-canvas')
+  await menu('Order Ticket')
+  await inside('ticket', '.ticket-body')
+  // from there a letter starts a symbol, as in any panel, and nothing was ordered
+  await page.keyboard.type('msft')
+  await expect(box(page, 'ticket')).toHaveValue('MSFT')
+  await page.keyboard.press('Enter')
+  await expect(selected(page)).toHaveText(/MSFT/)
+  expect(await page.evaluate(() => window.tasty.intents())).toEqual([])
+})
+
+test('a panel whose rows come late never takes the keys from where they went meanwhile', async () => {
+  a = await launch()
+  const { page } = a
+  await chartOf('AAPL')
+  // the chain waits for its strikes until the test lets them through
+  await a.app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: any[]) => any>
+    const real = handlers.get('sym:chain')!
+    ipcMain.removeHandler('sym:chain')
+    ipcMain.handle('sym:chain', async (...args) => {
+      await new Promise<void>((r) => ((globalThis as any).__chain = r))
+      return real(...args)
+    })
+  })
+  await menu('Option Chain')
+  await expect.poll(() => a.app.evaluate(() => !!(globalThis as any).__chain)).toBe(true)
+  await box(page, 'watchlist').click()
+  await a.app.evaluate(() => (globalThis as any).__chain())
+  await expect(panel(page, 'chain').locator('.grid-scroll')).toBeVisible({ timeout: 15_000 })
+  await page.waitForTimeout(300)
+  await expect(box(page, 'watchlist')).toBeFocused()
+})
+
 test('a new chart is a copy of the one beside it', async () => {
   a = await launch()
   const { page } = a

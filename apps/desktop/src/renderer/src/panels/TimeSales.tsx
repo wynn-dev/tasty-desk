@@ -54,7 +54,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
   /** the print the arrow keys are on, for the menu key: not its place, as new ones move it down */
   const keyAt = useRef<Print | undefined>(undefined)
 
-  useEffect(() => setTitle(symbol ? `T&S · ${symbol}` : 'Time & Sales'), [symbol, setTitle])
+  useEffect(() => setTitle(symbol ? `T&S · ${nameOfSymbol(symbol)}` : 'Time & Sales'), [symbol, setTitle])
 
   // Once typing stops, so 5 on the way to 500 filters nothing. A number that can't be read hides no trade.
   useEffect(() => {

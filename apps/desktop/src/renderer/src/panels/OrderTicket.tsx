@@ -29,7 +29,7 @@ import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '
 import { useRowMenu, type BuildMenu } from '../components/ContextMenu'
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals, signClass } from '../format'
-import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useDraft, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, useUpdates, intentsBox, resultsBox, statusBox } from '../store/app'
+import { newestPick, onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useDraft, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, useUpdates, intentsBox, resultsBox, statusBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import { rememberSize, usualSizes } from '../store/usualSize'
@@ -280,7 +280,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** live account data (not the startup cache): nothing is reviewed or derived without it (H3) */
   const dataLive = useFreshness().live
   /** a draft staged from a position (Close): dropped when that position changes or goes stale */
-  const [closeSrc, setCloseSrc] = useState<{ positionKey: string; quantity: number } | null>(null)
+  const [closeSrc, setCloseSrc] = useState<{ positionKey: string; quantity: number; pick: string } | null>(null)
   /** counts the drafts started, so the symbol picker knows when a newer one is shown */
   const [drafts, setDrafts] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -407,6 +407,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(() => {
     if (!linked || legs.length > 1) return
     if (!lookup && legs[0]?.instrument.symbol === linked.symbol) return
+    // Picked before Close was clicked, and only now looked up: the closing order is the newer one, and stays as it is.
+    if (closeSrc?.pick === newestPick(params.link)) return
     const cleared = closeSrc && !goingOut && !(phase.kind === 'outcome' && phase.sent)
     setNotice(cleared ? `The linked symbol changed to ${nameOfSymbol(linked.symbol)}: the closing order for ${nameOfSymbol(legs[0]?.instrument.symbol ?? '')} was cleared.` : null)
     startDraft([{ instrument: linked, side: 'buy', ratio: 1 }])
@@ -432,7 +434,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             setOrderType('Stop')
             setStop(quoteText(o.stop))
           }
-          if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
+          if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity, pick: newestPick(params.link) })
           return true
         }
         const more = o.legs.filter((l) => !legs.some((x) => x.instrument.symbol === l.instrument.symbol))

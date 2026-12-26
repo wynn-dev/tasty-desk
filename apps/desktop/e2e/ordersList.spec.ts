@@ -482,6 +482,48 @@ test('Orders: no search and no sort hides an order on its way, of an unknown out
   }
 })
 
+test('Orders: a changed price, reviewed and not sent, stays in sight whichever orders are listed', async () => {
+  const { page, orders } = await open()
+  const [spy, amd] = await place(page, [buy('SPY', 14), buy('AMD', 15)])
+  const filled = (await place(page, [market('MSFT', 1)]))[0]!
+  const tab = (name: string) => orders.getByRole('button', { name: new RegExp(`^${name}( \\(|$)`) }).click()
+  await row(orders, spy!).locator('.clickable').click()
+  await orders.getByRole('textbox', { name: 'New limit price' }).fill('14.5')
+  // not reviewed yet
+  await tab('Filled')
+  await expect(row(orders, filled)).toBeVisible()
+  await expect(orders.getByRole('textbox', { name: 'New limit price' })).toHaveValue('14.5')
+  await expect(row(orders, amd!)).toHaveCount(0)
+  await tab('Working')
+  await orders.getByRole('textbox', { name: 'New limit price' }).press('Enter')
+  const review = orders.locator('.frozen-change')
+  await expect(review).toContainText(`Change #${spy} to 14.50`)
+  for (const name of ['Filled', 'All', 'Working', 'Filled']) {
+    await tab(name)
+    await expect(review).toContainText(`Change #${spy} to 14.50`)
+    await expect(row(orders, spy!)).toBeVisible()
+  }
+  expect((await keys(orders)).sort()).toEqual([spy, filled].sort())
+  // it counts among the filled ones no more than it did
+  await expect(orders.locator('.averages')).toContainText('MSFT')
+  await expect(orders.locator('.averages')).not.toContainText('SPY')
+  await find(orders).fill('zzz')
+  await expect(orders.locator('.found')).toContainText('0 of 1')
+  await expect(review).toBeVisible()
+  await find(orders).fill('')
+  expect(await sent(page)).toEqual([])
+  // given up, it goes from this list
+  await orders.getByRole('button', { name: 'Discard' }).click()
+  await page.keyboard.press('Escape')
+  await page.mouse.move(5, 5)
+  await panel(page, 'watchlist').locator('canvas').first().click({ position: { x: 5, y: 5 } })
+  await page.mouse.move(5, 5)
+  await expect(row(orders, spy!)).toHaveCount(0)
+  await tab('Working')
+  await expect(row(orders, spy!)).toContainText('14.00')
+  expect(await sent(page)).toEqual([])
+})
+
 test('Orders: the mid beside each order, and a click on bid, mid or ask only fills the price box', async () => {
   const { page, orders } = await open()
   const [aapl] = await place(page, [buy('AAPL', 10)])

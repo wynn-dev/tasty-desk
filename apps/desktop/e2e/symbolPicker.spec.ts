@@ -634,3 +634,63 @@ test('price alerts: Set saves the symbol the box shows, whatever was typed over 
   await expect(symbol).toHaveValue('NOPE')
   expect(await alerts()).toHaveLength(4)
 })
+
+test('Close pressed while a linked symbol is still loading keeps the closing order, also reviewed; a symbol picked after it clears it', async () => {
+  const { page, ticket, chart, release } = await start({ resolve: ['MSFT', 'FDX', 'AAPL'] })
+  const t = panel(page, 'ticket')
+  const review = t.getByRole('button', { name: /^Review/ })
+  const send = t.getByRole('button', { name: /^Send/ })
+  const notice = t.locator('.ticket-notice')
+  const aapl = panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first()
+  const kept = async () => {
+    await page.waitForTimeout(300) // nothing may happen
+    await expect(ticket.input).toHaveValue('AAPL')
+    await expect(notice).toHaveCount(0)
+  }
+  // entered in another panel
+  await chart.input.fill('MSFT')
+  await chart.input.press('Enter')
+  await aapl.getByRole('button', { name: 'Close' }).click()
+  await expect(review).toContainText('SELL TO CLOSE 100 AAPL')
+  await release('resolve AAPL')
+  await release('resolve MSFT')
+  await expect(page.locator('.dv-tab', { hasText: /^MSFT/ })).toBeVisible()
+  await kept()
+  await expect(review).toContainText('SELL TO CLOSE 100 AAPL')
+
+  // the next symbol is newer than the close, as before
+  await chart.input.fill('FDX')
+  await chart.input.press('Enter')
+  await release('resolve FDX')
+  await expect(ticket.input).toHaveValue('FDX')
+  await expect(notice).toContainText('The linked symbol changed to FDX: the closing order for AAPL was cleared.')
+
+  // from another window, and the order reviewed before the answer comes
+  const group = page.locator('.dv-groupview').filter({ has: panel(page, 'chart') })
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), group.getByRole('button', { name: 'Move to a new window' }).click()])
+  const far = panel(pop, 'chart').locator('.symbol-input input').first()
+  await far.fill('MSFT')
+  await far.press('Enter')
+  await expect.poll(() => a.app.evaluate(() => 'resolve MSFT' in (globalThis as any).__picker.waiting)).toBe(true)
+  await aapl.getByRole('button', { name: 'Close' }).click()
+  await release('resolve AAPL')
+  await review.click()
+  await expect(send).toBeVisible()
+  await release('resolve MSFT')
+  await expect(pop.locator('.dv-tab', { hasText: /^MSFT/ })).toBeVisible()
+  await kept()
+  await expect(send).toBeVisible()
+  expect(await page.evaluate(async () => (await window.tasty.intents()).map((i) => i.outcome))).toEqual(['reviewed'])
+
+  // a row of the watchlist needs no lookup: picked after Close, it clears the reviewed order too
+  const rows = panel(page, 'watchlist').locator('canvas.grid-canvas')
+  const at = await rows.evaluate((el: any) => {
+    const css = getComputedStyle(el)
+    const r = Array.from({ length: el.__grid.rowCount() }, (_, i) => el.__grid.getRow(i).symbol).findIndex((s) => s !== 'MSFT' && s !== 'AAPL')
+    return { x: 20, y: parseFloat(css.getPropertyValue('--grid-head')) + (r + 0.5) * parseFloat(css.getPropertyValue('--grid-row')) }
+  })
+  await rows.click({ position: at })
+  await expect(notice).toContainText('the closing order for AAPL was cleared')
+  await expect(send).toHaveCount(0)
+  expect(await page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.dispatch !== undefined))).toEqual([])
+})

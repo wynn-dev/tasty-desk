@@ -85,7 +85,7 @@ test('a long list draws only what is in view, and every row is there, in order a
   // the last one: its Close stages the order for that position
   const last = list().locator('tbody tr').last()
   await expect(last.locator('td').nth(1)).toHaveText('299')
-  await expect(last.locator('td').nth(3)).toHaveText(/\d/)
+  await expect(last.locator('td').nth(5)).toHaveText(/\d/)
   await last.getByRole('button', { name: 'Close' }).click()
   const ticket = panel(a.page, 'ticket')
   await expect(ticket.locator('.legs')).toContainText('QCH')

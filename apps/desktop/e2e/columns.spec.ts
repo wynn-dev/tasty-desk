@@ -40,7 +40,7 @@ async function narrowUntil(page: Page, gone: string) {
   }
 }
 
-const DEFAULTS = ['Symbol', 'Qty', 'Avg', 'Mark', 'Day P/L', 'Open P/L', 'Δ', '']
+const DEFAULTS = ['Symbol', 'Qty', 'Open P/L', 'Day P/L', 'Avg', 'Mark', 'Δ', '']
 
 test('a choice for Positions applies in every window at once and is there after a restart', async () => {
   a = await launch()
@@ -56,7 +56,7 @@ test('a choice for Positions applies in every window at once and is there after 
   await expect(menu.getByText(/^(Symbol|Close)$/)).toHaveCount(0)
   await menu.getByLabel('Average price').uncheck()
   for (const name of ['Days to expiration', 'Market value', 'Theta']) await menu.getByLabel(name).check()
-  const chosen = ['Symbol', 'Qty', 'DTE', 'Mark', 'Value', 'Day P/L', 'Open P/L', 'Δ', 'Theta', '']
+  const chosen = ['Symbol', 'Qty', 'DTE', 'Open P/L', 'Day P/L', 'Mark', 'Value', 'Δ', 'Theta', '']
   for (const w of [page, pop]) await expect.poll(() => heads(w)).toEqual(chosen)
   await page.keyboard.press('Escape')
 
@@ -68,10 +68,10 @@ test('a choice for Positions applies in every window at once and is there after 
   expect((await cells(page, '/ESH7')).Value).toBe('—')
   const put = panel(page, 'positions').locator('tbody tr', { hasText: 'NVDA' })
   await expect(put.locator('td').nth(2)).toHaveText(/^\d+$/)
-  await expect(put.locator('td').nth(4)).toHaveText(/^-[\d,]+\.\d\d$/)
+  await expect(put.locator('td').nth(6)).toHaveText(/^-[\d,]+\.\d\d$/)
   // a short option earns as the days go by
   await expect(put.locator('td').nth(8)).toHaveText(/^\d+\.\d\d$/)
-  const value = panel(page, 'positions').locator('tbody tr', { hasText: 'SPY' }).locator('td').nth(4)
+  const value = panel(page, 'positions').locator('tbody tr', { hasText: 'SPY' }).locator('td').nth(6)
   const seen = new Set<string>()
   await expect.poll(async () => seen.add((await value.textContent())!).size, { timeout: 15_000 }).toBeGreaterThan(2)
 
@@ -198,6 +198,34 @@ test('with more columns than fit, the symbol and Close stay in view and only who
   }
   await pos.locator('tbody tr', { hasText: 'SPY' }).getByRole('button', { name: 'Close' }).click()
   await expect(panel(page, 'ticket').locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('50')
+})
+
+test('in the smallest window Positions shows Open P/L, and says how many columns there still are to the side', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(() => window.tasty.popout({ component: 'positions', params: { link: 'none' } }, 200, 200))])
+  await (await a.app.browserWindow(pop)).evaluate((w) => w.setSize(480, 380))
+  await pop.waitForFunction(() => innerWidth === 480)
+  const pos = panel(pop, 'positions')
+  await expect(pos.locator('tbody tr').first()).toBeVisible()
+  const over = pos.locator('th').last()
+  const said = () => over.evaluate((th) => Number(th.dataset.more ?? 0))
+  const hidden = () => pos.locator('th.under').count()
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await a.page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(pop.locator('html')).toHaveAttribute('data-look', look)
+    await pos.locator('.positions-list').evaluate((el) => (el.scrollLeft = 0))
+    for (const head of ['Open P/L', 'Day P/L']) await expect(pos.locator('th', { hasText: head }), look).not.toHaveClass(/under/)
+    await expect.poll(async () => (await said()) - (await hidden()), look).toBe(0)
+    expect(await said(), look).toBeGreaterThan(0)
+    // each click shows the next ones, until none is left
+    for (let left = await said(); left; left = await said()) {
+      await over.click()
+      await expect.poll(said, look).toBeLessThan(left)
+    }
+    await expect(pos.locator('th', { hasText: 'Δ' })).not.toHaveClass(/under/)
+    await expect(pos.locator('tbody').getByRole('button', { name: 'Close' }).first()).toBeInViewport({ ratio: 1 })
+  }
 })
 
 test("the watchlist shows the chosen columns, says which have no room, and a click still hits what is drawn", async () => {

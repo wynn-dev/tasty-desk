@@ -32,7 +32,7 @@ describe('the columns of Positions', () => {
   })
 
   it('keeps a stored choice in display order, and starts with the ones it always had', () => {
-    expect(normalizePositionColumns(undefined)).toEqual(['qty', 'avg', 'mark', 'day', 'open', 'delta'])
+    expect(normalizePositionColumns(undefined)).toEqual(['qty', 'open', 'day', 'avg', 'mark', 'delta'])
     expect(normalizePositionColumns(['iv', 'gone', 'qty'])).toEqual(['qty', 'iv'])
     expect(normalizePositionColumns([])).toEqual([])
   })

@@ -22,7 +22,7 @@ import { inUse, useHeldOrder } from '../components/heldOrder'
 import { useKeepPlace } from '../components/keepPlace'
 import { NumberField } from '../components/NumberField'
 import { SortTh, sortRows, type Sort } from '../components/sort'
-import { decimalsFor, fmtExact, fmtFill, fmtLeft, fmtPrice, fmtQty, fmtTimeET } from '../format'
+import { decimalsFor, fmtExact, fmtFill, fmtLeft, fmtQty, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
 import { linkTo, putIntent, showOrdersBox, useAccount, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop } from '../store/app'
 import { useInstruments, useQuotesUp } from '../store/instruments'
@@ -136,12 +136,13 @@ function useMarket(o: Order): Market | undefined {
 /** " cr" where the order's own price has it too. */
 const sideOf = (s: { effect?: PriceEffect }) => (s.effect ? spreadEffect(s.effect).toLowerCase() : '')
 
+/** Without a comma in the thousands, as the order's own price beside it: that one is written as it is sent. */
 function Mid({ o }: { o: Order }) {
   const market = useMarket(o)
   const mid = market?.mid
   return (
     <td className="num mid" title={mid ? undefined : 'No current quote'}>
-      {mid ? `${fmtPrice(mid.price, decimalsFor(market.tick(mid.price)))}${sideOf(mid)}` : '—'}
+      {mid ? `${mid.price.toFixed(decimalsFor(market.tick(mid.price)))}${sideOf(mid)}` : '—'}
     </td>
   )
 }

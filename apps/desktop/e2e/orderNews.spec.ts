@@ -241,3 +241,29 @@ test('at any width, in every look, order news pushes neither LIVE, READ-ONLY nor
   await expect(page.locator('.results-bar .outcome')).toHaveText('Outcome unknown')
   await sweep('and an unknown order', widths.filter((w) => w > 800))
 })
+
+test('in the smallest window order news keeps the side, the quantity and the symbol, in every look', async () => {
+  a = await launch()
+  const { page, app } = a
+  await expectConnected(page)
+  const [pop] = await Promise.all([app.waitForEvent('window'), page.evaluate(() => window.tasty.popout({ component: 'positions', params: { link: 'none' } }, 200, 200))])
+  await expectConnected(pop)
+  const win = await app.browserWindow(pop)
+  await win.evaluate((w) => w.setSize(480, 380))
+  await pop.waitForFunction(() => innerWidth === 480)
+  const items = ['Bought 10 AAPL', 'Sold 4 MSFT'].map((words, n) => ({ id: `5WT00001:${n}`, accountNumber: '5WT00001', orderId: `${n}`, kind: 'fill', words, price: ' at 182.41', at: Date.now(), told: Date.now() - n }))
+  await win.evaluate((w, items) => w.webContents.send('news:update', { items, muted: false }), items)
+  const words = pop.locator('.news-words')
+  await expect(words).toHaveText('Bought 10 AAPL')
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(pop.locator('html')).toHaveAttribute('data-look', look)
+    await expect.poll(() => words.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth), look).toBe(true)
+    for (const name of ['.news-more', '.env', '.acct-select', '.agents-btn', '.lock-btn']) await expect(pop.locator(`.statusbar ${name}`), `${name}, ${look}`).toBeInViewport({ ratio: 1 })
+  }
+  // a light that is not fine stays
+  const light = pop.locator('.statusbar .conn').first()
+  await expect(light).toBeHidden()
+  await light.evaluate((el) => (el.className = 'conn conn-reconnecting'))
+  await expect(light).toBeVisible()
+})

@@ -259,6 +259,8 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
     const heads = [...(table?.tHead?.rows[0].cells ?? [])]
     if (!el || !table || !heads.length) return
     const between = heads.slice(1, -1)
+    /** over Close: it says how many columns there still are to the right */
+    const last = heads[heads.length - 1]
     let places: { from: number; to: number }[] = []
     let start = 0
     let end = 0
@@ -271,11 +273,15 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
       between.forEach((th, i) => th.classList.toggle('under', !!under[i]))
       table.dataset.under = under.flatMap((u, i) => (u ? [i + 2] : [])).join(' ')
       table.toggleAttribute('data-scrolled', at > 0)
+      const more = places.filter((p) => p.to - at > end + 1).length
+      last.title = more ? `${more} more to the right: click to see ${more > 1 ? 'them' : 'it'}` : ''
+      if (more) last.dataset.more = `${more}`
+      else delete last.dataset.more
     }
     const measure = () => {
       if (!el.clientWidth) return
       const symbol = heads[0].offsetWidth
-      end = el.clientWidth - heads[heads.length - 1].offsetWidth
+      end = el.clientWidth - last.offsetWidth
       places = between.map((th) => ({ from: th.offsetLeft, to: th.offsetLeft + th.offsetWidth }))
       const over = table.offsetWidth > el.clientWidth
       const pinned = over && end - symbol >= Math.max(0, ...between.map((th) => th.offsetWidth))
@@ -294,13 +300,19 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
       const p = places[between.findIndex((th) => th.contains(e.target as Node))]
       if (p) el.scrollLeft = Math.min(p.from - start, Math.max(p.to - end, el.scrollLeft))
     }
+    const onMore = () => {
+      const next = places.find((p) => p.to - at > end + 1)
+      if (next) el.scrollLeft = next.from - start
+    }
     const ro = new ResizeObserver(measure)
     for (const x of [el, table, ...heads]) ro.observe(x)
+    last.addEventListener('click', onMore)
     el.addEventListener('scroll', onScroll, { passive: true })
     table.tHead!.addEventListener('focusin', onFocus)
     measure()
     return () => {
       ro.disconnect()
+      last.removeEventListener('click', onMore)
       table.tHead?.removeEventListener('focusin', onFocus)
       el.removeEventListener('scroll', onScroll)
     }

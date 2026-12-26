@@ -333,33 +333,36 @@ test('Positions: the line of an underlying adds up its positions, folds them, an
   await expect.poll(symbol).toBe('SPY')
 
   // a position without a known cost: the total of the others, and it does not look current
-  const open_ = heading('AAPL').locator('td').nth(5)
+  const open_ = heading('AAPL').locator('td').nth(2)
   await expect(open_).not.toHaveClass(/not-current/)
   await churn((positions) => positions.map((p) => (p.symbol.startsWith('AAPL ') && p.quantity === -2 ? { ...p, averageOpenPrice: undefined } : p)))
   await expect(open_).toHaveClass(/not-current/)
   await expect(open_).toHaveAttribute('title', 'Not current: waiting for the price of AAPL 01/15/27 290C (average cost)')
   await expect(open_).toHaveText(/\d/)
-  await expect(heading('NVDA').locator('td').nth(5)).not.toHaveClass(/not-current/)
+  await expect(heading('NVDA').locator('td').nth(2)).not.toHaveClass(/not-current/)
 })
 
 test('Positions: a contract that cannot be looked up has no price and counts in no total, and gets its price once it can be', async () => {
   const failing = test.info().outputPath('failing')
   writeFileSync(failing, '')
   await open({ preload: 'failedLookups', serverEnv: { LOOKUPS_FAIL: failing } })
-  await expect(row('AMD').locator('td').nth(3)).not.toHaveText('—')
+  await expect(row('AMD').locator('td').nth(5)).not.toHaveText('—')
   const futures = await inAccount().then((all) => all.map((p) => p.symbol).filter((s) => /^\.?\//.test(s)))
   expect(futures).toHaveLength(3)
-  // Qty, Avg, Mark, Day P/L, Open P/L, Delta: the previous close must not pass for a price, nor its gain for one
-  const cells = (symbol: string) => box().locator('tr[data-key]').filter({ has: a.page.locator(`td.sym[title="${symbol}"]`) }).locator('td').allTextContents()
-  for (const symbol of futures) expect((await cells(symbol)).slice(3, 6)).toEqual(['—', '—', '—'])
-  const total = heading('/ES').locator('td').nth(5)
+  // Open P/L, Day P/L and Mark: the previous close must not pass for a price, nor its gain for one
+  const figures = async (symbol: string) => {
+    const all = await box().locator('tr[data-key]').filter({ has: a.page.locator(`td.sym[title="${symbol}"]`) }).locator('td').allTextContents()
+    return [2, 3, 5].map((n) => all[n])
+  }
+  for (const symbol of futures) expect(await figures(symbol)).toEqual(['—', '—', '—'])
+  const total = heading('/ES').locator('td').nth(2)
   await expect(total).toHaveText('—')
   await expect(total).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
   await expect(list().locator('.totals')).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
 
   rmSync(failing)
   await expect(list().locator('.totals')).not.toHaveClass(/not-current/, { timeout: 30_000 })
-  for (const symbol of futures) expect((await cells(symbol)).slice(3, 6)).not.toContain('—')
+  for (const symbol of futures) expect(await figures(symbol)).not.toContain('—')
   await expect(total).toHaveText(/\d/)
   await expect(total).not.toHaveClass(/not-current/)
 })
@@ -545,7 +548,7 @@ test('Positions and Orders: a later month of a future is what the linked chart a
 test('Positions: narrow, Tab reaches the headers that are out of sight, brings each into view and sorts by it', async () => {
   const page = await open()
   await resize(960, 640)
-  await expect(box().locator('th', { hasText: 'Open P/L' })).toHaveClass(/under/)
+  await expect(box().locator('th', { hasText: 'Δ' })).toHaveClass(/under/)
   await header('Symbol').getByRole('button').focus()
   const heads = await box().locator('th button').allTextContents()
   for (const name of heads.slice(1)) {

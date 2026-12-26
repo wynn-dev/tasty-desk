@@ -25,6 +25,9 @@ for (const type of ['pointerdown', 'keydown', 'keyup', 'focusin'])
 export const inUse = (box: HTMLElement | null) =>
   !!box && (box.matches(':hover') || (box.contains(document.activeElement) && performance.now() - touched < REST_MS) || menuIn(box) || !!box.querySelector('.frozen-change-row'))
 
+/** The list takes the focus of what went from it, so that the arrows go on from there. */
+export const keepFocus = () => void (document.activeElement === document.body && hand instanceof HTMLElement && hand.focus({ preventScroll: true }))
+
 /** Why the arrow of a heading is hollow. */
 export const LATE = 'Not in this order right now: rows stay in place while you use the list, and sort again once you leave it'
 export const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i])
@@ -34,8 +37,7 @@ export const same = (a: readonly string[], b: readonly string[]) => a.length ===
  * `used` the rows it has, which are `late` once they differ. Draw a key that is
  * not in `now` faded and with nothing to press: it goes once the list is left.
  * A change of `view` (what the person sorts by, filters or finds) applies at
- * once. The list is drawn again when a hand comes and when it has left; it
- * takes the focus of what went from it, so that the arrows go on from there.
+ * once. The list is drawn again when a hand comes and when it has left.
  */
 export function useHeldOrder(box: RefObject<HTMLElement | null>, now: readonly string[], view: string, replaces?: (key: string) => string | undefined) {
   const drawn = useRef<{ view: string; keys: readonly string[] }>(undefined)
@@ -45,7 +47,7 @@ export function useHeldOrder(box: RefObject<HTMLElement | null>, now: readonly s
   const keys = was?.view === view && used ? holdOrder(was.keys, now, replaces) : now
   useLayoutEffect(() => {
     drawn.current = { view, keys }
-    if (hand && hand === box.current && document.activeElement === document.body) box.current.focus({ preventScroll: true })
+    if (hand === box.current) keepFocus()
   })
   useEffect(() => {
     if (!used) return

@@ -205,7 +205,7 @@ test('arrow keys, mouse and Escape', async () => {
   // A click takes the clicked row, here into the watchlist.
   await watchlist.input.fill('FED')
   await watchlist.hits.filter({ hasText: 'FDX' }).click()
-  await expect(watchlist.input).toHaveValue('FDX')
+  await expect(watchlist.input).toHaveValue('')
   await expect(watchlist.hits).toHaveCount(0)
 })
 
@@ -218,7 +218,8 @@ test('the next symbol typed after Enter or a click into the box replaces the las
       await expect(at.input, name).toHaveValue(symbol)
       await page.keyboard.press('Enter')
       await expect(page.locator('.symbol-input .spinner')).toHaveCount(0)
-      await expect(at.input, name).toHaveValue(symbol)
+      // the box that adds to a list is empty for the next one
+      await expect(at.input, name).toHaveValue(at === watchlist ? '' : symbol)
     }
     await at.input.click()
     await next('AAPL')
@@ -315,7 +316,7 @@ test('every symbol entered in the watchlist is added, whichever lookup answers f
     waiting['resolve F']()
   })
   await expect.poll(added).toEqual(['FDX', 'AAP', 'F'])
-  await expect(watchlist.input).toHaveValue('FDX')
+  await expect(watchlist.input).toHaveValue('')
   // One that cannot be added still says so.
   await release('resolve NOPE')
   await expect(watchlist.alert).toHaveText('Unknown symbol NOPE')

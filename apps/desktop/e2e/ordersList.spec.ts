@@ -131,6 +131,7 @@ const sign = (orders: Locator) => orders.locator('th[aria-sort]').evaluate((th) 
 test('Orders: a click does not stop the sorting; the mark and the keyboard stay with their order, and Cancel asks about that one', async () => {
   const { page, orders } = await open()
   const [aapl, msft, nvda, spy] = await place(page, [buy('AAPL', 10), buy('MSFT', 20), buy('NVDA', 30), buy('SPY', 40)])
+  await expect.poll(() => keys(orders)).toHaveLength(4)
   // newest first, as it is by itself: a new one is the first soon after a click, wherever the keyboard rests
   await row(orders, nvda!).locator('td.status').click()
   await page.mouse.move(5, 5)
@@ -169,6 +170,7 @@ test('Orders: a click does not stop the sorting; the mark and the keyboard stay 
 test('Orders: a price is changed by keyboard alone: Escape discards its review, Send is for that order, and the arrows go on from it', async () => {
   const { page, orders } = await open()
   const [aapl, msft, nvda, spy] = await place(page, [buy('AAPL', 10), buy('MSFT', 20), buy('NVDA', 30), buy('SPY', 40)])
+  await expect.poll(() => keys(orders)).toHaveLength(4)
   await orders.locator('th.price button').click()
   await turning(msft!)
   await page.mouse.move(5, 5)
@@ -185,8 +187,7 @@ test('Orders: a price is changed by keyboard alone: Escape discards its review, 
     await expect(review).toContainText(`Change #${msft} to 21.00`)
     await expect(review).toBeFocused()
   }
-  await list.focus()
-  for (let n = 0; n < 3; n++) await page.keyboard.press('ArrowDown')
+  await row(orders, msft!).locator('td.status').click()
   await expect(current).toContainText(`#${msft}`)
   await change()
   // it holds the list for as long as it is open

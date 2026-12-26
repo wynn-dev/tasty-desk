@@ -3437,6 +3437,10 @@ body:has(.app.locked) .modal-backdrop {
   max-height: calc(var(--room) - 9px); /* the row's own edges */
   padding: 3px 0;
 }
+/* it has the keyboard for Escape and Tab: its own colours mark it */
+.frozen-change:focus {
+  outline: none;
+}
 .frozen-change > .says {
   align-self: stretch;
   min-height: 0;

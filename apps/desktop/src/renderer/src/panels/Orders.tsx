@@ -18,7 +18,7 @@ import { Confirm } from '../components/Confirm'
 import { copyRowKey, menuPlace, useRowMenu } from '../components/ContextMenu'
 import { cleanError, Empty, LinkPicker, PanelId, Seg, Toolbar } from '../components/common'
 import { FindBox } from '../components/FindBox'
-import { inUse, LATE, useHeldOrder } from '../components/heldOrder'
+import { inUse, keepFocus, LATE, useHeldOrder } from '../components/heldOrder'
 import { useKeepPlace } from '../components/keepPlace'
 import { NumberField } from '../components/NumberField'
 import { SortTh, sortRows, type Sort } from '../components/sort'
@@ -235,6 +235,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
 
   // The price box went, and with it the focus: Escape is still for this change, and Tab goes to its Send.
   const review = useCallback((el: HTMLDivElement | null) => void (document.activeElement === document.body && el?.focus({ preventScroll: true })), [])
+  useLayoutEffect(() => void (editing || keepFocus()), [editing])
 
   const key = keyOf(o)
   useEffect(() => {

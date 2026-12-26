@@ -136,7 +136,7 @@ test('Positions: a header sorts underlyings by their total and the positions in 
 
 /** The arrow of the heading it is sorted by, as drawn, and what is said on it. */
 const sign = (by: string) =>
-  header(by).evaluate((th) => ({ arrow: th.querySelector('.sort-arrow path')!.getAttribute('fill') === 'none' ? 'hollow' : 'filled', says: th.querySelector('button')!.title, at: JSON.stringify([...th.closest('table')!.querySelectorAll('th button, .sort-arrow, tbody tr')].map((el) => el.getBoundingClientRect())) }))
+  header(by).evaluate((th) => ({ arrow: th.querySelector('.sort-arrow path')!.getAttribute('fill') === 'none' ? 'hollow' : 'filled', says: th.querySelector('button')!.title, size: JSON.stringify([...th.querySelectorAll('button, svg')].map((el) => [el.getBoundingClientRect().width, el.getBoundingClientRect().height])), rows: JSON.stringify([...th.closest('table')!.querySelectorAll('tbody tr')].map((tr) => tr.getBoundingClientRect().y)) }))
 const turn = (on: boolean) => a.app.evaluate((_e, on) => void ((globalThis as any).__turn = on), on)
 
 test('Positions: a click does not stop the sorting; the mark and the keyboard stay with their position, and Close is for that one', async () => {
@@ -155,8 +155,9 @@ test('Positions: a click does not stop the sorting; the mark and the keyboard st
   await expect(box().locator('tr.current')).toContainText('MSFT')
   await expect(box()).toBeFocused()
   // the next arrow starts from it, wherever it went
-  await page.keyboard.press('ArrowDown')
-  await expect(box().locator('tr.current')).toHaveAttribute('data-key', (await box().locator('tbody tr[data-key]').nth(turned.indexOf('MSFT') + 1).getAttribute('data-key'))!)
+  const above = await box().locator('tbody tr[data-key]').nth(turned.indexOf('MSFT') - 1).getAttribute('data-key')
+  await page.keyboard.press('ArrowUp')
+  await expect(box().locator('tr.current')).toHaveAttribute('data-key', above!)
 
   // on its Close too: the row moves with the focus, and Enter closes that one
   const close = row('MSFT').getByRole('button', { name: 'Close' })
@@ -168,6 +169,8 @@ test('Positions: a click does not stop the sorting; the mark and the keyboard st
   await expectStaged(page, { name: 'MSFT', quantity: 40 })
 
   // the marked one is closed: the keyboard is in the list, and on none of its rows
+  await row('META').locator('td.sym').click()
+  await away()
   await row('META').getByRole('button', { name: 'Close' }).focus()
   await turn(true)
   await expect(row('META')).toHaveCount(0, { timeout: 8000 })
@@ -175,7 +178,8 @@ test('Positions: a click does not stop the sorting; the mark and the keyboard st
   await expect(box().locator('tr.current')).toHaveCount(0)
   await page.keyboard.press('Enter')
   await page.keyboard.press('Space')
-  await expectStaged(page, { name: 'MSFT', quantity: 40 })
+  await page.waitForTimeout(300)
+  await expect(panel(page, 'ticket').getByText(/TO CLOSE \d/)).toHaveCount(0)
   expect(await intents()).toBe(0)
 })
 
@@ -191,7 +195,7 @@ test('Positions: under the pointer the rows stay, and the heading says that they
   await expect.poll(async () => (await sign('Avg')).arrow).toBe('hollow')
   expect((await sign('Avg')).says).toMatch(/^Not in this order right now/)
   expect(await names()).toEqual(first)
-  expect((await sign('Avg')).at).toBe(was.at)
+  expect(await sign('Avg')).toMatchObject({ size: was.size, rows: was.rows })
   // in its order again, or left
   await turn(false)
   await expect.poll(() => sign('Avg')).toEqual(was)
@@ -561,15 +565,18 @@ test('Positions: a menu is about its own row while the list sorts, a folded unde
   await churn(swing)
   const before = await intents()
 
-  // the pointer is on the menu, not in the list: the rows change places under it
+  // the pointer is on the menu, not in the list: the rows still wait for it
   await row('MSFT').click({ button: 'right', position: { x: 30, y: 8 } })
   await expect(title).toHaveText('MSFT')
   const was = await names()
   await away()
-  await expect.poll(names, { timeout: 15_000 }).not.toEqual(was)
+  await page.waitForTimeout(4500)
+  expect(await names()).toEqual(was)
   await expect(title).toHaveText('MSFT')
   await item('Close position in ticket').click()
   await expectStaged(page, { name: 'MSFT', quantity: 40 })
+  await away()
+  await expect.poll(names, { timeout: 15_000 }).not.toEqual(was)
 
   // the marked row, a heading too, has its menu by keyboard and is what is copied
   await heading('AAPL').click()

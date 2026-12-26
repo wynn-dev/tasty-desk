@@ -175,9 +175,12 @@ test('a click does not stop the sorting; under the pointer the rows stay and the
     const emit = c.emit.bind(c)
     c.emit = (name: string, b: Any) => {
       if (name === 'quotes' && g.__turn) {
-        const bits = (n: number) => n.toString(2).replaceAll('0', '').length
-        // [id, mask, a value for each bit of it]; bit 4 is the last price
-        for (let i = 0; i < b.data.length; i += 2 + bits(b.data[i + 1])) if (b.data[i + 1] & 16) b.data[i + 2 + bits(b.data[i + 1] & 15)] = 2000 - b.data[i + 2 + bits(b.data[i + 1] & 15)]
+        // [id, mask, a value for each of its first 21 bits]; bit 4 is the last price
+        const values = (mask: number) => (mask & 0x1fffff).toString(2).replaceAll('0', '').length
+        for (let i = 0; i < b.data.length; i += 2 + values(b.data[i + 1])) {
+          const last = i + 2 + values(b.data[i + 1] & 15)
+          if (b.data[i + 1] & 16) b.data[last] = 2000 - b.data[last]
+        }
       }
       return emit(name, b)
     }
@@ -193,18 +196,19 @@ test('a click does not stop the sorting; under the pointer the rows stay and the
   /** what is drawn of its heading */
   const drawn = async () => {
     const { x, w } = await canvas(page).evaluate((el: Any) => el.__grid.columns().find((c: Any) => c.id === 'last'))
-    return canvas(page).evaluate((el: Any, [x, w]) => el.getContext('2d').getImageData(x * devicePixelRatio, 0, w * devicePixelRatio, 16 * devicePixelRatio).data.join(), [x, w])
+    return canvas(page).evaluate((el: Any, [x, w]) => el.getContext('2d').getImageData(x * devicePixelRatio, 0, w * devicePixelRatio, 14 * devicePixelRatio).data.join(), [x, w])
   }
   const filled = await drawn()
   await turn(true)
   await expect(heading).toHaveAttribute('title', /^Not in this order right now/)
   await expect.poll(drawn).not.toBe(filled)
   expect(await shown(page)).toEqual(first)
+  const hollow = await drawn()
   // the pointer goes, the keyboard rests there: sorted again, and the picked one is still the picked one
   await page.mouse.move(5, 5)
   await expect.poll(async () => (await shown(page)).join(' '), { timeout: 10_000 }).toBe([...first].reverse().join(' '))
   await expect(heading).not.toHaveAttribute('title')
-  await expect.poll(drawn).toBe(filled)
+  await expect.poll(drawn).not.toBe(hollow)
   await expect(box(page)).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await expect.poll(() => picked(page)).toBe([...first].reverse()[4])

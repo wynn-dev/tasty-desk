@@ -144,9 +144,9 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const [indMenu, setIndMenu] = useState<boolean | string>(false)
   const [comparing, setComparing] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
-  useDraft(!!pending)
   /** several orders at one spot: which one to move to `price`, or to cancel */
   const [ask, setAsk] = useState<{ ids: string[]; price?: number } | null>(null)
+  useDraft(!!pending || ask?.price !== undefined)
   const [cancelling, setCancelling] = useState<CancelTarget[] | null>(null)
   /** server review of a dragged order line: the exact change Confirm will send */
   const [review, setReview] = useState<{ for: Pending; intent?: OrderIntent; error?: string } | null>(null)

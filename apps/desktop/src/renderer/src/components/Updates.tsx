@@ -5,12 +5,14 @@ import { updateOpenBox, useLock, useUpdate } from '../store/app'
 import { place } from './Alerts'
 import { cleanError, Icon } from './common'
 
-/** In the status bar, only once a newer version can be installed. */
+/** In the status bar, only once a newer version can be installed, or was not when it should have been. */
 export function UpdateButton() {
   const open = updateOpenBox.use()
-  if (useUpdate()?.step !== 'ready') return null
+  const s = useUpdate()
+  const kept = s?.fail === 'kept'
+  if (s?.step !== 'ready' && !kept) return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title="A newer version is ready" onClick={() => updateOpenBox.set(!open)}>
+    <button className="update-btn" data-updates aria-expanded={open} title={kept ? 'The new version was not installed' : 'A newer version is ready'} onClick={() => updateOpenBox.set(!open)}>
       Update
     </button>
   )

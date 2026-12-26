@@ -117,7 +117,7 @@ test('nothing that scrolls is left out by the size of its panel in a way that en
   await expect(strip.locator('button.on')).toBeVisible({ timeout: 20_000 })
   // On a Mac a swipe ends at the next live figure in the panel if a container query could take the scrolling box itself
   // out with display: none, whether it does or not. Only real trackpad events show that, so the rules are looked at.
-  const risky = await page.evaluate(() => {
+  const risky = () => page.evaluate(() => {
     const found: string[] = []
     const look = (rules: CSSRuleList, sized: boolean) => {
       for (const rule of rules) {
@@ -129,9 +129,19 @@ test('nothing that scrolls is left out by the size of its panel in a way that en
     for (const sheet of document.styleSheets) look(sheet.cssRules, false)
     return found
   })
-  expect(risky).toEqual([])
-  // a panel too short for the strip has the choice in its toolbar instead, and the strip takes no room and no focus
+  expect(await risky()).toEqual([])
   const short = (height: string) => strip.evaluate((el, height) => (el.closest<HTMLElement>('.panel')!.style.height = height), height)
+  // in a low and narrow panel the figures above are one row that scrolls sideways too, and in the lowest they take no room
+  const figures = chain.locator('.opt-header')
+  await strip.evaluate((el) => (el.closest<HTMLElement>('.panel')!.style.width = '700px'))
+  await short('340px')
+  await expect(figures).toHaveCSS('overflow-x', 'auto')
+  expect(await risky()).toEqual([])
+  await short('180px')
+  await expect(figures).toBeHidden()
+  expect(await figures.evaluate((el) => el.getBoundingClientRect().height)).toBe(0)
+  await strip.evaluate((el) => (el.closest<HTMLElement>('.panel')!.style.width = ''))
+  // a panel too short for the strip has the choice in its toolbar instead, and the strip takes no room and no focus
   await short('220px')
   await expect(chain.locator('.exp-pick')).toBeVisible()
   await expect(strip.locator('button.on')).toBeHidden()

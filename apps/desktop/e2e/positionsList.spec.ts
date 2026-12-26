@@ -364,6 +364,8 @@ test('Positions: a row that is no longer found while the list is in use stays th
   // Return in Find goes to the one it found, not to a row that only stays
   await find().press('Enter')
   await expect(box().locator('tr.current td.sym')).toHaveText(/^A$/)
+  // looked up, or the ticket would go on to it after the Close
+  await expect.poll(symbol).toBe('A')
   await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
   await expectStaged(page, { name: 'AAPL', quantity: 250 })
   await away()

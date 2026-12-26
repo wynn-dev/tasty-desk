@@ -33,7 +33,7 @@ interface Told {
   price?: number
   /** the status it ended with */
   end?: string
-  /** when the broker said so */
+  /** when the broker said so, or the last time it gave: not every report has one */
   endAt?: number
   receivedAt?: string
   /** what to call it if its end, or a fill reported after that, comes when it is no longer listed */
@@ -182,7 +182,7 @@ export interface News {
 }
 
 const toldOf = (o: Known, was?: Told, gone?: number): Told => ({
-  filled: executed(o), price: paid(o), end: isDone(o) ? orderStatus(o) : undefined, endAt: isDone(o) ? o.updatedAt : undefined, receivedAt: o.receivedAt ?? was?.receivedAt, order: nameOnly(o), gone
+  filled: executed(o), price: paid(o), end: isDone(o) ? orderStatus(o) : undefined, endAt: isDone(o) ? (o.updatedAt ?? was?.endAt) : undefined, receivedAt: o.receivedAt ?? was?.receivedAt, order: nameOnly(o), gone
 })
 
 /**
@@ -233,7 +233,7 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
       // An older report, or one with fewer of its fills, takes nothing back. A newer one corrects how it ended, except that it filled.
       if (was) {
         const fewer = is.filled < was.filled - QTY_EPS
-        if (was.end && is.end !== 'Filled' && (allFilled || fewer || (o.updatedAt ?? 0) < (was.endAt ?? 0))) Object.assign(is, { end: was.end, endAt: was.endAt })
+        if (was.end && is.end !== 'Filled' && (allFilled || fewer || (o.updatedAt !== undefined && was.endAt !== undefined && o.updatedAt < was.endAt))) Object.assign(is, { end: was.end, endAt: was.endAt })
         if (!more) {
           if (is.price === undefined || fewer) is.price = was.price
           is.filled = was.filled

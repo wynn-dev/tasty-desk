@@ -82,6 +82,8 @@ export function toUpdate(u: Updates): { app: boolean; server: boolean } {
 /** Trying again by itself does not help: a newer app is there, and it takes a hand. */
 const LASTING: readonly (UpdateFail | undefined)[] = ['place', 'rights', 'refused', 'kept']
 export const stuck = (u: Updates) => LASTING.includes(u.app.fail)
+/** The server's update failed, and it says why until it looks again. */
+export const serverFailed = (s: ServerHalf) => !!s.error || (s.update?.state === 'failed' && !!s.update.latest)
 
 /** Is there anything newer to tell of? The app's is told of once it can be installed, or cannot. */
 export const anyNewer = (u: Updates) => u.app.step === 'ready' || stuck(u) || !!serverNext(u)

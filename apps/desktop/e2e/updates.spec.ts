@@ -556,6 +556,61 @@ test('the app alone, pressed while it is still downloading, restarts once it can
   expect(server.asked).not.toContain('server.update')
 })
 
+for (const what of ['paired with another server', 'without its server'])
+  test(`${what} by the time the app is downloaded: nothing is updated`, async () => {
+    newest = '99.0.1'
+    let come = () => {}
+    zipHeld = new Promise((done) => (come = done))
+    const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+    await item().click()
+    await expect(half('Mac app')).toContainText('Downloading…')
+    await button('Update both').click()
+    await expect(half('Server')).toContainText('It follows once the Mac app is downloaded.')
+    if (what === 'without its server') {
+      server.go()
+      await expect(half('Server')).toContainText('Not connected.')
+      come()
+      await expect(box()).toContainText('Nothing was updated or restarted.')
+      // now it is about the app alone
+      return gone(() => button('Update').click())
+    }
+    const sim = await startSimServer()
+    const other = await updateProxy(sim, '99.0.0', { state: 'available', latest: '99.0.1' })
+    try {
+      // the window loads anew once it is paired, and the box closes with it
+      await a.page.evaluate((link) => window.tasty.pairServer({ link }), other.env().TASTY_DESK_PAIR).catch(() => {})
+      await expect.poll(() => other.asked).toContain('server.updateStatus')
+      come()
+      await item().click()
+      await expect(half('Mac app')).toContainText('Ready.')
+      await expect(button('Update both')).toBeVisible()
+      await a.page.waitForTimeout(1000)
+      expect([...server.asked, ...other.asked]).not.toContain('server.update')
+    } finally {
+      await other.stop()
+      await sim.stop()
+    }
+  })
+
+test('why the server was not updated is still said when the item is opened again', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  // a look clears it on the server
+  server.onCheck(() => server.set({ state: 'available', reason: undefined, fix: undefined }))
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'downloading', requested: true }))
+  await button('Update both').click()
+  await expect.poll(() => server.asked).toContain('server.update')
+  await item().click()
+  await expect(box()).toHaveCount(0)
+  server.set({ state: 'failed', requested: false, reason: 'The disk is too full.', fix: 'Free some space.' })
+  await item().click()
+  await a.page.waitForTimeout(1500)
+  await expect(half('Server')).toContainText('The disk is too full. Free some space.')
+  await expect(button('Update the app')).toBeVisible()
+})
+
 test('what only one half has found yet, the other looks for when the item is opened', async () => {
   // the app was first
   newest = '99.0.1'

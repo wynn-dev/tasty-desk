@@ -31,7 +31,7 @@ import type {
 import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { orderResults, resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
-import { isNewer, stuck, toUpdate, type RestartHold, type Updates, type UpdateState } from '@shared/update'
+import { isNewer, serverFailed, stuck, toUpdate, type RestartHold, type Updates, type UpdateState } from '@shared/update'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { orderWords } from '@tasty-desk/core/orderWords'
@@ -690,9 +690,11 @@ let both = false
 const updatesNow = (): Updates => ({ app: updates.state, server: store.server && serverUpdates.view(), both })
 const pushUpdates = () => updates && broadcast(EVT.update, updatesNow())
 
-/** Both halves look now, each by its own clock otherwise. `opened`: the owner did not ask for it, so what keeps the app's from being installed stays said. */
+/** Both halves look now, each by its own clock otherwise. `opened`: the owner did not ask for it, so what kept one from being installed stays said. */
 async function lookForUpdates(opened = false) {
-  await Promise.all([opened && stuck(updatesNow()) ? undefined : updates.check(true), serverUpdates.check()])
+  const { server, ...u } = updatesNow()
+  const serverStays = opened && server && (server.busy || serverFailed(server))
+  await Promise.all([opened && stuck(u) ? undefined : updates.check(true), serverStays ? undefined : serverUpdates.check()])
 }
 
 /** What a restart would cut into now, beyond what the owner accepted. */
@@ -706,7 +708,10 @@ function restartHolds(accepted: RestartHold[]): RestartHold[] {
 
 /** The server first; the app only once that runs. What was accepted counts for what is done at once, not for what comes up while something is waited for. */
 async function updateNow(accepted: RestartHold[], appOnly: boolean): Promise<RestartHold[]> {
-  if (both || serverUpdates.view().busy) return []
+  const { version, busy } = serverUpdates.view()
+  if (both || busy) return []
+  const pairedWith = store.server?.serverId
+  const wanted = !appOnly && toUpdate(updatesNow()).server
   both = true
   pushUpdates()
   try {
@@ -714,7 +719,11 @@ async function updateNow(accepted: RestartHold[], appOnly: boolean): Promise<Res
     if (!accepted.length || updates.state.step === 'checking' || updates.state.step === 'downloading') {
       await (appOnly ? updates.check(true) : lookForUpdates(true))
       accepted = []
+      // that can take as long as a download: this was about the server of then
+      if (store.server?.serverId !== pairedWith) return []
     }
+    if (wanted && !toUpdate(updatesNow()).server && serverUpdates.view().version === version)
+      throw new Error('The connection to the server was lost before its update began. Nothing was updated or restarted. Try again once it is connected, or update the app alone now.')
     if (!appOnly && toUpdate(updatesNow()).server) {
       // one that is tried again and again would end with the server's restart; the server knows only what reached it
       const open = restartHolds(accepted).filter((h) => h === 'sending')

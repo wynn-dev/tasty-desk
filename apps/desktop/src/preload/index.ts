@@ -157,7 +157,7 @@ const api: TastyApi = {
 
   checkUpdate: () => ipcRenderer.send(SEND.updateCheck),
   setAutoUpdate: (on) => ipcRenderer.send(SEND.updateAuto, on),
-  restartToUpdate: (accepted) => invoke(IPC.updateRestart, accepted),
+  updateNow: (accepted, appOnly) => invoke(IPC.updateNow, accepted, appOnly),
   setDraft: (held) => ipcRenderer.send(SEND.draft, held),
 
   setUserState: (key, value, source) => ipcRenderer.send(SEND.userStateSet, key, value, source),

@@ -2,14 +2,19 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test } from '@playwright/test'
+import { startSimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions } from './app'
+import { updateProxy } from './updateProxy'
 
 // Updating the app from a release page of the test's own, up to what macOS would be given. Which release counts, and what is refused: tests/updates.test.ts.
 
 let a: Launched
 let github: Server | undefined
+let proxy: Awaited<ReturnType<typeof updateProxy>> | undefined
 test.afterEach(async () => {
   await a?.close()
+  if (proxy) await Promise.all([proxy.stop(), a.server.stop()])
+  proxy = undefined
   github?.close()
   github = undefined
 })
@@ -18,6 +23,7 @@ test.afterEach(async () => {
 let newest: string | null | number
 let source = ''
 async function release() {
+  github?.close()
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   let base = ''
   github = createServer((q, r) => {
@@ -34,7 +40,7 @@ async function release() {
   source = JSON.stringify({ releases: `${base}/releases`, key: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') })
 }
 const open = async (opts: LaunchOptions = {}) => {
-  a = await launch({ ...opts, env: { TASTY_DESK_TEST_UPDATES: source } })
+  a = await launch({ ...opts, env: { TASTY_DESK_TEST_UPDATES: source, ...opts.env } })
   await expectConnected(a.page)
 }
 const item = () => a.page.locator('.statusbar').getByRole('button', { name: 'Update', exact: true })
@@ -82,7 +88,7 @@ test('the menu answers, and one setting turns looking by itself off', async () =
   await open()
   await choose()
   await expect(box()).toContainText('Up to date.')
-  await box().getByRole('checkbox', { name: 'Update automatically' }).uncheck()
+  await box().getByRole('checkbox', { name: 'Update the app automatically' }).uncheck()
   newest = 503
   await box().getByRole('button', { name: 'Check now' }).click()
   await expect(box()).toContainText('GitHub did not answer as expected. Try again later.')
@@ -104,7 +110,7 @@ test('a failed look by itself says nothing', async () => {
   await release()
   await open()
   await a.page.waitForTimeout(17_000)
-  expect(await a.page.evaluate(async () => (await window.tasty.init()).boot.update.step)).toBe('failed')
+  expect(await a.page.evaluate(async () => (await window.tasty.init()).boot.updates.app.step)).toBe('failed')
   await expect(item()).toHaveCount(0)
   await expect(box()).toHaveCount(0)
 })
@@ -180,4 +186,92 @@ test('an order on its way is asked about, and is not sent once the restart began
   await gone(() => box().getByRole('button', { name: 'Restart anyway' }).click())
   await open({ server: a.server, home: a.home })
   expect(await a.page.evaluate(async () => JSON.stringify((await window.tasty.init()).boot.account.orders))).not.toContain('AAPL')
+})
+
+// The server's half, from a stand-in that says what a server with this version would.
+
+const env = () => a.page.locator('.statusbar .env')
+const half = (name: string) => box().getByRole('region', { name })
+const button = (name: string) => box().getByRole('button', { name, exact: true })
+async function openWith(...[version, state, permissions]: [string, Parameters<typeof updateProxy>[2], string?]) {
+  await release()
+  const server = await startSimServer()
+  proxy = await updateProxy(server, version, state)
+  await open({ server, env: proxy.env(permissions) })
+  return proxy
+}
+
+test('one button updates the server, waits until it is back, then the app', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await expect(item()).toBeVisible()
+  await choose()
+  await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('99.0.0 → 99.0.1')
+  await expect(box()).toContainText('Server and app restart for a moment.')
+  server.onPress(() => server.set({ state: 'waiting', requested: true, reason: 'An order is being sent.' }))
+  await button('Update both').click()
+  await expect(half('Server')).toContainText('An order is being sent.')
+  await expect(half('Mac app')).toContainText('It is installed once the server is done.')
+  await expect(button('Updating…')).toBeDisabled()
+
+  server.set({ state: 'installing', reason: undefined })
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  await expect(half('Server')).toContainText('It restarts and comes back by itself')
+  await a.page.waitForTimeout(1200)
+  await expect(a.page.getByRole('button', { name: 'Reconnect' })).toHaveCount(0)
+  expect(server.asked.filter((m) => m === 'server.update')).toHaveLength(1)
+  await gone(async () => server.back('99.0.1', { state: 'current', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } }))
+})
+
+test('a server that went back leaves the app as it is, and the app can go alone', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await choose()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update both').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.0', { state: 'available', latest: '99.0.1', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'went_back', reason: 'It did not answer within a minute.' } })
+  await expect(half('Server')).toContainText('99.0.1 did not start, so 99.0.0 runs again. It did not answer within a minute.', { timeout: 40_000 })
+  await expect(env()).toHaveText('SIMULATOR')
+  await expect(button('Try both again')).toBeVisible()
+  await gone(() => button('Update the app').click())
+})
+
+test('only the server has something newer: it is updated, and the app stays open', async () => {
+  newest = null
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await expect(item()).toBeVisible()
+  await item().click()
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.1', { state: 'current', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } })
+  await expect(half('Server')).toContainText('Up to date.', { timeout: 40_000 })
+  await expect(item()).toHaveCount(0)
+  await expect(env()).toHaveText('SIMULATOR')
+})
+
+test('an older server has a command to copy, and a device that may only look no button', async () => {
+  newest = null
+  let server = await openWith('0.2.6', null)
+  await choose()
+  await expect(half('Server')).toContainText('0.2.6')
+  expect(server.asked).toEqual([])
+  await a.close()
+  await server.stop()
+  await a.server.stop()
+
+  server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' }, 'read')
+  await expect(item()).toBeVisible()
+  await choose()
+  await expect(half('Server')).toContainText('This device may only look.')
+  await expect(button('Update')).toHaveCount(0)
+  await expect(button('Check now')).toBeVisible()
+  expect(server.asked).toContain('server.checkUpdate')
 })

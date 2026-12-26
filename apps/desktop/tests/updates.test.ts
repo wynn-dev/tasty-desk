@@ -9,7 +9,7 @@ import { updateWords, type UpdateFail, type UpdateState } from '../src/shared/up
 
 const app = { isPackaged: false, getAppPath: () => '/nowhere' }
 vi.mock('electron', () => ({ app, autoUpdater: {}, net: {} }))
-const { pickRelease, UpdateError, Updater, updateSource } = await import('../src/main/updates')
+const { newestServer, pickRelease, UpdateError, Updater, updateSource } = await import('../src/main/updates')
 
 // A release page of its own, signed with a key made here.
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -82,6 +82,12 @@ describe('which release counts', () => {
     const uploading = release('0.2.7')
     uploading.assets[0].state = 'starter'
     expect(pick('0.2.6', uploading)).toBeUndefined()
+  })
+
+  it('knows the newest finished server, for one that cannot look itself', () => {
+    const with_ = (tag: string, more = {}) => ({ tag_name: tag, draft: false, prerelease: false, assets: [{ name: `tdsrv-${tag.slice(1)}-linux-x64` }], ...more })
+    expect(newestServer([with_('v0.2.8'), with_('v0.2.10'), with_('v0.2.11', { prerelease: true }), with_('v0.2.12', { draft: true }), with_('edge'), { ...with_('v0.2.13'), assets: [] }])).toBe('0.2.10')
+    expect(newestServer([])).toBeUndefined()
   })
 
   it('says so when the answer is no list', () => {
@@ -296,7 +302,7 @@ it('has plain words for every state', () => {
   expect(say({ step: 'checking' })).toBe('Looking for a newer version…')
   expect(say({ step: 'current' })).toBe('Up to date.')
   expect(say({ step: 'downloading', next: '0.2.7' })).toBe('Downloading… You can go on working.')
-  expect(say({ step: 'ready', next: '0.2.7' })).toBe('Ready. It is installed when you quit Tasty Desk, or now: Tasty Desk then restarts for a moment.')
+  expect(say({ step: 'ready', next: '0.2.7' })).toBe('Ready. It is installed when you quit Tasty Desk, or now.')
   expect(say({ step: 'failed', fail: 'offline' })).toBe('GitHub could not be reached. Check your internet connection, then try again.')
   expect(say({ step: 'failed', fail: 'github', detail: 'error 503' })).toBe('GitHub did not answer as expected. Try again later. The version you have goes on working. (error 503)')
   expect(say({ step: 'failed', fail: 'space' })).toMatch(/^Not enough free disk space\. Free up about 1 GB/)

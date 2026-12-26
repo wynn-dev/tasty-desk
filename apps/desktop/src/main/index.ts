@@ -31,7 +31,7 @@ import type {
 import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { orderResults, resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
-import type { RestartHold } from '@shared/update'
+import { toUpdate, type RestartHold, type Updates } from '@shared/update'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { orderWords } from '@tasty-desk/core/orderWords'
@@ -47,6 +47,7 @@ import { OrderNews } from './news'
 import { setServerReadOnly, updateAgentSettings, whileUnlocked } from './protection'
 import { debuggerRequested, startupPairingLink } from './release'
 import { ServerLink, type PairInput } from './serverLink'
+import { ServerUpdateSync } from './serverUpdate'
 import { store } from './settings'
 import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, type SentAction } from './uncertain'
 import { systemUpdates, Updater, updateSource, type UpdaterDeps } from './updates'
@@ -471,6 +472,7 @@ const watchlists = new WatchlistSync(
 )
 
 const alerts = new AlertSync({ notify: (v) => broadcast(EVT.alerts, v), heard: (list) => news.alerts(list) })
+const serverUpdates = new ServerUpdateSync({ notify: () => pushUpdates() })
 
 // ------------------------------------------------------------------ freshness
 
@@ -534,6 +536,7 @@ function resetDesk() {
   userState.reset()
   watchlists.reset()
   alerts.reset()
+  serverUpdates.reset()
   cache.reset()
   for (const w of BrowserWindow.getAllWindows()) {
     if (w.isDestroyed()) continue
@@ -672,18 +675,51 @@ const drafts = new Set<WebContents>()
 let restarting = false
 const assertStaying = () => {
   if (restarting) throw new Error('Tasty Desk is restarting. Nothing was sent.')
+  if (serverUpdates.restarting) throw new Error('The server is updating. Nothing was sent.')
 }
 
 let updates: Updater
 let installUpdate = () => autoUpdater.quitAndInstall()
 
-function restartToUpdate(accepted: RestartHold[]): RestartHold[] {
-  if (updates.state.step !== 'ready' || restarting) return []
+/** the app follows once the server is done */
+let both = false
+
+const updatesNow = (): Updates => ({ app: updates.state, server: store.server && serverUpdates.view(), both })
+const pushUpdates = () => updates && broadcast(EVT.update, updatesNow())
+
+function lookForUpdates() {
+  void updates.check(true)
+  void serverUpdates.check()
+}
+
+/** What a restart would cut into now, beyond what the owner accepted. */
+function restartHolds(accepted: RestartHold[]): RestartHold[] {
   const holds: RestartHold[] = []
   if (sending) holds.push('sending')
   if (store.unsaved) holds.push('unsaved')
   if ([...drafts].some((w) => !w.isDestroyed())) holds.push('draft')
-  const open = holds.filter((h) => !accepted.includes(h))
+  return holds.filter((h) => !accepted.includes(h))
+}
+
+/** The server first; the app only once that runs. */
+async function updateNow(accepted: RestartHold[], appOnly: boolean): Promise<RestartHold[]> {
+  if (both || serverUpdates.view().busy) return []
+  const what = toUpdate(updatesNow())
+  if (appOnly || !what.server) return restartToUpdate(accepted)
+  // what is being sent the server waits for; the rest is asked about before anything starts
+  const open = what.app ? restartHolds([...accepted, 'sending']) : []
+  if (open.length) return open
+  both = what.app
+  const done = await serverUpdates.press()
+  if (done && both) await updates.check(true)
+  both = false
+  pushUpdates()
+  return done && what.app ? restartToUpdate(accepted.filter((h) => h !== 'sending')) : []
+}
+
+function restartToUpdate(accepted: RestartHold[]): RestartHold[] {
+  if (updates.state.step !== 'ready' || restarting) return []
+  const open = restartHolds(accepted)
   if (open.length) return open
   restarting = true
   // It closes the windows before it quits: they are saved as they are now.
@@ -729,6 +765,7 @@ function setupLink() {
     userState.attach(c)
     watchlists.attach(c)
     alerts.attach(c)
+    serverUpdates.attach(c)
     // The server can accept a connection before the brokerage has accounts.
     // Only the device default (or an existing choice) selects one, never the
     // first account event to arrive. The client emits status after each ready.
@@ -877,7 +914,7 @@ function bootState(): BootState {
     results: resultsHere(),
     news: news.state(),
     unsaved: store.unsaved,
-    update: updates.state,
+    updates: updatesNow(),
     testHooks: testHooksEnabled()
   }
 }
@@ -941,6 +978,7 @@ function registerIpc() {
     userState.detach()
     watchlists.detach()
     alerts.detach()
+    serverUpdates.detach()
     link.forget()
     return link.status()
   }))
@@ -1159,12 +1197,12 @@ function registerIpc() {
     await call('approvals.respond', { id: String(id), approved: approved === true })
   }))
 
-  ipcMain.on(SEND.updateCheck, () => void updates.check(true))
+  ipcMain.on(SEND.updateCheck, lookForUpdates)
   ipcMain.on(SEND.updateAuto, (_e, on: unknown) => {
     store.setAutoUpdate(on === true)
     updates.setAuto(on === true)
   })
-  handle(IPC.updateRestart, (_e, accepted: RestartHold[]) => restartToUpdate(Array.isArray(accepted) ? accepted : []))
+  handle(IPC.updateNow, (_e, accepted: RestartHold[], appOnly: boolean) => updateNow(Array.isArray(accepted) ? accepted : [], appOnly === true))
   ipcMain.on(SEND.draft, (e, held: unknown) => {
     if (held === true) drafts.add(e.sender)
     else drafts.delete(e.sender)
@@ -1307,7 +1345,7 @@ function setupUpdates() {
       app.quit()
     })
   }
-  updates = new Updater({ version, arch: process.arch, source, auto: store.autoUpdate, changed: (s) => broadcast(EVT.update, s), ...system })
+  updates = new Updater({ version, arch: process.arch, source, auto: store.autoUpdate, changed: pushUpdates, ...system })
 }
 
 // The menu is shared by every window, just like the app lock.
@@ -1326,7 +1364,7 @@ const undoItem = (what: 'undo' | 'redo', label: string, accelerator: string): Me
 
 function showUpdate() {
   if (lock.isLocked) return
-  void updates.check(true)
+  lookForUpdates()
   windows.sendToFocused(EVT.showUpdate, undefined)
 }
 

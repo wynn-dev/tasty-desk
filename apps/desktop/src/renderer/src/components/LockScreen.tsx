@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { tasty } from '../api'
 import { fmtTimeET } from '../format'
-import { useLock, useStatus } from '../store/app'
+import { useLock, useStatus, useUpdates } from '../store/app'
 import { Layer } from './Modal'
 
 const REASON: Record<string, string> = {
@@ -50,6 +50,7 @@ export function LockScreen() {
   if (!locked) return null
   const server = status?.server
   const up = server?.state === 'connected'
+  const updating = useUpdates()?.server?.restarting
   const method = lock.touchId ? 'Touch ID' : 'your Mac password'
   return (
     <Layer rank={2} className="lock-screen" tabIndex={-1} role="dialog" aria-modal="true" aria-label="Tasty Desk is locked">
@@ -67,7 +68,7 @@ export function LockScreen() {
       <div className="lock-foot">
         <span className={`conn conn-${up ? 'connected' : server?.state === 'connecting' ? 'connecting' : 'disconnected'}`}>
           <i />
-          {up ? 'Server connected' : server?.state === 'unpaired' ? 'Not paired' : 'Server offline'}
+          {up ? 'Server connected' : updating ? 'Server is updating' : server?.state === 'unpaired' ? 'Not paired' : 'Server offline'}
         </span>
         <span className="clock">{fmtTimeET(now)} ET</span>
       </div>

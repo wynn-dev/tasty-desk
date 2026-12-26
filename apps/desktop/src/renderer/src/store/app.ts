@@ -5,7 +5,7 @@ import type { Freshness, LockState, NewsState, OrdersToShow } from '@shared/desk
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { LinkUpdate } from '@shared/ipc'
 import type { OrderResult } from '@shared/results'
-import type { UpdateState } from '@shared/update'
+import type { Updates } from '@shared/update'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
 import { showLook } from '../look'
@@ -24,7 +24,7 @@ export const lockBox = new Box<LockState | null>(null)
 export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
 export const unsavedBox = new Box(false)
-export const updateBox = new Box<UpdateState | null>(null)
+export const updatesBox = new Box<Updates | null>(null)
 export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
 /** price alerts, kept and watched by the server */
 export const alertsBox = new Box<AlertsView>({ alerts: [] })
@@ -182,7 +182,7 @@ export async function initAppStores() {
   tasty.on('windowVisible', (visible) => windowVisibleBox.set(visible))
   tasty.on('freshness', afterSnapshot((f) => freshnessBox.set(f)))
   tasty.on('unsaved', afterSnapshot((u) => unsavedBox.set(u)))
-  tasty.on('update', afterSnapshot((u) => updateBox.set(u)))
+  tasty.on('update', afterSnapshot((u) => updatesBox.set(u)))
   tasty.on('userState', afterSnapshot(applyUserState))
   tasty.on('watchlists', afterSnapshot(putWatchlists))
   tasty.on('alerts', afterSnapshot((v) => alertsBox.set(v)))
@@ -203,7 +203,7 @@ export async function initAppStores() {
   resultsBox.set(boot.results)
   newsBox.set(boot.news)
   unsavedBox.set(boot.unsaved)
-  updateBox.set(boot.update)
+  updatesBox.set(boot.updates)
   watchlistsBox.set(boot.watchlists)
   alertsBox.set(boot.alerts)
   if (boot.agent) showAgent(boot.agent)
@@ -228,7 +228,7 @@ export const useAgent = () => agentBox.use()
 export const useLock = () => lockBox.use()
 export const useFreshness = () => freshnessBox.use()
 export const useUnsaved = () => unsavedBox.use()
-export const useUpdate = () => updateBox.use()
+export const useUpdates = () => updatesBox.use()
 export const useWatchlists = () => watchlistsBox.use()
 export const useAlerts = () => alertsBox.use()
 export const useIntents = () => intentsBox.use()
@@ -324,6 +324,8 @@ export function linkTo(color: LinkColor, symbol: string) {
 /** Why nothing can be sent, changed or cancelled now, when this app has no connection to its server. */
 export function useOffline(): string | undefined {
   const status = useStatus()
+  const updating = useUpdates()?.server?.restarting
+  if (updating) return 'The server is updating'
   return status && status.server?.state !== 'connected' ? 'Offline: not connected to the server' : undefined
 }
 

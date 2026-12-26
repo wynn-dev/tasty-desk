@@ -1,4 +1,6 @@
-// What the app says about its own updates. Decided and done in main/updates.ts.
+import type { ServerUpdate } from '@tasty-desk/protocol'
+
+// What the app says about updates: its own (main/updates.ts) and its server's (main/serverUpdate.ts).
 
 /** Why an update did not come. */
 export type UpdateFail = 'offline' | 'github' | 'space' | 'place' | 'rights' | 'refused' | 'install'
@@ -15,12 +17,70 @@ export interface UpdateState {
   fail?: UpdateFail
   /** what exactly went wrong, as it was reported */
   detail?: string
+  /** the newest finished server on the release page: for one that cannot look itself */
+  server?: string
+}
+
+/** What the paired server can do, says and does about its own update. */
+export interface ServerHalf {
+  connected: boolean
+  /** the version that runs; while it is away, the one that ran */
+  version?: string
+  /** it can update itself: from 0.2.7 on */
+  able: boolean
+  /** this device may have it do so */
+  may: boolean
+  update?: ServerUpdate
+  /** it is restarting for an update, or about to: nothing is sent to it */
+  restarting: boolean
+  /** its update was asked for here, and goes on */
+  busy: boolean
+  /** what kept the one asked for here from being done, if the server does not say it itself */
+  error?: string
+}
+
+/** Both halves, as the windows show them. */
+export interface Updates {
+  app: UpdateState
+  /** none: not paired */
+  server?: ServerHalf
+  /** the app follows once the server is done */
+  both: boolean
 }
 
 /** What a restart would cut into: the owner decides. */
 export type RestartHold = 'sending' | 'unsaved' | 'draft'
 
 export const releasePage = (version: string) => `https://github.com/wynn-dev/tasty-desk/releases/tag/v${version}`
+
+/** 1.2.3 as numbers. Anything else, such as `edge` or 1.2.3-rc.1, is no finished version. */
+const numbers = (version: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number)
+
+export function isNewer(a: string, b: string): boolean {
+  const [x, y] = [numbers(a), numbers(b)]
+  if (!x || !y) return false
+  const at = x.findIndex((n, i) => n !== y[i])
+  return at >= 0 && x[at] > y[at]
+}
+
+/** The version the server could run instead of its own. */
+export function serverNext({ app, server }: Updates): string | undefined {
+  if (!server) return undefined
+  if (server.able || !server.connected) return server.update?.latest
+  return app.server && server.version && isNewer(app.server, server.version) ? app.server : undefined
+}
+
+/** Which halves the button would update now. */
+export function toUpdate(u: Updates): { app: boolean; server: boolean } {
+  const s = u.server
+  return {
+    app: u.app.step === 'ready' || (u.app.step === 'downloading' && !!u.app.next),
+    server: !!s?.connected && s.able && s.may && !!s.update?.canUpdate && !!s.update.latest
+  }
+}
+
+/** Is there anything newer to tell of? The app's is told of once it can be installed. */
+export const anyNewer = (u: Updates) => u.app.step === 'ready' || !!serverNext(u)
 
 const FAILED: Record<UpdateFail, [what: string, next: string]> = {
   offline: ['GitHub could not be reached.', 'Check your internet connection, then try again.'],
@@ -46,12 +106,48 @@ export function updateWords(s: UpdateState): [is: string, next: string] {
     case 'downloading':
       return ['Downloading…', 'You can go on working.']
     case 'ready':
-      return ['Ready.', 'It is installed when you quit Tasty Desk, or now: Tasty Desk then restarts for a moment.']
+      return ['Ready.', 'It is installed when you quit Tasty Desk, or now.']
     case 'failed': {
       const [is, next] = FAILED[s.fail ?? 'install']
       return [is, `${next}${s.detail ? ` (${s.detail})` : ''}`]
     }
   }
+}
+
+/** One time by hand: from the next version on it does it itself. */
+export const SERVER_BY_HAND = 'curl -fsSL https://raw.githubusercontent.com/wynn-dev/tasty-desk/main/install-server.sh | sh'
+
+/** The same for the server, and what to type there if it takes a hand. Its own texts are shown as they are. */
+export function serverWords(u: Updates): { is: string; next?: string; failed?: boolean; command?: string } {
+  const s = u.server!
+  const it = s.update
+  if (s.restarting) return { is: 'Updating…', next: 'It restarts and comes back by itself, in two minutes at most.' }
+  if (s.error) return { is: s.error, failed: true }
+  if (!s.connected) return { is: 'Not connected.' }
+  if (!s.able) {
+    if (serverNext(u)) return { is: 'This version cannot update itself yet.', next: 'Type this once on the computer it runs on. After that it can.', command: SERVER_BY_HAND }
+    return { is: u.app.server ? 'Up to date.' : 'This version cannot update itself yet.' }
+  }
+  if (!it) return { is: 'Asking…' }
+  switch (it.state) {
+    case 'unknown':
+      return { is: 'Not looked for a newer version yet.' }
+    case 'current':
+      return { is: 'Up to date.' }
+    case 'downloading':
+      return { is: `Downloading…${it.progress === undefined ? '' : ` ${Math.floor(it.progress * 100)}%`}` }
+    case 'waiting':
+      return { is: 'Waiting.', next: it.reason }
+    case 'installing':
+      return { is: 'Updating…' }
+    case 'failed':
+      return { is: it.reason ?? 'The update failed.', failed: true, command: it.fix }
+  }
+  const back = it.last?.result === 'went_back' && it.last.to === it.latest ? it.last : undefined
+  const is = back ? `${back.to} did not start, so ${back.from} runs again.${back.reason ? ` ${back.reason}` : ''}` : 'Available.'
+  if (!it.canUpdate) return { is: it.cannot ?? 'It cannot update itself.', failed: true, command: it.fix }
+  if (!s.may) return { is, failed: !!back, next: 'This device may only look. Update it from one that may trade, or on the server.' }
+  return { is, failed: !!back, next: it.reason ?? (it.automatic ? 'It is installed by itself while markets are closed, or now.' : undefined) }
 }
 
 export const HOLD_WORDS: Record<RestartHold, string> = {

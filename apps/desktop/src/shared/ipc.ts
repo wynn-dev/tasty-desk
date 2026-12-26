@@ -31,7 +31,7 @@ import type { DeskCommand, PanelPlace, PlacedPanel } from './desk'
 import type { Look } from './looks'
 import type { OrderResult } from './results'
 import type { DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
-import type { RestartHold, UpdateState } from './update'
+import type { RestartHold, Updates } from './update'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
 /** The symbol of every link group, and which group's pick this answers when it was made in the window it goes to. */
@@ -88,7 +88,7 @@ export const IPC = {
   agentRespond: 'agent:respond',
   unlock: 'lock:unlock',
   lockUpdate: 'lock:update',
-  updateRestart: 'update:restart'
+  updateNow: 'update:now'
 } as const
 
 /** send() channels: renderer -> main fire-and-forget */
@@ -299,11 +299,11 @@ export interface TastyApi {
   lockNow(): void
   updateLock(patch: Partial<LockSettings>): Promise<LockState>
 
-  /** Look for a newer Tasty Desk now. */
+  /** Look for a newer Tasty Desk now, app and server. */
   checkUpdate(): void
   setAutoUpdate(on: boolean): void
-  /** Installs the version that is ready and opens it. Not while something would be cut off that is not in `accepted`: that comes back, and nothing happened. */
-  restartToUpdate(accepted: RestartHold[]): Promise<RestartHold[]>
+  /** Updates the server, then installs the app's version and opens it. The app does not restart while something would be cut off that is not in `accepted`: that comes back. */
+  updateNow(accepted: RestartHold[], appOnly?: boolean): Promise<RestartHold[]>
   /** Whether this window holds order input that was not sent. */
   setDraft(held: boolean): void
 
@@ -352,7 +352,7 @@ export interface TastyApi {
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void
   on(evt: 'metrics', cb: (p: MarketMetrics) => void): () => void
   on(evt: 'surface', cb: (p: VolSurface) => void): () => void
-  on(evt: 'update', cb: (p: UpdateState) => void): () => void
+  on(evt: 'update', cb: (p: Updates) => void): () => void
   /** to one window: Check for Updates… was chosen */
   on(evt: 'showUpdate', cb: () => void): () => void
 }

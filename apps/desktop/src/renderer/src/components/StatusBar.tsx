@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react'
 import type { ConnState, Env, PerfStats } from '@shared/types'
 import { tasty } from '../api'
 import { fmtAsOf, fmtTimeET } from '../format'
-import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus } from '../store/app'
+import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus, useUpdates } from '../store/app'
 import { AlertsButton } from './Alerts'
 import { cleanError, Icon } from './common'
 import { NewsSound, OrderNews } from './OrderNews'
@@ -69,6 +69,7 @@ export function StatusBar({
   const account = useAccount()
   const fresh = useFreshness()
   const lock = useLock()
+  const updates = useUpdates()
   const [stats, setStats] = useState<PerfStats | null>(null)
 
   useEffect(() => {
@@ -81,22 +82,24 @@ export function StatusBar({
   const server = status.server ?? { state: 'unpaired' as const, permissions: [] }
   const serverUp = server.state === 'connected'
   const offline = !serverUp && server.state !== 'unpaired'
+  const updating = offline && !!updates?.server?.restarting
   const refused = server.state === 'error'
   return (
     <div className={`statusbar${offline ? ' offline' : ''}`}>
       <button
-        className={`env ${serverUp ? `env-${status.env}` : 'env-offline'}`}
+        className={`env ${serverUp ? `env-${status.env}` : updating ? 'env-updating' : 'env-offline'}`}
         onClick={onOpenConnection}
         title={[
           server.url ? `Server: ${server.url}` : 'Server settings',
-          offline && !refused && 'Not connected. Trying again by itself.',
-          offline && server.error,
+          updating && 'The server is updating. It restarts and comes back by itself.',
+          offline && !updating && !refused && 'Not connected. Trying again by itself.',
+          offline && !updating && server.error,
           offline && fresh.asOf && `Showing data from ${fmtAsOf(fresh.asOf)}.`
         ].filter(Boolean).join('\n')}
       >
-        {serverUp ? ENV_LABEL[status.env] : server.state === 'unpaired' ? 'NOT PAIRED' : 'OFFLINE'}
+        {serverUp ? ENV_LABEL[status.env] : server.state === 'unpaired' ? 'NOT PAIRED' : updating ? 'SERVER IS UPDATING' : 'OFFLINE'}
       </button>
-      {offline && <Reconnect />}
+      {offline && !updating && <Reconnect />}
       {refused && (
         <button className="link-btn note down" title={server.error} onClick={onOpenConnection}>
           The server refused this device

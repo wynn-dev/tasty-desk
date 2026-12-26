@@ -2533,6 +2533,9 @@ td.status-contingent {
   color: var(--live-ink);
   border-color: var(--live) !important;
 }
+.env-updating {
+  color: var(--text-strong);
+}
 .env-offline {
   color: var(--down);
   border-color: var(--line-strong) !important;
@@ -3702,9 +3705,12 @@ body:has(.app.locked) .modal-backdrop {
   gap: 4px 8px;
   padding: 10px 10px 8px;
 }
-.update-half p {
+.update-half + .update-half {
+  border-top: 1px solid var(--line);
+}
+.update-half > div {
   flex: 1 0 100%;
-  margin: 0;
+  min-width: 0;
   line-height: 1.45;
   color: var(--muted);
 }
@@ -3719,6 +3725,25 @@ body:has(.app.locked) .modal-backdrop {
 }
 .update-failed {
   color: var(--warn);
+}
+.update-note {
+  margin: 0;
+  padding: 0 10px 8px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.update-command {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+}
+.update-command code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
 }
 .update-foot {
   display: flex;

@@ -323,7 +323,9 @@ export function SymbolInput({
       const inst = await tasty.resolve(v)
       if (dropped()) return failed?.(newest() ? 'something newer was typed' : undefined)
       shown.current = inst.symbol
-      setText((t) => (t === said ? (keepAll ? '' : nameOfSymbol(inst.symbol)) : t))
+      // what is typed since can read the same, as the start of a longer one
+      const next = !keepAll ? nameOfSymbol(inst.symbol) : my === submitSeq.current ? '' : said
+      setText((t) => (t === said ? next : t))
       onResolve(inst)
       endTyping(box.current)
     } catch (e) {

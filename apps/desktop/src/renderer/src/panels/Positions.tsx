@@ -538,7 +538,7 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
       <Toolbar>
         <LinkPicker value={link} onChange={(link) => update({ link })} />
         <span className="muted count">{positions.length} position{positions.length === 1 ? '' : 's'}</span>
-        <FindBox text={find} onText={setFind} label="Find positions" found={found.length} of={positions.length} onGo={() => goTo(lines.findIndex((l) => l.p))} />
+        <FindBox text={find} onText={setFind} label="Find positions" found={found.length} of={positions.length} onGo={() => goTo(lines.findIndex((l) => l.p && now.includes(l.key)))} />
         <span className="spacer" />
         <Totals positions={positions} />
         {several.length > 0 && (

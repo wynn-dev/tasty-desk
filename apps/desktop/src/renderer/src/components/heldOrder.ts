@@ -21,9 +21,9 @@ for (const type of ['pointerdown', 'keydown', 'keyup', 'focusin'])
     true
   )
 
-/** A hand is in the list: the pointer, a key or a press just now, the menu of a row, or an order whose price is being changed. */
+/** A hand is in the list: the pointer, a key or a press just now, the menu of a row, or an order whose price is being changed or whose cancel is being asked about. */
 export const inUse = (box: HTMLElement | null) =>
-  !!box && (box.matches(':hover') || (box.contains(document.activeElement) && performance.now() - touched < REST_MS) || menuIn(box) || !!box.querySelector('.frozen-change-row'))
+  !!box && (box.matches(':hover, [data-asking]') || (box.contains(document.activeElement) && performance.now() - touched < REST_MS) || menuIn(box) || !!box.querySelector('.frozen-change-row'))
 
 /** The list takes the focus of what went from it, so that the arrows go on from there. */
 export const keepFocus = () => void (document.activeElement === document.body && hand instanceof HTMLElement && hand.focus({ preventScroll: true }))

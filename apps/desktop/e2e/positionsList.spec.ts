@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { rmSync, writeFileSync } from 'node:fs'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
+import { EVT } from '../src/shared/ipc'
 import { expectConnected, launch, panel, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
 
 // Finding one's way in many positions: sort, totals for each underlying, fold,
@@ -209,6 +210,25 @@ test('Positions: under the pointer the rows stay, and the heading says that they
   await expect(row('AAPL')).toHaveCount(0)
 })
 
+test('Positions: the menu of a row holds the list also when the column it was opened on is hidden on another device', async () => {
+  const page = await open()
+  await header('Qty').getByRole('button').click()
+  await churn((positions) => ((globalThis as any).__turn ? positions.map((p) => ({ ...p, quantity: -p.quantity })) : positions))
+  await row('MSFT').locator('td').nth(2).click({ button: 'right' })
+  await expect(page.getByRole('menu')).toBeVisible()
+  await away()
+  const was = await names()
+  await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.userState, data: { key: 'positions/columns', value: ['qty', 'mark'] } })
+  await expect(header('Avg')).toHaveCount(0)
+  await turn(true)
+  await expect.poll(async () => (await sign('Qty')).arrow).toBe('hollow')
+  await page.waitForTimeout(1500)
+  expect(await names()).toEqual(was)
+  await page.keyboard.press('Escape')
+  await away()
+  await expect.poll(names, { timeout: 8000 }).not.toEqual(was)
+})
+
 test('Positions: ↓ or Return goes from Find to the first position found, and ← on it folds its underlying', async () => {
   const page = await open()
   await find().fill('spy')
@@ -341,6 +361,9 @@ test('Positions: a row that is no longer found while the list is in use stays th
   await expect(row('AAPL').locator('td').nth(1)).toHaveText('250')
   await expect(box().locator('tr.dim')).toHaveCount(1)
   expect(await close.boundingBox()).toEqual(at)
+  // Return in Find goes to the one it found, not to a row that only stays
+  await find().press('Enter')
+  await expect(box().locator('tr.current td.sym')).toHaveText(/^A$/)
   await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
   await expectStaged(page, { name: 'AAPL', quantity: 250 })
   await away()

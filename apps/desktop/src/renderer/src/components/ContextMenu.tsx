@@ -51,8 +51,8 @@ interface Open {
   field: boolean
   /** the row it is about, marked while it is open */
   row?: Element
-  /** what was right-clicked */
-  from?: EventTarget | null
+  /** what was right-clicked, and all it was in then: a cell can go while its row stays */
+  from?: EventTarget[]
   openedAt: number
 }
 
@@ -69,7 +69,7 @@ let lastPointer: Point = { x: 0, y: 0 }
 const FIELD = 'textarea, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button])'
 const fieldOf = (t: EventTarget | null) => (t instanceof Element ? t.closest<HTMLInputElement | HTMLTextAreaElement>(FIELD) : null)
 
-function show(at: Point, build: BuildMenu, opts: { keys?: boolean; field?: boolean; back?: HTMLElement | null; row?: Element; from?: EventTarget | null } = {}) {
+function show(at: Point, build: BuildMenu, opts: { keys?: boolean; field?: boolean; back?: HTMLElement | null; row?: Element; from?: EventTarget[] } = {}) {
   const first = build(opts.row)
   noticeBox.set(null)
   if (typeof first === 'string') return notice(first, at)
@@ -96,7 +96,7 @@ export function openMenu(e: MouseEvent | ReactMouseEvent, build: BuildMenu) {
   handled = native
   native.preventDefault()
   const row = 'nativeEvent' in e && e.currentTarget instanceof Element && e.currentTarget.matches('tr') ? e.currentTarget : undefined
-  show({ x: native.clientX, y: native.clientY }, build, { keys: byKeys, row, from: native.target })
+  show({ x: native.clientX, y: native.clientY }, build, { keys: byKeys, row, from: native.composedPath() })
 }
 
 /** The menu of a row React draws, for its `onContextMenu`: it reads the row as last drawn, and one no longer drawn is gone. */
@@ -128,7 +128,7 @@ export function notice(text: string | null, at: Point = last?.at ?? lastPointer,
 }
 
 /** The open menu is about something in `box`. */
-export const menuIn = (box: Element) => box.contains((menuBox.get()?.from as Node | undefined) ?? null)
+export const menuIn = (box: Element) => !!menuBox.get()?.from?.includes(box)
 
 /** For what closes with a press outside it: one in the menu, or beside it while it is open, is the menu's. */
 export const inMenu = (at: EventTarget | null) => at instanceof Element && !!at.closest('.ctx-menu, .menu-shade')

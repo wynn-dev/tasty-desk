@@ -212,6 +212,33 @@ test('a click does not stop the sorting; under the pointer the rows stay and the
   await expect(box(page)).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await expect.poll(() => picked(page)).toBe([...first].reverse()[4])
+
+  // left again right after a sort, the keyboard elsewhere too: the heading says so until the rows have moved, and not a moment less
+  await wl(page).getByPlaceholder('Add symbol').focus()
+  // (smallest first, in no order, and largest first again)
+  for (let n = 0; n < 3; n++) await click(page, { head: 'last' })
+  await at(page, [...first].reverse())
+  await page.mouse.move((await spot(page, { row: 1 })).x, (await spot(page, { row: 1 })).y)
+  /** the rows in the frame in which the heading begins or ends to say so */
+  const whenLate = async (late: boolean) =>
+    (await heading.elementHandle())!.evaluate(
+      (el, late) =>
+        new Promise<string[]>((done) => {
+          const grid = (document.querySelector('[data-panel="watchlist"] canvas.grid-canvas') as Any).__grid
+          const look = () => (el.hasAttribute('title') === late ? done(Array.from({ length: grid.rowCount() }, (_, i) => grid.getRow(i).symbol)) : requestAnimationFrame(look))
+          look()
+        }),
+      late
+    )
+  await turn(false)
+  expect(await whenLate(true)).toEqual([...first].reverse())
+  // every price is back where it was
+  await page.waitForFunction((n) => {
+    const grid = (document.querySelector('[data-panel="watchlist"] canvas.grid-canvas') as Any).__grid
+    return Array.from({ length: n }, (_, i) => grid.getRow(i).last).every((last) => parseFloat(last.replace(',', '')) < 1000)
+  }, FIVE.length)
+  await page.mouse.move(5, 5)
+  expect(await whenLate(false)).toEqual(first)
 })
 
 test('a row dragged to another place stays there on every device, and a drag is never a click', async () => {

@@ -162,8 +162,14 @@ test('Orders: a click does not stop the sorting; the mark and the keyboard stay 
   const dialog = page.getByRole('alertdialog')
   await expect(dialog.locator('.cancel-list')).toContainText(`#${msft}`)
   await expect(dialog.locator('.cancel-list')).not.toContainText(new RegExp([aapl, nvda, spy, tsla].map((id) => `#${id}`).join('|')))
+  // nothing moves behind the question, for as long as it is open
+  const amd = await phonePlaces(buy('AMD', 60))
+  await page.waitForTimeout(4500)
+  expect(await keys(orders)).toEqual([tsla, spy, nvda, msft, aapl, amd])
+  expect(await sign(orders)).toMatch(/^hollow/)
   await page.keyboard.press('Escape')
   await expect(cancel).toBeFocused()
+  await expect.poll(() => keys(orders), { timeout: 8000 }).toEqual([amd, tsla, spy, nvda, msft, aapl])
   expect(await sent(page)).toEqual([])
 })
 

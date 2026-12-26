@@ -1174,12 +1174,14 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const next = sorted()
       const same = next.every((r, p) => r === order[p])
       const used = inUse(scrollEl)
+      // what a hand held back is sorted as soon as it is gone, and is late until then
+      const waits = used || (!isLate && now - sortedAt < (missing && now - began < FILL_MS ? 0 : RESORT_MS))
       if (isLate !== (used && !same)) {
         setLate((isLate = !isLate))
         fullDirty = true
         schedule()
       }
-      if (same || used || now - sortedAt < (missing && now - began < FILL_MS ? 0 : RESORT_MS)) return
+      if (same || waits) return
       setOrder(next)
       sortedAt = now
       // a symbol just added moves on once its price is there

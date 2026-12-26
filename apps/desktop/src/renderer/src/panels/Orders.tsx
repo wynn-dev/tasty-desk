@@ -838,7 +838,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
       {!keys.length ? (
         <Empty>{finding && listed.length ? `No ${filter === 'all' ? '' : `${filter} `}order matches “${find.trim()}”` : `No ${filter === 'all' ? '' : filter} orders`}</Empty>
       ) : (
-        <div className="scroll orders-list" ref={list} tabIndex={0} aria-label="Orders" onKeyDown={onKey} onMouseDown={(e) => setCurrent(rowAt(e.target as Element)?.dataset.key)} {...watch}>
+        <div className="scroll orders-list" data-asking={asking ? '' : undefined} ref={list} tabIndex={0} aria-label="Orders" onKeyDown={onKey} onMouseDown={(e) => setCurrent(rowAt(e.target as Element)?.dataset.key)} {...watch}>
           <table className="grid orders">
             <thead>
               <tr>

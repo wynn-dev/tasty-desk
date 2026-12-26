@@ -317,6 +317,15 @@ test('every symbol entered in the watchlist is added, whichever lookup answers f
   })
   await expect.poll(added).toEqual(['FDX', 'AAP', 'F'])
   await expect(watchlist.input).toHaveValue('')
+  // An answer that comes while the start of the next one reads the same leaves it there.
+  await watchlist.input.fill('AAP')
+  await watchlist.input.press('Enter')
+  await watchlist.input.pressSequentially('AAP')
+  await release('resolve AAP')
+  await expect.poll(added).toEqual(['FDX', 'AAP', 'F'])
+  await page.waitForTimeout(300)
+  await page.keyboard.type('L')
+  await expect(watchlist.input).toHaveValue('AAPL')
   // One that cannot be added still says so.
   await release('resolve NOPE')
   await expect(watchlist.alert).toHaveText('Unknown symbol NOPE')

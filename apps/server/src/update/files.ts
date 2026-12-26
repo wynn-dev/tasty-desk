@@ -38,6 +38,8 @@ export const SERVICE_DIR_ENV = 'TDSRV_SERVICE_DIR'
 export const EXIT_RESTART = 75
 /** A new version that has not shown by then that it works is stopped. */
 export const TRIAL_SECONDS = 90
+/** A server that hangs is killed this long after it was told to stop. */
+const STOP_SECONDS = 4
 
 const sh = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
@@ -58,7 +60,10 @@ if [ -e trial ]; then
     # that it works must also lead to another start.
     ./tdsrv "$@" &
     pid=$!
-    trap 'kill -TERM $pid' TERM INT HUP
+    # launchd kills only this script when a stop takes 5 seconds. A server that
+    # hangs would live on, and keep every later one from starting.
+    stop=
+    trap 'stop=1; kill -TERM $pid; ( sleep ${STOP_SECONDS}; kill -9 $pid 2>/dev/null ) &' TERM INT HUP
     ( sleep ${TRIAL_SECONDS}; [ ! -e trial ] || kill -9 $pid ) &
     wait $pid
     code=$?
@@ -66,6 +71,8 @@ if [ -e trial ]; then
       wait $pid
       code=$?
     done
+    # Stopped on purpose, it stays stopped.
+    [ -z "$stop" ] || exit 0
     [ ! -e trial ] || exit ${EXIT_RESTART}
     exit $code
   else

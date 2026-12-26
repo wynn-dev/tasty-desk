@@ -141,6 +141,7 @@ describe('the updater', () => {
     for (const { url, headers } of asked) {
       expect(url).not.toContain('?')
       expect(headers['user-agent']).toBe('Tasty-Desk')
+      expect(headers['accept-language']).toBe('en')
       expect(headers).not.toHaveProperty('cookie')
       expect(headers).not.toHaveProperty('authorization')
       expect(headers).not.toHaveProperty('referer')

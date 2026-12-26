@@ -21,6 +21,8 @@ async function release() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   let base = ''
   github = createServer((q, r) => {
+    // the system's language stays here
+    if (q.headers['accept-language'] !== 'en') return void r.writeHead(400).end()
     if (typeof newest === 'number') return void r.writeHead(newest).end()
     const name = `Tasty-Desk-${newest}-${process.arch}.zip`
     const zip = `Tasty Desk ${newest}`
@@ -127,7 +129,8 @@ test('unsent input in a ticket or in Orders is asked about first, and nothing is
   await ticket.locator('label', { hasText: 'Quantity' }).locator('input').fill('37')
   await item().click()
   const press = (name: string) => box().getByRole('button', { name, exact: true }).click()
-  await press('Update')
+  // the second click of a double-click is no answer to the question
+  await box().getByRole('button', { name: 'Update', exact: true }).dblclick()
   await expect(box()).toContainText('has input that was not sent. A restart clears it.')
   await expect(box().getByRole('button', { name: 'Restart anyway' })).toBeVisible()
   await page.keyboard.press('Escape')

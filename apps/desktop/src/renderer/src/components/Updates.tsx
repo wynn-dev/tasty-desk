@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { HOLD_WORDS, releasePage, updateWords, type RestartHold } from '@shared/update'
 import { tasty } from '../api'
 import { useLock, useUpdate } from '../store/app'
@@ -57,7 +57,9 @@ function UpdateBox() {
   }, [])
   if (!s) return null
 
-  const update = async () => {
+  const update = async (e: MouseEvent) => {
+    // a double-click must not answer the question that takes this button's place
+    if (e.detail > 1) return
     setRestarting(true)
     setErr(null)
     try {
@@ -120,7 +122,7 @@ function UpdateBox() {
             Update automatically
           </label>
           {s.step === 'ready' ? (
-            <button className="primary" disabled={restarting} onClick={() => void update()}>
+            <button className="primary" disabled={restarting} onClick={(e) => void update(e)}>
               {restarting ? 'Restarting…' : holds.length ? 'Restart anyway' : 'Update'}
             </button>
           ) : (

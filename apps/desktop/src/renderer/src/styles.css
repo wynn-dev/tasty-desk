@@ -3704,6 +3704,8 @@ body:has(.app.locked) .modal-backdrop {
 }
 .update-half p {
   flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   line-height: 1.45;
   color: var(--muted);

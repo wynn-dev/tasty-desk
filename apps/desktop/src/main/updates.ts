@@ -112,7 +112,12 @@ async function stage(zip: string, version: string): Promise<void> {
   autoUpdater.setFeedURL({ url: pathToFileURL(feed).href })
   await new Promise<void>((resolve, reject) => {
     const done = () => (settle(), resolve())
-    const failed = (e: Error & { domain?: string }) => (settle(), reject(new UpdateError(/CodeSignature/.test(e.domain ?? '') ? 'refused' : 'install', e.message)))
+    const failed = (e: Error & { domain?: string }) => {
+      settle()
+      // the system's own words name a path of ours: for the log
+      console.warn(`[update] ${e.message}`)
+      reject(/CodeSignature/.test(e.domain ?? '') ? new UpdateError('refused', 'macOS does not accept its signature') : new UpdateError('install', e.message))
+    }
     const settle = () => (autoUpdater.off('update-downloaded', done), autoUpdater.off('error', failed))
     autoUpdater.on('update-downloaded', done)
     autoUpdater.on('error', failed)
@@ -214,11 +219,11 @@ export class Updater {
     }
   }
 
-  /** Says nothing about the user: no cookies, and the same name from every Mac. */
+  /** Says nothing about the user: no cookies, and the same name and language from every Mac. */
   private async get<T>(url: string, timeout: number, read: (r: Response) => Promise<T>): Promise<T> {
     let answer: Response | undefined
     try {
-      answer = await this.d.fetch(url, { credentials: 'omit', cache: 'no-store', headers: { 'User-Agent': 'Tasty-Desk' }, signal: AbortSignal.timeout(timeout) })
+      answer = await this.d.fetch(url, { credentials: 'omit', cache: 'no-store', headers: { 'User-Agent': 'Tasty-Desk', 'Accept-Language': 'en' }, signal: AbortSignal.timeout(timeout) })
       if (answer.ok) return await read(answer)
     } catch (e) {
       if (e instanceof SyntaxError) throw new UpdateError('github', 'unreadable answer')

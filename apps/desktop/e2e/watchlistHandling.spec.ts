@@ -179,8 +179,13 @@ test('a click does not stop the sorting; under the pointer the rows stay and the
         const values = (mask: number) => (mask & 0x1fffff).toString(2).replaceAll('0', '').length
         for (let i = 0; i < b.data.length; i += 2 + values(b.data[i + 1])) {
           const last = i + 2 + values(b.data[i + 1] & 15)
-          if (b.data[i + 1] & 16) b.data[last] = 2000 - b.data[last]
+          if (b.data[i + 1] & 16) {
+            b.data[last] = 2000 - b.data[last]
+            g.__turned?.add(b.data[i])
+          }
         }
+        // kept back, to come all in one
+        if (g.__kept) return void g.__kept.push(...b.data)
       }
       return emit(name, b)
     }
@@ -239,6 +244,48 @@ test('a click does not stop the sorting; under the pointer the rows stay and the
   }, FIVE.length)
   await page.mouse.move(5, 5)
   expect(await whenLate(false)).toEqual(first)
+
+  // sorted, and left before the heading could say anything: the rows follow the prices at once, not only seconds after that sort
+  await a!.app.evaluate(() => Object.assign(globalThis, { __kept: [], __turned: new Set() }))
+  await turn(true)
+  await expect.poll(() => a!.app.evaluate(() => (globalThis as Any).__turned.size), { timeout: 15_000 }).toBeGreaterThanOrEqual(FIVE.length)
+  await page.waitForTimeout(2000)
+  for (let n = 0; n < 3; n++) await click(page, { head: 'last' })
+  await page.mouse.move((await spot(page, { row: 1 })).x, (await spot(page, { row: 1 })).y)
+  const wrong = page.evaluate(
+    (n) =>
+      new Promise<number>((done) => {
+        const grid = (document.querySelector('[data-panel="watchlist"] canvas.grid-canvas') as Any).__grid
+        const heading = document.querySelector('[data-panel="watchlist"] [aria-label="Sort by Last price, largest first"]')!
+        const end = performance.now() + 5000
+        let since = 0
+        let most = 0
+        const look = () => {
+          const now = performance.now()
+          const last = Array.from({ length: n }, (_, i) => parseFloat(grid.getRow(i).last.replace(',', '')))
+          if (heading.hasAttribute('title') || last.every((v, i) => !i || v <= last[i - 1])) since = 0
+          else most = Math.max(most, now - (since ||= now))
+          if (now < end) requestAnimationFrame(look)
+          else done(most)
+        }
+        look()
+      }),
+    FIVE.length
+  )
+  // every price turns in one go, and the pointer is gone
+  await a!.app.evaluate(() => {
+    const g = globalThis as Any
+    const data = g.__kept
+    g.__kept = undefined
+    // these are turned already
+    g.__turn = false
+    g.__tastyTest.client().emit('quotes', { data })
+    g.__turn = true
+  })
+  await page.mouse.move(5, 5)
+  // for the time to the next look at the prices, and no longer
+  expect(await wrong).toBeLessThan(1000)
+  await at(page, [...first].reverse())
 })
 
 test('a row dragged to another place stays there on every device, and a drag is never a click', async () => {

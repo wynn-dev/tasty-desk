@@ -41,7 +41,7 @@ import { moveTo, pricesOf, sortValue, stepOf, Steps, type Step, type WatchSort }
 
 const COLUMN_GROUPS = [{ columns: WATCHLIST_COLUMNS }]
 
-/** A sorted list moves its rows by itself this often, while it is not in use. */
+/** A sorted list moves its rows by itself this often; once a hand was in it, as soon as that is gone. */
 const RESORT_MS = 3000
 /** Sooner while prices are still coming in, but not for longer than this. */
 const FILL_MS = 5000
@@ -460,8 +460,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       fullDirty = true
     }
     const own = items.map((_, r) => r)
-    let sortedAt = performance.now()
-    const began = sortedAt
+    const began = performance.now()
+    /** when the rows were last sorted, if no hand was in the list since */
+    let sortedAt = inUse(scrollEl) ? -Infinity : began
     let missing = false
     const sorted = () => {
       missing = false
@@ -1019,6 +1020,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const onMove = (e: MouseEvent) => {
+      sortedAt = -Infinity
       if (drag?.on) return
       const r = rowAt(e.clientY)
       const overAct = r >= 0 && colAt(e) === 'act'
@@ -1178,8 +1180,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const next = sorted()
       const same = next.every((r, p) => r === order[p])
       const used = inUse(scrollEl)
-      // what a hand held back is sorted as soon as it is gone, and is late until then
-      const waits = used || (!isLate && now - sortedAt < (missing && now - began < FILL_MS ? 0 : RESORT_MS))
+      if (used) sortedAt = -Infinity
+      const waits = used || now - sortedAt < (missing && now - began < FILL_MS ? 0 : RESORT_MS)
       if (isLate !== (used && !same)) {
         setLate((isLate = !isLate))
         fullDirty = true

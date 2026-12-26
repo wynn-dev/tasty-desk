@@ -39,7 +39,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: macos-latest
-    # the fullest third takes 20 to 26 minutes, depending on the runner
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -50,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      # Split by test, not by file: layout.spec.ts alone is a third of the time. Simulator only.
+      # Deal tests round-robin across shards (e2e/shard.ts) so slow files spread evenly. Simulator only.
       - run: pnpm --filter tasty-desk run test:e2e --fully-parallel --shard=${{ matrix.shard }}/3
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

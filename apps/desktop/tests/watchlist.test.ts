@@ -132,6 +132,15 @@ describe('watchlist columns', () => {
     expect(at({ ...text, sym: 96 }).map((c) => c.id).join()).toBe('sym,act')
   })
 
+  it('the name of a stock option is whole beside price and %; a longer name gets what room is left and takes no price away', () => {
+    const cols = layoutCols(276, { ...text, sym: 117 })
+    expect(cols.map((c) => c.id).join()).toBe('sym,last,pct,act')
+    expect(cols[0]!.w).toBeGreaterThanOrEqual(117 + 12)
+    for (let w = 145; w <= 900; w++) expect(layoutCols(w, { ...text, sym: 170 }).map((c) => c.id), `at ${w}`).toEqual(layoutCols(w, { ...text, sym: 128 }).map((c) => c.id))
+    // 140 + 54 + 59 are needed, and the remove button has 24: 13 px are left
+    expect(layoutCols(290, { ...text, sym: 170 }).map((c) => `${c.id} ${c.w}`).join()).toBe('sym 153,last 54,pct 59,act 24')
+  })
+
   const chosen = (w: number, ...ids: WatchlistColumnId[]) => layoutCols(w, text, 6, ids).map((c) => c.id).join()
 
   it('shows the chosen ones in their own order, and all of them chosen by hand are the default', () => {

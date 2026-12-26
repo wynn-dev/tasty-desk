@@ -18,7 +18,7 @@ import { Confirm } from '../components/Confirm'
 import { copyRowKey, menuPlace, useRowMenu } from '../components/ContextMenu'
 import { cleanError, Empty, LinkPicker, PanelId, Seg, Toolbar } from '../components/common'
 import { FindBox } from '../components/FindBox'
-import { inUse, useHeldOrder } from '../components/heldOrder'
+import { inUse, keepFocus, LATE, useHeldOrder } from '../components/heldOrder'
 import { useKeepPlace } from '../components/keepPlace'
 import { NumberField } from '../components/NumberField'
 import { SortTh, sortRows, type Sort } from '../components/sort'
@@ -133,6 +133,12 @@ function useMarket(o: Order): Market | undefined {
   return useQuotesUp() ? marketOf(o, (s) => known.get(s), getLiveQuote) : undefined
 }
 
+/** The order's row that something is in, or under. */
+function rowAt(el: Element) {
+  const row = el.closest('tr')
+  return (row?.matches('.frozen-change-row') ? row.previousElementSibling : row) as HTMLElement | null
+}
+
 /** " cr" where the order's own price has it too. */
 const sideOf = (s: { effect?: PriceEffect }) => (s.effect ? spreadEffect(s.effect).toLowerCase() : '')
 
@@ -226,6 +232,10 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
     setChange(null)
     setEditing(false)
   }, [editable, busy])
+
+  // The price box went, and with it the focus: Escape is still for this change, and Tab goes to its Send.
+  const review = useCallback((el: HTMLDivElement | null) => void (document.activeElement === document.body && el?.focus({ preventScroll: true })), [])
+  useLayoutEffect(() => void (editing || keepFocus()), [editing])
 
   const key = keyOf(o)
   useEffect(() => {
@@ -424,7 +434,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
       // The exact change Send will send, visibly: price, account, environment, warnings (H13).
       <tr className="frozen-change-row under-review" ref={intoView}>
         <td colSpan={cols}>
-          <div className="frozen-change" data-intent={change.id}>
+          <div className="frozen-change" data-intent={change.id} ref={review} tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && !busy && discard()}>
             <div className="says">
               <div>
                 <b>
@@ -714,10 +724,11 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   /** what each row last showed: an order that is gone may not be known any more */
   const drawn = useRef<ReadonlyMap<string, Order>>(new Map())
   const view = JSON.stringify([account, filter, find.trim(), sort])
-  const keys = useHeldOrder(list, sortRows(shown, sort, (o, by) => sortValue(o, by, mids)).map(keyOf), view, (key) => {
+  const replaces = (key: string) => {
     const o = byKey.get(key)
     return o?.replacesOrderId && `${o.accountNumber}:${o.replacesOrderId}`
-  })
+  }
+  const { keys, used, late, watch } = useHeldOrder(list, sortRows(shown, sort, (o, by) => sortValue(o, by, mids)).map(keyOf), view, replaces)
   const listedNow = new Map(orders.map((o) => [keyOf(o), o]))
   const rows = new Map(keys.map((key) => [key, listedNow.get(key) ?? drawn.current.get(key)!]))
   useLayoutEffect(() => {
@@ -732,14 +743,6 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     el.style.setProperty('--held', `${held}px`)
   }
   useLayoutEffect(holdNotices)
-  const onEnter = () => {
-    holdNotices()
-    holdColumns(list.current!.querySelector('table')!, true)
-  }
-  const onLeave = () => {
-    holdNotices()
-    if (!inUse(list.current)) arrange(list.current!)
-  }
 
   const cancellable = (o: Order) => works(o) && o.cancellable && o.status !== 'Cancel Requested'
   const working = finding ? found.filter(cancellable) : orders.filter(cancellable)
@@ -751,12 +754,15 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const isLinked = (o: Order) => !!linked && (shownOf(o) === linked.symbol || o.underlying === linked.symbol || legSymbols(o).includes(linked.symbol))
   /** the row the arrow keys are on: the last one pressed or gone to */
   const [current, setCurrent] = useState<string>()
+  // one in the place of the marked one, as after a change of its price, has its mark
+  const next = current === undefined || rows.has(current) ? undefined : keys.find((key) => replaces(key) === current)
+  if (next) setCurrent(next)
   /** the row a key is about: the one the focus is in, as on its Cancel, or else the marked one */
   const meant = (focus: Element) => focus.closest<HTMLTableRowElement>('tr[data-key]') ?? list.current!.querySelector<HTMLTableRowElement>('tr.current')
   /** ↑ and ↓ go to the row above or below, for its menu, and show its symbol in the linked panels. No key here cancels or sends. */
   const onKey = (e: React.KeyboardEvent) => {
     if ((e.target as Element).closest('input, .frozen-change-row')) return
-    if (e.key === 'Escape' && find) return setFind('')
+    if (e.key === 'Escape' && find && !e.repeat) return setFind('')
     const on = meant(e.target as Element)
     if (copyRowKey(e, on)) return
     if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
@@ -794,7 +800,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     const box = list.current
     if (!box) return
     if (!inUse(box) || !box.querySelector('table.held')) arrange(box)
-  }, [orders])
+  }, [orders, used])
   useLayoutEffect(() => {
     const box = list.current
     if (!box) return
@@ -833,12 +839,12 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
       {!keys.length ? (
         <Empty>{finding && listed.length ? `No ${filter === 'all' ? '' : `${filter} `}order matches “${find.trim()}”` : `No ${filter === 'all' ? '' : filter} orders`}</Empty>
       ) : (
-        <div className="scroll orders-list" ref={list} tabIndex={0} aria-label="Orders" onKeyDown={onKey} onMouseDown={(e) => setCurrent((e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key)} onPointerEnter={onEnter} onFocus={onEnter} onPointerLeave={onLeave} onBlur={onLeave}>
+        <div className="scroll orders-list" data-asking={asking?.length === 1 ? '' : undefined} ref={list} tabIndex={0} aria-label="Orders" onKeyDown={onKey} onMouseDown={(e) => setCurrent(rowAt(e.target as Element)?.dataset.key)} {...watch}>
           <table className="grid orders">
             <thead>
               <tr>
                 {HEADS.filter((h) => h.by !== 'mid' || midShown).map((h) => (
-                  <SortTh key={h.by} by={h.by} className={h.className} sort={sort} first={NAMES.includes(h.by) ? 'asc' : 'desc'} onSort={(sort) => update({ sort })}>
+                  <SortTh key={h.by} by={h.by} className={h.className} sort={sort} late={late && LATE} first={NAMES.includes(h.by) ? 'asc' : 'desc'} onSort={(sort) => update({ sort })}>
                     {h.label}
                   </SortTh>
                 ))}

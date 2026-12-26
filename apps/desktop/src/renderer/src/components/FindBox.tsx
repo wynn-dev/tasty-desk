@@ -29,9 +29,9 @@ function onKey(e: KeyboardEvent) {
 
 /**
  * `found` of `of` is said while it filters; `more`: rows shown all the same,
- * and why (`moreWhy`). The text is the panel's to keep, and is not saved.
+ * and why (`moreWhy`); `onGo`: ↓ or Return goes on to what was found. The text is the panel's to keep, and is not saved.
  */
-export function FindBox({ text, onText, label, found, of, more = 0, moreWhy }: { text: string; onText: (t: string) => void; label: string; found: number; of: number; more?: number; moreWhy?: string }) {
+export function FindBox({ text, onText, label, found, of, more = 0, moreWhy, onGo }: { text: string; onText: (t: string) => void; label: string; found: number; of: number; more?: number; moreWhy?: string; onGo?: () => void }) {
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const box = input.current!
@@ -58,6 +58,10 @@ export function FindBox({ text, onText, label, found, of, more = 0, moreWhy }: {
         value={text}
         onChange={(e) => onText(e.target.value)}
         onKeyDown={(e) => {
+          if (onGo && found && text.trim() && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+            e.preventDefault()
+            onGo()
+          }
           if (e.key !== 'Escape') return
           if (text) onText('')
           else e.currentTarget.blur()

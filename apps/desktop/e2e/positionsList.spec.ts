@@ -95,7 +95,7 @@ test('Positions: a header sorts underlyings by their total and the positions in 
   await open_.getByRole('button').click()
   await expect(open_).toHaveAttribute('aria-sort', 'descending')
   expect((await underlyings())[0]).toBe('TSLA')
-  const amounts = (rows: string) => box().locator(rows).evaluateAll((trs) => trs.map((tr) => Number((tr as HTMLTableRowElement).cells[5].textContent!.replace(/[+,]/g, ''))))
+  const amounts = (rows: string) => box().locator(rows).evaluateAll((trs) => trs.map((tr) => Number((tr as HTMLTableRowElement).cells[2].textContent!.replace(/[+,]/g, ''))))
   const falling = (xs: number[]) => xs.every((x, i) => !i || xs[i - 1] >= x)
   // of each underlying its line, or the only position it has: to the nearest few dollars, as the price goes on
   await away()
@@ -297,12 +297,13 @@ test('Positions: the line of an underlying adds up its positions, folds them, an
   await expect(list().locator('.totals')).not.toHaveClass(/not-current/)
   // one with a single position has no line of its own; columns that do not add up are empty
   await expect(box().locator('tr.group-row')).toHaveCount(5)
-  expect((await numbers('AAPL')).slice(0, 3)).toEqual(['', '', ''])
+  const sums = await numbers('AAPL')
+  expect([sums[0], sums[3], sums[4]]).toEqual(['', '', ''])
   const same = async () => {
     const { total, legs } = await box().evaluate((el) => {
       const rows = [...el.querySelectorAll<HTMLTableRowElement>('tbody tr[data-key]')]
       const i = rows.findIndex((r) => r.dataset.key === 'group:AAPL')
-      const day = (r: HTMLTableRowElement) => Number(r.cells[4].textContent!.replace(/[+,]/g, ''))
+      const day = (r: HTMLTableRowElement) => Number(r.cells[3].textContent!.replace(/[+,]/g, ''))
       return { total: day(rows[i]), legs: rows.slice(i + 1, i + 4).map(day) }
     })
     return Math.abs(total - legs.reduce((a, b) => a + b, 0)) < 0.011

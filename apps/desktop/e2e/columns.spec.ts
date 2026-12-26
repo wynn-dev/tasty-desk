@@ -286,7 +286,7 @@ test('the watchlist header is one line in a new desk in every look, and every bu
     const middles = await bar.locator('select, input, button').evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((r) => (r.top + r.bottom) / 2))
     expect(middles).toHaveLength(8)
     expect(Math.max(...middles) - Math.min(...middles), look).toBeLessThan(2)
-    for (const px of [380, 180]) {
+    for (const px of [380, 180, 160]) {
       await setWidth(page, 'watchlist', px)
       // a click that would only be allowed on what is in sight and not covered
       for (const name of buttons) await bar.getByRole('button', { name, exact: true }).click({ trial: true })

@@ -264,6 +264,6 @@ test('in the smallest window order news keeps the side, the quantity and the sym
   // a light that is not fine stays
   const light = pop.locator('.statusbar .conn').first()
   await expect(light).toBeHidden()
-  await light.evaluate((el) => (el.className = 'conn conn-reconnecting'))
+  await light.evaluate((el) => el.setAttribute('class', 'conn conn-reconnecting'))
   await expect(light).toBeVisible()
 })

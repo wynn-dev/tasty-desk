@@ -101,7 +101,7 @@ test('an order menu acts on its own order while the list changes, and only asks'
   expect((await intents(page)).sent).toBe(before.sent)
 })
 
-test('an order that ended under its menu: every item is off and says so, and a press does nothing', async () => {
+test('an order that ended under its menu: what would change it is off and says so, and a press does nothing', async () => {
   const page = await open()
   const phone = await pairPhone(a.server, 'read,preview,trade,modify')
   await showTab(page, 'Orders')
@@ -111,15 +111,16 @@ test('an order that ended under its menu: every item is off and says so, and a p
   const cancel = item(page, 'Cancel order…')
   await expect(cancel).toBeVisible()
   await phoneCancels(phone, id)
-  await expect(row(page, id)).toHaveCount(0)
+  // it goes with its menu
+  await expect(row(page, id)).toHaveClass(/dim/)
   // the other device's cancel is in the list too
   const before = await intents(page)
   await expect(menu(page)).toContainText(`#${id} Buy to Open 1 AAPL`)
-  await expect(menu(page)).toContainText(`Order #${id} is no longer in this list.`)
-  for (const i of await menu(page).locator('.ctx-item').all()) await expect(i).toHaveAttribute('aria-disabled', 'true')
-  await cancel.click({ force: true })
-  await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('Enter')
+  await expect(menu(page)).toContainText('This changed while the menu was open.')
+  for (const i of [cancel, item(page, 'Change the limit price…')]) {
+    await expect(i).toHaveAttribute('aria-disabled', 'true')
+    await i.click({ force: true })
+  }
   await page.waitForTimeout(400)
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   expect(await intents(page)).toEqual(before)
@@ -1009,7 +1010,7 @@ test('a position that is gone, or only a cached one, cannot be closed from its m
   await heldRow(page, 'MSFT').click({ button: 'right', position: { x: 30, y: 8 } })
   await expect(item(page, 'Close position in ticket')).toBeVisible()
   await placeOrder(page, { ...buy('MSFT', 1), priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'MSFT', quantity: 1, action: 'Sell to Close' }] })
-  await expect(heldRow(page, 'MSFT')).toHaveCount(0)
+  await expect(heldRow(page, 'MSFT')).toHaveClass(/dim/)
   await expect(menu(page)).toContainText('MSFT is no longer among your positions.')
   const drafted = await draft(page)
   await item(page, 'Close position in ticket').click({ force: true })
@@ -1158,8 +1159,9 @@ test("the menus of an underlying and of a heading say so when it is another acco
   await panel(page, 'positions').locator('thead th').first().click({ button: 'right' })
   const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
   await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions: [] } })
-  await expect(panel(page, 'positions').locator('table')).toHaveCount(0)
+  await expect(heldRow(page, 'MSFT')).toHaveClass(/dim/)
   await item(page, 'Choose columns…').click()
+  await expect(panel(page, 'positions').locator('table')).toHaveCount(0)
   await expect(page.getByLabel('Average price', { exact: true })).not.toBeChecked()
 })
 

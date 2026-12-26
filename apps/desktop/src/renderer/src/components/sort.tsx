@@ -31,16 +31,32 @@ export function sortRows<T, C extends string>(rows: readonly T[], sort: Sort<C> 
     .map((x) => x.row)
 }
 
-/** A column's header that sorts by it, also from the keyboard. The arrow shows on the sorted one only. */
-export function SortTh<C extends string>({ by, sort, onSort, first, className, children }: { by: C; sort?: Sort<C>; onSort: (s: Sort<C> | undefined) => void; first?: Dir; className?: string; children: ReactNode }) {
+/**
+ * The rows on screen (`was`) in their order, with those that are gone. One that
+ * took the place of another (`replaces`) stands where that one stood, and any
+ * other new one comes last, where it pushes nothing away.
+ */
+export function holdOrder(was: readonly string[], now: readonly string[], replaces: (key: string) => string | undefined = () => undefined): string[] {
+  const left = new Set(now)
+  const inPlaceOf = new Map<string, string>()
+  for (const key of now) {
+    const old = was.includes(key) ? undefined : replaces(key)
+    if (old !== undefined && !left.has(old)) inPlaceOf.set(old, key)
+  }
+  const kept = was.map((key) => inPlaceOf.get(key) ?? key)
+  return [...new Set([...kept, ...now])]
+}
+
+/** A column's header that sorts by it, also from the keyboard. The arrow shows on the sorted one only, hollow while the rows are not in that order: `late` says why. */
+export function SortTh<C extends string>({ by, sort, late, onSort, first, className, title, children }: { by: C; sort?: Sort<C>; late?: string | false; onSort: (s: Sort<C> | undefined) => void; first?: Dir; className?: string; title?: string; children: ReactNode }) {
   const dir = sort?.by === by ? sort.dir : undefined
   return (
     <th className={className} aria-sort={dir && (dir === 'asc' ? 'ascending' : 'descending')}>
-      <button className="sort" onClick={() => onSort(nextSort(sort, by, first))}>
+      <button className="sort" title={(dir && late) || title} onClick={() => onSort(nextSort(sort, by, first))}>
         {children}
         {dir && (
           <svg className="sort-arrow" width={6} height={5} viewBox="0 0 7 6" aria-hidden="true">
-            <path d={dir === 'asc' ? 'M3.5 0.5L6.5 5.5H0.5z' : 'M3.5 5.5L0.5 0.5H6.5z'} fill="currentColor" />
+            <path d={dir === 'asc' ? 'M3.5 0.5L6.5 5.5H0.5z' : 'M3.5 5.5L0.5 0.5H6.5z'} fill={late ? 'none' : 'currentColor'} stroke={late ? 'currentColor' : 'none'} />
           </svg>
         )}
       </button>

@@ -436,7 +436,7 @@ test('from the menu of a watchlist row: on its symbol, also when the rows moved;
   await expect(rowItem(page)).toHaveAttribute('aria-disabled', 'true')
 })
 
-test('from the menu of a position: on the option held, not on its underlying or on the row in its place', async () => {
+test('from the menu of a position: on the option held, whose row stays where it is, not on its underlying', async () => {
   a = await launch()
   const { page } = a
   await expectConnected(page)
@@ -444,9 +444,10 @@ test('from the menu of a position: on the option held, not on its underlying or 
   const held = panel(page, 'positions').locator('tbody tr', { has: page.locator(`td.sym[title="${put.symbol}"]`) })
   await held.click({ button: 'right', position: { x: 30, y: 8 } })
   const top = (await held.boundingBox())!.y
-  // a new one of the same underlying comes in above it
+  // a new one of the same underlying comes in, and nothing moves under the open menu
   await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 900, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'NVDA', quantity: 1, action: 'Buy to Open' }] })
-  await expect.poll(async () => (await held.boundingBox())!.y).not.toBe(top)
+  await expect(panel(page, 'positions').locator('tbody tr', { has: page.locator('td.sym[title="NVDA"]') })).toBeVisible()
+  expect((await held.boundingBox())!.y).toBe(top)
   await rowItem(page).click()
   await expect(list()).toContainText(/NVDA \S+ \d+P last traded at/)
   expect(await setAt(page, 900)).toMatchObject({ symbol: put.symbol, instrumentType: 'Equity Option', streamerSymbol: put.streamerSymbol, price: 900 })

@@ -25,9 +25,9 @@ import { AlertOn } from '../components/Alerts'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { atMenuPlace, menuPlace, openMenu } from '../components/ContextMenu'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
-import { holdOrder } from '../components/heldOrder'
+import { inUse, LATE } from '../components/heldOrder'
 import { useKeepPlace } from '../components/keepPlace'
-import { nextSort, sortRows } from '../components/sort'
+import { holdOrder, nextSort, sortRows } from '../components/sort'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { useLook } from '../look'
 import { setLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
@@ -41,7 +41,7 @@ import { moveTo, pricesOf, sortValue, stepOf, Steps, type Step, type WatchSort }
 
 const COLUMN_GROUPS = [{ columns: WATCHLIST_COLUMNS }]
 
-/** A sorted list moves its rows by itself this often, while neither the pointer nor the keyboard is in it. */
+/** A sorted list moves its rows by itself this often; once a hand was in it, as soon as that is gone. */
 const RESORT_MS = 3000
 /** Sooner while prices are still coming in, but not for longer than this. */
 const FILL_MS = 5000
@@ -57,8 +57,6 @@ const TWICE_MS = 400
 
 const nameOfColumn = (id: ColId) => WATCHLIST_COLUMNS.find((c) => c.id === id)?.name ?? 'Symbol'
 const has = (lists: { name: string }[], name: string) => lists.some((l) => l.name === name)
-/** The pointer or the keyboard is in it: its rows stay where they are. */
-const inUse = (box: HTMLElement) => box.matches(':hover') || (document.hasFocus() && box.contains(document.activeElement))
 
 export interface WatchlistParams extends BaseParams {
   list?: string
@@ -74,6 +72,10 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   const columns = watchlistColumns.use()
   /** the headings that have room, where they are drawn */
   const [heads, setHeads] = useState<Head[]>([])
+  /** in use, its rows are not in the order of its heading any more */
+  const [late, setLate] = useState(false)
+  /** the heading the pointer is on, kept while it rests there and the list is set up again */
+  const over = useRef<ColId | ''>('')
   const { lists, locked, problem } = useWatchlists()
   const before = useRef(lists)
   /** The name a list has now: the panel follows it when it is renamed, on any device. Undefined when it is gone. */
@@ -266,6 +268,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     setForm({ name: from ?? '', from })
   }
   const closeForm = () => {
+    // the keyboard goes on in the list
+    if (document.activeElement?.closest('.new-list')) (scrollRef.current ?? panelRef.current)?.focus({ preventScroll: true })
     setForm(null)
     setErr(null)
   }
@@ -437,7 +441,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     let scrollTop = scrollEl.scrollTop
     let hoverRow = -1
     let hoverRemove = false
-    let hoverHead: ColId | '' = ''
+    if (!canvas.matches(':hover')) over.current = ''
     let fullDirty = true
     /** the row that is marked, until its mark has faded */
     let markRow = -1
@@ -458,11 +462,11 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       fullDirty = true
     }
     const own = items.map((_, r) => r)
-    let sortedAt = performance.now()
-    const began = sortedAt
+    const began = performance.now()
+    /** when the rows were last sorted, if no hand was in the list since */
+    let sortedAt = inUse(scrollEl) ? -Infinity : began
     let missing = false
     const sorted = () => {
-      sortedAt = performance.now()
       missing = false
       return sortRows(own, sort, (r, by) => {
         const v = sortValue(items[r], getQuote(items[r].streamerSymbol), by)
@@ -482,7 +486,13 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const at = new Map(syms.map((s, p) => [s, p]))
       return own.slice().sort((a, b) => at.get(items[a].symbol)! - at.get(items[b].symbol)! || a - b)
     }
-    setOrder(!sort ? own : drawn.current.view === view && inUse(scrollEl) ? held() : sorted())
+    const holds = !!sort && drawn.current.view === view && inUse(scrollEl)
+    let isLate = holds && late
+    setLate(isLate)
+    // the buttons of the headings are for the keyboard: under the pointer is the canvas
+    const tip = () => void (canvas.title = isLate && over.current === sort?.by ? LATE : '')
+    tip()
+    setOrder(!sort ? own : holds ? held() : sorted())
     let raf = 0
     let flashTimer: number | null = null
     let destroyed = false
@@ -581,7 +591,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         const tx = theme.headCenter ? c.x + c.w / 2 : c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
         const label = headText(theme, c.label)
         const by = sort?.by === c.id
-        ctx.fillStyle = by || hoverHead === c.id ? theme.textStrong : theme.headInk
+        ctx.fillStyle = by || over.current === c.id ? theme.textStrong : theme.headInk
         ctx.fillText(label, tx, midY)
         if (!by) continue
         // As in the other tables (SortTh): beside its label, which stays where it is; before a number's, after a name's.
@@ -593,7 +603,11 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         ctx.moveTo(ax + 3, tip)
         ctx.lineTo(ax + 6, base)
         ctx.lineTo(ax, base)
-        ctx.fill()
+        ctx.closePath()
+        ctx.lineWidth = 1
+        ctx.strokeStyle = theme.textStrong
+        if (isLate) ctx.stroke()
+        else ctx.fill()
       }
       if (theme.colLine) {
         ctx.fillStyle = theme.headLine
@@ -1011,12 +1025,14 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const onMove = (e: MouseEvent) => {
+      sortedAt = -Infinity
       if (drag?.on) return
       const r = rowAt(e.clientY)
       const overAct = r >= 0 && colAt(e) === 'act'
       const head = headAt(e) ?? ''
-      if (head !== hoverHead) {
-        hoverHead = head
+      if (head !== over.current) {
+        over.current = head
+        tip()
         fullDirty = true
         canvas.style.cursor = r >= 0 || head ? 'pointer' : ''
         schedule()
@@ -1032,8 +1048,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const onLeave = () => {
-      if (hoverHead) {
-        hoverHead = ''
+      if (over.current) {
+        over.current = ''
         fullDirty = true
         canvas.style.cursor = ''
         schedule()
@@ -1087,7 +1103,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       else if (e.clientY < canvas.getBoundingClientRect().top + HEADER_H) menuRef.current(e, undefined, colAt(e))
     }
 
-    // A click on a heading selects the panel, not its rows: with the keyboard in them they would not be sorted again.
+    // A click on a heading selects the panel, not its rows.
     const onDown = (e: MouseEvent) => {
       if (!headAt(e)) return
       e.preventDefault()
@@ -1164,12 +1180,22 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
     grid.current = { rows: () => drawn.current.rows, show, reveal }
     const resort = () => {
-      if (!height || document.hidden || inUse(scrollEl)) return
+      if (!height || document.hidden) return
       const now = performance.now()
-      if (now - sortedAt < (missing && now - began < FILL_MS ? 0 : RESORT_MS)) return
       const next = sorted()
-      if (next.every((r, p) => r === order[p])) return
+      const same = next.every((r, p) => r === order[p])
+      const used = inUse(scrollEl)
+      if (used) sortedAt = -Infinity
+      const waits = used || now - sortedAt < (missing && now - began < FILL_MS ? 0 : RESORT_MS)
+      if (isLate !== (used && !same)) {
+        setLate((isLate = !isLate))
+        tip()
+        fullDirty = true
+        schedule()
+      }
+      if (same || waits) return
       setOrder(next)
+      sortedAt = now
       // a symbol just added moves on once its price is there
       if (markRow >= 0) show(placeOfRow[markRow], true)
       schedule()
@@ -1330,7 +1356,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
             {heads.map(({ id, x, w }) => {
               const by = id as WatchSort['by']
               const dir = sort?.by === by && (by === 'sym' ? (sort.dir === 'asc' ? ', A to Z' : ', Z to A') : sort.dir === 'desc' ? ', largest first' : ', smallest first')
-              return <button key={id} className="wl-head" style={{ left: x, width: w, height: getGridTheme().head }} aria-label={`Sort by ${nameOfColumn(id)}${dir || ''}`} aria-pressed={!!dir} onClick={() => sortByColumn(by)} />
+              return <button key={id} className="wl-head" style={{ left: x, width: w, height: getGridTheme().head }} aria-label={`Sort by ${nameOfColumn(id)}${dir || ''}`} title={dir && late ? LATE : undefined} aria-pressed={!!dir} onClick={() => sortByColumn(by)} />
             })}
           </div>
           <div className="grid-spacer" style={{ height: getGridTheme().head + items.length * getGridTheme().row }} />

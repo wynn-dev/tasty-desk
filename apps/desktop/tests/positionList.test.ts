@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { columnTotal, finder, groupPositions, linesOf, sortPositions, withHeadings, type PositionSort } from '../src/renderer/src/panels/positionList'
-import { holdOrder } from '../src/renderer/src/components/heldOrder'
+import { holdOrder } from '../src/renderer/src/components/sort'
 import { POSITION_COLUMNS, type PositionColumnId } from '../src/renderer/src/panels/positionColumns'
 import type { Position, Quote } from '../src/shared/types'
 

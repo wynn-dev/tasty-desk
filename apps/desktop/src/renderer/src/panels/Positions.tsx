@@ -9,7 +9,7 @@ import { ColumnPicker } from '../components/ColumnPicker'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
 import { copyRowKey, menuPlace, openMenu } from '../components/ContextMenu'
 import { FindBox } from '../components/FindBox'
-import { inUse, useHeldOrder } from '../components/heldOrder'
+import { inUse, LATE, same, useHeldOrder } from '../components/heldOrder'
 import { useKeepPlace } from '../components/keepPlace'
 import { useRowWindow } from '../components/rowWindow'
 import { SortTh } from '../components/sort'
@@ -231,7 +231,7 @@ function useHeldFrame(list: RefObject<HTMLDivElement | null>, view: string, show
     ro.observe(panel.current!)
     return () => ro.disconnect()
   }, [shown])
-  return { panel, watch: { onPointerEnter: hold, onPointerLeave: hold, onFocus: hold, onBlur: hold } }
+  return panel
 }
 
 /** New York's date, as it changes: the days to an expiration count from it. */
@@ -376,7 +376,8 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
   const view = JSON.stringify([accountNumber ?? selected, find.trim(), sort])
   const now = withHeadings(sortPositions(finding ? groupPositions(found) : groups, sort, getQuote, today), groups, keyOf)
   // the link is in every key: with another one none of the rows is the same
-  const order = useSame(useHeldOrder(list, now, `${link} ${view}`))
+  const held = useHeldOrder(list, now, `${link} ${view}`)
+  const order = useSame(held.keys)
 
   // ----------------------------------------------------------- the folding
   const folded = params.folded ?? NONE
@@ -394,6 +395,8 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
   useLayoutEffect(() => {
     drawn.current = at
   })
+  // what is folded away is in no order that shows
+  const late = held.late && !same(keys, linesOf(now, byKey, finding ? NONE : folded).map((l) => l.key)) && LATE
   const several = [...groups].flatMap(([name, ps]) => (ps.length > 1 ? [name] : []))
   /** what the button for all of them does next */
   const away = finding || several.some((name) => !folded.includes(name))
@@ -404,7 +407,7 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
   const canClose = (l: (typeof lines)[number]) => !!l.p && live && !l.p.stale && byKey.has(l.key)
   const { rows, all } = useRowWindow(list, keys, (at) => canClose(lines[at]), current)
   useKeepPlace(list, view, keys.length > 0)
-  const frame = useHeldFrame(list, view, keys.length > 0)
+  const panel = useHeldFrame(list, view, keys.length > 0)
   const room = useSideways(list, columns, keys.length > 0)
 
   // ------------------------------------------------------- the linked symbol
@@ -439,17 +442,23 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       const l = lines[from]
       const shut = e.key === 'ArrowLeft'
-      // Anywhere else they scroll sideways.
-      if (!l || l.p || finding || folded.includes(l.name) === shut) return
+      // Anywhere else they scroll sideways, and from a position back to the left first.
+      if (!l || finding || (l.p && !(l.leg && shut && !list.current!.scrollLeft))) return
+      const head = l.p ? lines.findLast((h, i) => i < from && !h.p)! : l
+      if (head.p || folded.includes(head.name) === shut) return
       e.preventDefault()
-      return fold(l.name, shut)
+      setCurrent(head.key)
+      return fold(head.name, shut)
     }
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
     e.preventDefault()
     const down = e.key === 'ArrowDown'
     const at = from >= 0 ? from : lines.findIndex((l) => (l.p ? isLinked(l.p) : groups.get(l.name)?.some(isLinked)))
-    const to = at < 0 ? (down ? 0 : keys.length - 1) : Math.min(keys.length - 1, Math.max(0, at + (down ? 1 : -1)))
-    const box = list.current!
+    goTo(at < 0 ? (down ? 0 : keys.length - 1) : Math.min(keys.length - 1, Math.max(0, at + (down ? 1 : -1))))
+  }
+  const goTo = (to: number) => {
+    const box = list.current
+    if (!box) return
     // off a button that Enter or Space would press
     box.focus({ preventScroll: true })
     // a row out of view is drawn first
@@ -543,11 +552,11 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
 
   const unfound = positions.length - found.length
   return (
-    <div className="panel" ref={frame.panel}>
+    <div className="panel" ref={panel}>
       <Toolbar>
         <LinkPicker value={link} onChange={(link) => update({ link })} />
         <span className="muted count">{positions.length} position{positions.length === 1 ? '' : 's'}</span>
-        <FindBox text={find} onText={setFind} label="Find positions" found={found.length} of={positions.length} />
+        <FindBox text={find} onText={setFind} label="Find positions" found={found.length} of={positions.length} onGo={() => goTo(lines.findIndex((l) => l.p && now.includes(l.key)))} />
         <span className="spacer" />
         <Totals positions={positions} />
         {several.length > 0 && (
@@ -587,17 +596,17 @@ export function Positions({ params, update }: PanelProps<PositionsParams>) {
       {!keys.length ? (
         <Empty>{positions.length ? `No position matches “${find.trim()}”` : 'No open positions'}</Empty>
       ) : (
-        <div className="scroll positions-list" ref={list} tabIndex={0} aria-label="Positions" onKeyDown={onKey} onMouseDown={(e) => setCurrent((e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key)} {...frame.watch}>
+        <div className="scroll positions-list" ref={list} tabIndex={0} aria-label="Positions" onKeyDown={onKey} onMouseDown={(e) => setCurrent((e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key)} {...held.watch}>
           <table className="grid positions">
-            {/* a click on a header leaves the keyboard where it was: with it in the list the rows would never sort by themselves */}
+            {/* a click on a header leaves the keyboard where it was */}
             <thead onMouseDown={(e) => e.preventDefault()} onContextMenu={onHeadMenu}>
               <tr>
-                <SortTh by="symbol" sort={sort} first="asc" onSort={(sort) => update({ sort })}>
+                <SortTh by="symbol" sort={sort} late={late} first="asc" onSort={(sort) => update({ sort })}>
                   Symbol
                 </SortTh>
                 {columns.map((c) => (
-                  <SortTh key={c.id} by={c.id} className="num" sort={sort} onSort={(sort) => update({ sort })}>
-                    <span title={c.title}>{c.head}</span>
+                  <SortTh key={c.id} by={c.id} className="num" sort={sort} late={late} title={c.title} onSort={(sort) => update({ sort })}>
+                    {c.head}
                   </SortTh>
                 ))}
                 <th />

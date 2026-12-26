@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Instrument, Order, OrderIntent, OrderLeg, Quote } from '@shared/types'
-import { holdOrder } from '../src/renderer/src/components/heldOrder'
-import { nextSort, sortRows, type Sort } from '../src/renderer/src/components/sort'
+import { holdOrder, nextSort, sortRows, type Sort } from '../src/renderer/src/components/sort'
 import { averagesOf, cancelsFor, cancelWords, finder, keyOf, marketOf, newestFirst, openQuestions, priceFrom, received, sortValue, type OrderColumn } from '../src/renderer/src/panels/orderList'
 
 const leg = (over: Partial<OrderLeg> = {}): OrderLeg => ({ instrumentType: 'Equity', symbol: 'TSLA', quantity: 100, action: 'Buy to Open', ...over })

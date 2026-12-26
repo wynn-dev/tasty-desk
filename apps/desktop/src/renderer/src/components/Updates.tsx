@@ -5,13 +5,14 @@ import { updateOpenBox, useLock, useUpdates } from '../store/app'
 import { place } from './Alerts'
 import { cleanError, Icon } from './common'
 
-/** In the status bar, only while there is something newer: an app that can be installed, or a server. */
+/** In the status bar, only while there is something newer (an app that can be installed, or a server), or an app that was not installed when it should have been. */
 export function UpdateButton() {
   const open = updateOpenBox.use()
   const u = useUpdates()
-  if (!u || !(anyNewer(u) || u.server?.busy)) return null
+  const kept = u?.app.fail === 'kept'
+  if (!u || !(anyNewer(u) || kept || u.server?.busy)) return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title="A newer version is ready" onClick={() => updateOpenBox.set(!open)}>
+    <button className="update-btn" data-updates aria-expanded={open} title={kept ? 'The new version was not installed' : 'A newer version is ready'} onClick={() => updateOpenBox.set(!open)}>
       Update
     </button>
   )

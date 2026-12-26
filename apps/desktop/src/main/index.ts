@@ -31,7 +31,7 @@ import type {
 import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { orderResults, resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
-import { isNewer, toUpdate, type RestartHold, type Updates } from '@shared/update'
+import { isNewer, toUpdate, type RestartHold, type Updates, type UpdateState } from '@shared/update'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { orderWords } from '@tasty-desk/core/orderWords'
@@ -725,7 +725,7 @@ function restartToUpdate(accepted: RestartHold[]): RestartHold[] {
   const open = restartHolds(accepted)
   if (open.length) return open
   restarting = true
-  store.setInstalling(updates.state.next)
+  store.setInstalling({ version: updates.state.next!, asked: true })
   // It closes the windows before it quits: they are saved as they are now.
   windows.setQuitting()
   installUpdate()
@@ -1351,11 +1351,17 @@ function setupUpdates() {
       app.quit()
     })
   }
-  // after Restart, yet still the old version: macOS did not install it
-  const kept = store.installing && isNewer(store.installing, version) ? store.installing : undefined
+  // one was ready, yet this is still the old version: macOS did not install it
+  const due = store.installing
+  const kept = due && isNewer(due.version, version) ? due.version : undefined
   store.setInstalling(undefined)
-  tellKept = !!kept
-  updates = new Updater({ version, arch: process.arch, source, auto: store.autoUpdate, kept, changed: pushUpdates, ...system })
+  // after an ordinary quit, only the item in the status bar says so
+  tellKept = !!kept && due!.asked
+  const changed = (s: UpdateState) => {
+    if (s.step === 'ready' && !restarting) store.setInstalling({ version: s.next!, asked: false })
+    pushUpdates()
+  }
+  updates = new Updater({ version, arch: process.arch, source, auto: store.autoUpdate, kept, changed, ...system })
 }
 
 // The menu is shared by every window, just like the app lock.

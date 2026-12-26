@@ -100,9 +100,17 @@ test('a restart that did not bring the new version says so, once, with what to d
   await expect(box()).toContainText('macOS did not install the new version. The old one runs, with everything as it was. Try again, or install the new version by hand from its release page.')
   await box().getByRole('button', { name: 'Try again' }).click()
   await expect(box()).toContainText('Ready.')
+  // after an ordinary quit nobody asked: only the item says so
   await a.close({ keepHome: true, keepServer: true })
   await open({ server: a.server, home: a.home })
+  await expect(item()).toBeVisible()
   await expect(box()).toHaveCount(0)
+  await item().click()
+  await expect(box()).toContainText('macOS did not install the new version.')
+  // told once
+  await a.close({ keepHome: true, keepServer: true })
+  await open({ server: a.server, home: a.home })
+  await expect(item()).toHaveCount(0)
 })
 
 test('the menu answers, and one setting turns looking by itself off', async () => {
@@ -242,6 +250,20 @@ test('input that only one window holds counts in every window', async () => {
   await asks(other)
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: 'Keep' }).click()
+
+  // two orders on one line, dragged: the price waits for which of them
+  await placeOrder(page, { orderType: 'Limit', timeInForce: 'GTC', price: 1, priceEffect: 'Debit', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] })
+  const ids = () => page.evaluate(async () => (await window.tasty.init()).boot.account.orders.map((o) => o.id))
+  await expect.poll(async () => (await ids()).length).toBe(2)
+  const which = page.getByRole('dialog', { name: 'Which order?' })
+  await expect(async () => {
+    await chart.locator('.chart-canvas').evaluate((el, ids) => (el as any).__engine.opts.onOrderDrag(ids[0], 1.5, ids), await ids())
+    await expect(which).toBeVisible({ timeout: 2000 })
+  }).toPass({ timeout: 20_000 })
+  await asks(other)
+  await expect(which).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(which).toHaveCount(0)
 
   // a symbol typed in a ticket that follows nothing
   const ticket = panel(page, 'ticket')

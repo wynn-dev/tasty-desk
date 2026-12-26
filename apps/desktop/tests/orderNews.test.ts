@@ -305,7 +305,7 @@ describe('order news', () => {
     const d = following([stop([])])
     expect(d.at([stop([[40, 492.1]])]).calls).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop'])
     d.at([], [saw('Cancelled')])
-    expect(d.at([], [saw('Cancelled')], EXPLAIN_MS).calls).toEqual(['Sold 40 of 100 MSFT · stop · rest cancelled'])
+    expect(d.at([], [saw('Cancelled')], EXPLAIN_MS).calls).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest cancelled'])
     d.at([], [saw('Cancelled', 0)], EXPLAIN_MS)
     expect(d.at([], [saw('Cancelled', 40)], EXPLAIN_MS).calls).toEqual([])
     expect(d.at([], [saw('Filled', 100)]).calls).toEqual(['Sold 100 MSFT · stop'])
@@ -317,7 +317,7 @@ describe('order news', () => {
     d.at([stop([], { status: 'Cancelled' })])
     expect(d.at([stop([], { status: 'Cancelled' })], [], EXPLAIN_MS).calls).toEqual(['Cancelled: Sell 100 MSFT · stop 492.50'])
     // from before the cancel, and late
-    expect(d.at([stop([[60, 492.1]], { updatedAt: T0 })]).calls).toEqual(['Sold 60 of 100 MSFT at 492.10 · stop'])
+    expect(d.at([stop([[60, 492.1]], { updatedAt: T0 })]).calls).toEqual(['Sold 60 of 100 MSFT at 492.10 · stop · rest cancelled'])
     const ended = stop([[60, 492.1]], { status: 'Cancelled' })
     d.at([ended])
     expect(d.at([ended], [], EXPLAIN_MS).calls).toEqual([])
@@ -354,8 +354,8 @@ describe('order news', () => {
     part.at([end('Cancelled', T0 + 5000, [[40, 492.1]])])
     expect(part.at([end('Rejected', T0 + 6000, [[40, 492.1]])]).calls).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest rejected · Exchange closed'])
     part.at([end('Cancelled', T0 + 7000)])
-    expect(part.at([end('Cancelled', T0 + 7000)], [], EXPLAIN_MS).calls).toEqual([])
-    expect(part.line()).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest rejected · Exchange closed'])
+    expect(part.at([end('Cancelled', T0 + 7000)], [], EXPLAIN_MS).calls).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest cancelled'])
+    expect(part.line()).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop · rest cancelled'])
     // it works after all
     const back = following([stop([])])
     back.at([end('Cancelled', T0 + 5000)])
@@ -378,6 +378,118 @@ describe('order news', () => {
     expect(d.at([], [own('Filled', 4)]).calls).toEqual(['Sold 2 SPY 12/19/26 590/600P vertical'])
     expect(d.at([], [own('Filled', 4)])).toMatchObject({ calls: [], changed: false })
   })
+
+  // What an action has of order 7, a buy of MSFT.
+  const saw7 = (id: string, quantity: number, status: string, filledQuantity?: number, at?: number) =>
+    intent({ id, operation: id === 'cancel' ? 'cancel' : 'place', principal: { kind: 'agent', id: 'a' }, broker: { orderId: '7', orders: [{ id: '7', quantity, status, filledQuantity, updatedAt: at, rejectReason: status === 'Rejected' ? 'Exchange closed' : undefined }] } })
+  const buy7 = (quantity: number, patch: Partial<Order> = {}, fills: [number, number][] = []) => order('7', { legs: [leg('Buy to Open', 'MSFT', quantity, fills)], ...patch })
+  const restarted = (d: ReturnType<typeof desk>) => desk(JSON.parse(JSON.stringify(d.book)))
+
+  it('puts all reports of an order together: no old one hides a rejection, a fill or how the rest ended', () => {
+    // a rejection without a time, with the cancel still on file, in either order
+    for (const turn of [false, true]) {
+      let d = following([buy7(1)])
+      const cancel = saw7('cancel', 1, 'Cancelled', 0, T0 + 5000)
+      d.at([], [cancel])
+      expect(d.at([], [cancel], EXPLAIN_MS).calls).toEqual(['Cancelled: Buy 1 MSFT · limit 480.00'])
+      d = restarted(d)
+      const both = [cancel, saw7('place', 1, 'Rejected', 0)]
+      if (turn) both.reverse()
+      expect(d.at([], both).calls).toEqual(['Rejected: Buy 1 MSFT · limit 480.00 · Exchange closed'])
+      // nor does it go back when only the cancel is left
+      for (const seen of [both, [cancel], []]) expect(d.at([], seen, EXPLAIN_MS).calls).toEqual([])
+      expect(d.line()).toEqual(['Rejected: Buy 1 MSFT · limit 480.00 · Exchange closed'])
+    }
+    // a partial fill in a report from before the cancel that still says Live
+    const part = following([buy7(2)])
+    const cancel = saw7('cancel', 2, 'Cancelled', 0, T0 + 5000)
+    part.at([], [cancel])
+    expect(part.at([], [cancel, saw7('place', 2, 'Live', 1, T0 + 3000)]).calls).toEqual(['Bought 1 of 2 MSFT · rest cancelled'])
+    // an older report has more fills: the rest was rejected all the same
+    const rest = following([buy7(2)])
+    rest.at([buy7(2, { status: 'Rejected', updatedAt: T0 + 5000, rejectReason: 'Exchange closed' })])
+    expect(rest.at([buy7(2, { status: 'Cancelled', updatedAt: T0 + 3000 }, [[1, 480]])]).calls).toEqual(['Bought 1 of 2 MSFT at 480.00 · rest rejected · Exchange closed'])
+  })
+
+  it('waits a moment for the price of a fill that an action knows of before the list does, also over a restart', () => {
+    for (const between of [(d: ReturnType<typeof desk>) => d, restarted]) {
+      let d = following([buy7(2)])
+      const filled = [saw7('place', 2, 'Filled', 2, T0 + 5000)]
+      expect(d.at([buy7(2)], filled)).toMatchObject({ calls: [], wait: EXPLAIN_MS })
+      d = between(d)
+      expect(d.at([buy7(2, { status: 'Filled', updatedAt: T0 + 5000 }, [[2, 480]])], filled).calls).toEqual(['Bought 2 MSFT at 480.00'])
+      // the list never says it: told without a price
+      d = following([buy7(2)])
+      d.at([buy7(2)], filled)
+      d = between(d)
+      d.at([buy7(2)])
+      expect(d.at([buy7(2)], [], EXPLAIN_MS).calls).toEqual(['Bought 2 MSFT'])
+    }
+  })
+
+  // Sequences of three reports, each from the list or an action, with every end, fill and time, and with a restart between any two.
+  for (const size of [1, 2])
+    it(`says what is true of an order for ${size}, whatever is reported in whatever order`, () => {
+      type Report = { from: 'list' | 'place' | 'cancel'; status: 'Live' | 'Cancelled' | 'Rejected' | 'Filled'; filled: number; at?: number }
+      const reports: Report[] = []
+      for (const from of ['list', 'place', 'cancel'] as const)
+        for (const status of ['Live', 'Cancelled', 'Rejected', 'Filled'] as const)
+          for (const at of [undefined, T0 + 3000, T0 + 5000])
+            for (const filled of status === 'Filled' ? [size] : size === 2 ? [0, 1] : [0]) reports.push({ from, status, filled, at })
+      /** The rules, said another way: what must be known of the order once all of `all` was seen. */
+      const truth = (all: Report[]) => {
+        const filled = Math.max(...all.map((r) => r.filled))
+        if (filled === size) return { filled, end: 'Filled' }
+        const live = Math.max(...all.map((r) => (r.status === 'Live' ? (r.at ?? 0) : 0)))
+        const ends = all.filter((r) => r.status !== 'Live' && !(r.at && r.at < live))
+        const rejected = ends.filter((r) => r.status === 'Rejected')
+        const cancelled = ends.filter((r) => r.status === 'Cancelled')
+        const older = rejected.length && rejected.every((r) => r.at && cancelled.some((c) => c.at && c.at > r.at!))
+        return { filled, end: rejected.length && !older ? 'Rejected' : cancelled.length ? 'Cancelled' : undefined }
+      }
+      const words = ({ filled, end }: ReturnType<typeof truth>) =>
+        end === 'Filled' ? `Bought ${size} MSFT` : filled ? `Bought ${filled} of ${size} MSFT${end ? ` · rest ${end.toLowerCase()}` : ''}` : end && `${end}: Buy ${size} MSFT`
+      let seen = 0
+      for (const a of reports) for (const b of reports) for (const c of reports) {
+        // One in 25, evenly: all of them pass too (% 1), in a minute.
+        if ((reports.indexOf(a) * 7 + reports.indexOf(b) * 3 + reports.indexOf(c)) % 25) continue
+        for (const restarts of [0, 1, 2, 3]) {
+          seen++
+          let d = following([buy7(size)])
+          const name = () => JSON.stringify({ a, b, c, restarts })
+          const all: Report[] = [{ from: 'list', status: 'Live', filled: 0, at: T0 + 1000 }]
+          let calls: string[] = []
+          let was = truth(all)
+          for (const [n, now] of [a, b, c].entries()) {
+            all.push(now)
+            // the actions keep what they last saw; the list has the order only while it reports it
+            const kept = (['cancel', 'place'] as const).flatMap((from) => all.filter((r) => r.from === from).slice(-1))
+            const actions = kept.map((r) => saw7(r.from, size, r.status, r.filled, r.at))
+            if (n % 2) actions.reverse()
+            const list = now.from === 'list' ? [buy7(size, { status: now.status, updatedAt: now.at, rejectReason: now.status === 'Rejected' ? 'Exchange closed' : undefined }, now.filled ? [[now.filled, 480]] : [])] : []
+            calls = d.at(list, actions).calls
+            if (restarts & (1 << n)) d = restarted(d)
+            calls.push(...d.at(list, actions, 1).calls, ...d.at(list, actions, EXPLAIN_MS).calls)
+            const is = truth(all)
+            const book = d.book.orders[`${ACCT}:7`]
+            const changed = is.filled > was.filled || (is.end !== undefined && is.end !== was.end)
+            // each event once, with the words of what is known, and nothing else
+            if (calls.length !== (changed ? 1 : 0)) expect.fail(`${name()} after ${n}: ${JSON.stringify({ calls, was, is })}`)
+            const plain = (x: string) => x.replace(/ at 480\.00| · limit 480\.00| · Exchange closed/g, '')
+            if (changed && plain(calls[0]) !== words(is)) expect.fail(`${name()} after ${n}: ${calls[0]}, not ${words(is)}`)
+            if (changed && is.end === 'Rejected' && !calls[0].endsWith('Exchange closed')) expect.fail(`${name()}: no reason in ${calls[0]}`)
+            if (book.end !== is.end || (is.end !== 'Filled' && book.filled !== is.filled)) expect.fail(`${name()} after ${n}: ${JSON.stringify({ book, is })}`)
+            was = is
+          }
+          // nothing is told twice or goes back when the reports go
+          d = restarted(d)
+          for (let i = 0; i < 2; i++) if (d.at([], [], EXPLAIN_MS).calls.length) expect.fail(`${name()}: told again`)
+          const line = d.line()
+          if (line.length > 1 || (was.end && line[0]?.replace(/ at 480\.00| · limit 480\.00| · Exchange closed/g, '') !== words(was))) expect.fail(`${name()}: the line says ${line}`)
+        }
+      }
+      expect(seen).toBeGreaterThan(5000)
+    })
 
   it('takes an order number given out again for another order', () => {
     const d = following([stop([[100, 492.1]], { status: 'Filled' })])

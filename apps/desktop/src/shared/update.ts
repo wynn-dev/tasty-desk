@@ -44,7 +44,7 @@ export interface Updates {
   app: UpdateState
   /** none: not paired */
   server?: ServerHalf
-  /** the app follows once the server is done */
+  /** a press of the button is being carried out: the app's download, the server, then the app */
   both: boolean
 }
 
@@ -180,7 +180,7 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
   const why = it.state === 'waiting' ? sentences(it.reason, it.fix) : undefined
   if (!s.may) return { is, failed: !!back, next: sentences(why, 'This device may only look. Update it from one that may trade, or on the server.') }
   if (back) return { is, failed: true, next: 'It is not installed by itself again; the next version is.' }
-  return { is, next: sentences(why, 'The button below installs it now.') }
+  return { is, next: u.both && u.app.step === 'downloading' ? 'It follows once the Mac app is downloaded.' : sentences(why, 'The button below installs it now.') }
 }
 
 const sentences = (...all: (string | undefined)[]) => all.filter(Boolean).join(' ')

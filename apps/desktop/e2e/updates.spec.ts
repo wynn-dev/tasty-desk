@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions } from './app'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions } from './app'
 import { updateProxy } from './updateProxy'
 
 // Updating the app from a release page of the test's own, up to what macOS would be given. Which release counts, and what is refused: tests/updates.test.ts.
@@ -16,6 +16,7 @@ test.afterEach(async () => {
   if (proxy) await Promise.all([proxy.stop(), a.server.stop()])
   proxy = undefined
   changed = false
+  zipHeld = undefined
   github?.close()
   github = undefined
 })
@@ -25,6 +26,8 @@ let newest: string | null | number
 let source = ''
 /** The file is not the one the signed list names. */
 let changed = false
+/** The file does not come before this is over. */
+let zipHeld: Promise<void> | undefined
 async function release() {
   github?.close()
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -37,7 +40,7 @@ async function release() {
     const zip = `Tasty Desk ${newest}`
     const list = Buffer.from(`# Tasty Desk ${newest}\n${createHash('sha256').update(zip).digest('hex')}  ${name}\n`)
     const files: Record<string, string | Buffer> = { [name]: changed ? `${zip}!` : zip, SHA256SUMS: list, 'SHA256SUMS.sig': sign(null, list, privateKey).toString('base64') }
-    if (q.url !== '/releases') return void r.end(files[q.url!.slice(1)])
+    if (q.url !== '/releases') return void Promise.resolve(q.url!.endsWith('.zip') && zipHeld).then(() => r.end(files[q.url!.slice(1)]))
     r.end(JSON.stringify(newest ? [{ tag_name: `v${newest}`, draft: false, prerelease: false, assets: Object.keys(files).map((name) => ({ name, state: 'uploaded', size: 20, browser_download_url: `${base}/${name}` })) }] : []))
   })
   await new Promise<void>((done) => github!.listen(0, '127.0.0.1', done))
@@ -305,14 +308,9 @@ test('input that only one window holds counts in every window', async () => {
   await asks(other)
 })
 
-test('an order that waits for the server is not sent once the restart began, even if the server is back', async () => {
-  newest = '99.0.1'
-  await release()
-  await open()
+/** An order on its way while the server is not connected to tastytrade: it is tried again and again. */
+async function keepTrying() {
   const { page } = a
-  await choose()
-  await expect(box()).toContainText('Ready.')
-  // the server is not connected to tastytrade: the send is tried again and again
   await a.app.evaluate(async () => {
     const t = (globalThis as any).__tastyTest
     const c = t.client()
@@ -335,6 +333,17 @@ test('an order that waits for the server is not sent once the restart began, eve
   })
   const count = (what: 'tried' | 'out') => a.app.evaluate((_e, w) => (globalThis as any).__tastyTest[w] as number, what)
   await expect.poll(() => count('tried')).toBeGreaterThan(1)
+  return count
+}
+
+test('an order that waits for the server is not sent once the restart began, even if the server is back', async () => {
+  newest = '99.0.1'
+  await release()
+  await open()
+  const { page } = a
+  await choose()
+  await expect(box()).toContainText('Ready.')
+  const count = await keepTrying()
   await box().getByRole('button', { name: 'Update', exact: true }).click()
   await expect(box()).toContainText('An order, change or cancel is being sent. What has not gone out yet will not be sent')
   // a window slow to close, and the connection comes back meanwhile
@@ -440,6 +449,141 @@ test('an OK given before the server updates does not count after it', async () =
   expect(await said).toEqual(['draft'])
   await expect(ticket).toContainText('AMD')
   await expect(item()).toBeVisible()
+})
+
+/** Close in Positions, on the server's stand-in. */
+async function stageClose(symbol: RegExp) {
+  await showTab(a.page, 'Positions')
+  await panel(a.page, 'positions').locator('tbody tr', { hasText: symbol }).first().getByRole('button', { name: 'Close' }).click()
+  return panel(a.page, 'ticket')
+}
+const updated = { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } as const
+
+test('a close that was not sent is kept through the update of the server, and asked about before the app restarts', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const ticket = await stageClose(/^AAPL/)
+  const quantity = ticket.getByRole('textbox', { name: /^Quantity/ })
+  await quantity.fill('37')
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update both').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  await expect(ticket).toContainText('The server is updating')
+  await expect(quantity).toHaveValue('37')
+  server.back('99.0.1', { state: 'current', last: updated })
+  await expect(box()).toContainText('has input that was not sent. A restart clears it.', { timeout: 40_000 })
+  await expect(quantity).toHaveValue('37')
+  await gone(() => button('Restart anyway').click())
+})
+
+test('a close is cleared after the update of the server if its position changed meanwhile', async () => {
+  newest = null
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const phone = await pairPhone(a.server, 'all')
+  const ticket = await stageClose(/^AAPL/)
+  await expect(ticket.locator('.legs')).toContainText('AAPL')
+  await item().click()
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  const accountNumber = '5WT00001'
+  const i = await phone.preview({ accountNumber, order: { orderType: 'Market', timeInForce: 'Day', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Sell to Close', quantity: 1 }] } })
+  expect((await phone.submitIntent({ accountNumber, intentId: i.id })).outcome).toBe('accepted')
+  await expect(ticket.locator('.legs')).toContainText('AAPL')
+  server.back('99.0.1', { state: 'current', last: updated })
+  await expect(ticket).toContainText('The position changed since Close was clicked', { timeout: 40_000 })
+})
+
+test('an order that is tried again is asked about before the server is updated', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await choose()
+  await expect(half('Mac app')).toContainText('Ready.')
+  const count = await keepTrying()
+  server.onPress(() => server.set({ state: 'waiting', requested: true, reason: 'Pressed.' }))
+  await button('Update both').click()
+  await expect(box()).toContainText('An order, change or cancel is being sent.')
+  expect(server.asked).not.toContain('server.update')
+  const before = await count('tried')
+  await expect.poll(() => count('tried')).toBeGreaterThan(before)
+  await button('Restart anyway').click()
+  await expect(half('Server')).toContainText('Pressed.')
+})
+
+test('the server waits for the app’s download, which stays in sight', async () => {
+  newest = '99.0.1'
+  let come = () => {}
+  zipHeld = new Promise((done) => (come = done))
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update both').click()
+  await expect(button('Updating…')).toBeDisabled()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  await expect(half('Server')).toContainText('It follows once the Mac app is downloaded.')
+  await expect(item()).toBeVisible()
+  expect(server.asked).not.toContain('server.update')
+  come()
+  await expect(half('Mac app')).toContainText('It is installed once the server is done.')
+  server.go()
+  await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
+})
+
+test('the app alone, pressed while it is still downloading, restarts once it can', async () => {
+  newest = '99.0.1'
+  let come = () => {}
+  zipHeld = new Promise((done) => (come = done))
+  const server = await openWith('99.0.0', { state: 'failed', latest: '99.0.1', reason: 'No space.' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  await button('Update the app').click()
+  await expect(button('Updating…')).toBeDisabled()
+  await gone(async () => come())
+  expect(server.asked).not.toContain('server.update')
+})
+
+test('what only one half has found yet, the other looks for when the item is opened', async () => {
+  // the app was first
+  newest = '99.0.1'
+  let server = await openWith('99.0.0', { state: 'current' })
+  server.onCheck(() => server.set({ state: 'available', latest: '99.0.1' }))
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await item().click()
+  await expect(half('Server')).toContainText('99.0.0 → 99.0.1')
+  await expect(button('Update both')).toBeVisible()
+  await a.close()
+  await server.stop()
+  await a.server.stop()
+
+  // the server was first
+  newest = null
+  server = await openWith('99.0.0', { state: 'current' })
+  await expect.poll(() => a.page.evaluate(async () => (await window.tasty.init()).boot.updates.app.step), { timeout: 30_000 }).toBe('current')
+  newest = '99.0.1'
+  server.set({ state: 'available', latest: '99.0.1' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
+  await expect(button('Update both')).toBeVisible()
+})
+
+test('a press looks again before it decides what to update', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'current' })
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect.poll(() => server.asked).toContain('server.checkUpdate')
+  server.onCheck(() => server.set({ state: 'available', latest: '99.0.1' }))
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update').click()
+  await expect.poll(() => server.asked).toContain('server.update')
+  server.go()
+  await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
 })
 
 test('a server that went back leaves the app as it is, and the app can go alone', async () => {

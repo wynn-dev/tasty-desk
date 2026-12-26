@@ -31,7 +31,7 @@ import type {
 import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { orderResults, resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
-import { isNewer, toUpdate, type RestartHold, type Updates, type UpdateState } from '@shared/update'
+import { isNewer, stuck, toUpdate, type RestartHold, type Updates, type UpdateState } from '@shared/update'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { orderWords } from '@tasty-desk/core/orderWords'
@@ -684,15 +684,15 @@ let updates: Updater
 let tellKept = false
 let installUpdate = () => autoUpdater.quitAndInstall()
 
-/** the app follows once the server is done */
+/** a press of the button is being carried out */
 let both = false
 
 const updatesNow = (): Updates => ({ app: updates.state, server: store.server && serverUpdates.view(), both })
 const pushUpdates = () => updates && broadcast(EVT.update, updatesNow())
 
-function lookForUpdates() {
-  void updates.check(true)
-  void serverUpdates.check()
+/** Both halves look now, each by its own clock otherwise. `opened`: the owner did not ask for it, so what keeps the app's from being installed stays said. */
+async function lookForUpdates(opened = false) {
+  await Promise.all([opened && stuck(updatesNow()) ? undefined : updates.check(true), serverUpdates.check()])
 }
 
 /** What a restart would cut into now, beyond what the owner accepted. */
@@ -704,18 +704,29 @@ function restartHolds(accepted: RestartHold[]): RestartHold[] {
   return holds.filter((h) => !accepted.includes(h))
 }
 
-/** The server first; the app only once that runs. */
+/** The server first; the app only once that runs. What was accepted counts for what is done at once, not for what comes up while something is waited for. */
 async function updateNow(accepted: RestartHold[], appOnly: boolean): Promise<RestartHold[]> {
   if (both || serverUpdates.view().busy) return []
-  const what = toUpdate(updatesNow())
-  if (appOnly || !what.server) return restartToUpdate(accepted)
-  both = what.app
-  const done = await serverUpdates.press()
-  if (done && both) await updates.check(true)
-  both = false
+  both = true
   pushUpdates()
-  // that took a while: only now is it known what the app's restart would cut into
-  return done && what.app ? restartToUpdate([]) : []
+  try {
+    // One half may not know yet what the other found, and the app's may still be on its way. After a question both have looked.
+    if (!accepted.length || updates.state.step === 'checking' || updates.state.step === 'downloading') {
+      await (appOnly ? updates.check(true) : lookForUpdates(true))
+      accepted = []
+    }
+    if (!appOnly && toUpdate(updatesNow()).server) {
+      // one that is tried again and again would end with the server's restart; the server knows only what reached it
+      const open = restartHolds(accepted).filter((h) => h === 'sending')
+      if (open.length) return open
+      if (!(await serverUpdates.press())) return []
+      accepted = []
+    }
+    return restartToUpdate(accepted)
+  } finally {
+    both = false
+    pushUpdates()
+  }
 }
 
 function restartToUpdate(accepted: RestartHold[]): RestartHold[] {
@@ -1201,7 +1212,7 @@ function registerIpc() {
     await call('approvals.respond', { id: String(id), approved: approved === true })
   }))
 
-  ipcMain.on(SEND.updateCheck, lookForUpdates)
+  ipcMain.on(SEND.updateCheck, (_e, opened: unknown) => void lookForUpdates(opened === true))
   ipcMain.on(SEND.updateAuto, (_e, on: unknown) => {
     store.setAutoUpdate(on === true)
     updates.setAuto(on === true)
@@ -1378,7 +1389,7 @@ const undoItem = (what: 'undo' | 'redo', label: string, accelerator: string): Me
 
 function showUpdate() {
   if (lock.isLocked) return
-  lookForUpdates()
+  void lookForUpdates()
   windows.sendToFocused(EVT.showUpdate, undefined)
 }
 

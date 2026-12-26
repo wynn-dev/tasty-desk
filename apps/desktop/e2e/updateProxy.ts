@@ -14,6 +14,8 @@ export async function updateProxy(server: SimServer, version: string, first: Par
   let away = false
   /** what the server says to a press */
   let onPress: () => void = () => {}
+  /** what a look at the releases finds */
+  let onCheck: () => void = () => {}
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1', verifyClient: () => !away })
   await new Promise((r) => wss.on('listening', r))
   const say = () => wss.clients.forEach((c) => c.send(JSON.stringify({ t: 'evt', name: 'serverUpdate', data: state })))
@@ -34,6 +36,7 @@ export async function updateProxy(server: SimServer, version: string, first: Par
       if (!/^server\.(updateStatus|checkUpdate|update)$/.test(m.method)) return void (up.readyState === WebSocket.OPEN ? up.send(text) : queue.push(text))
       asked.push(m.method)
       if (m.method === 'server.update') onPress()
+      if (m.method === 'server.checkUpdate') onCheck()
       app.send(JSON.stringify({ t: 'res', id: m.id, ok: true, result: state }))
     })
     for (const s of [app, up]) {
@@ -50,6 +53,7 @@ export async function updateProxy(server: SimServer, version: string, first: Par
       return { TASTY_DESK_PAIR: link.toString() }
     },
     onPress: (what: () => void) => void (onPress = what),
+    onCheck: (what: () => void) => void (onCheck = what),
     set(patch: Partial<ServerUpdate>) {
       state = { ...state!, ...patch }
       say()

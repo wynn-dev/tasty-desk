@@ -300,7 +300,7 @@ export interface TastyApi {
   updateLock(patch: Partial<LockSettings>): Promise<LockState>
 
   /** Look for a newer Tasty Desk now, app and server. */
-  checkUpdate(): void
+  checkUpdate(opened?: boolean): void
   setAutoUpdate(on: boolean): void
   /** Updates the server, then installs the app's version and opens it. The app does not restart while something would be cut off that is not in `accepted`: that comes back. */
   updateNow(accepted: RestartHold[], appOnly?: boolean): Promise<RestartHold[]>

@@ -29,7 +29,7 @@ import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '
 import { useRowMenu, type BuildMenu } from '../components/ContextMenu'
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals, signClass } from '../format'
-import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useDraft, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, intentsBox, resultsBox, statusBox } from '../store/app'
+import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useDraft, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, useUpdates, intentsBox, resultsBox, statusBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import { rememberSize, usualSizes } from '../store/usualSize'
@@ -456,16 +456,27 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   )
 
   // A staged close is only good while its position is exactly what it was and live (H3).
+  // Through the server's own update it is kept, unreviewed: nothing can be reviewed or sent until the account is live again, and then its position is compared.
+  const server = useUpdates()?.server
+  const updating = !!(server?.busy || server?.restarting)
+  const keptThrough = useRef(false)
   useEffect(() => {
+    keptThrough.current = !dataLive && (keptThrough.current || updating)
     if (!closeSrc) return
     // Once the close is on its way, its outcome is what matters. "New order" or an edit makes it a draft again, guarded as before.
     if (goingOut || (phase.kind === 'outcome' && phase.sent)) return
     const pos = account.positions.find((p) => p.key === closeSrc.positionKey)
     if (dataLive && pos && pos.quantity === closeSrc.quantity) return
+    if (keptThrough.current) {
+      if (phase.kind !== 'reviewing' && phase.kind !== 'reviewed') return
+      reviewSeq.current++
+      reviewLock.current = false
+      return setPhase({ kind: 'editing' })
+    }
     startDraft([])
     setPhase({ kind: 'editing' })
     setNotice(dataLive ? 'The position changed since Close was clicked: the closing order was cleared. Close it again from Positions.' : 'Account data is not live: the staged closing order was cleared.')
-  }, [closeSrc, account.positions, dataLive, phase])
+  }, [closeSrc, account.positions, dataLive, phase, updating])
 
   // Nor is a review of an order that closes anything: it was made on what was held then. The quantity stays what the trader reviewed.
   const reviewedOn = useRef({ ...holding, legs })

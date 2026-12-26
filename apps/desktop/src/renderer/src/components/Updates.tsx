@@ -9,9 +9,9 @@ import { cleanError, Icon } from './common'
 export function UpdateButton() {
   const open = updateOpenBox.use()
   const u = useUpdates()
-  if (!u || !(anyNewer(u) || u.server?.busy)) return null
+  if (!u || !(anyNewer(u) || u.both || u.server?.busy)) return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title={stuck(u) ? 'A newer version could not be installed' : 'A newer version is ready'} onClick={() => updateOpenBox.set(!open)}>
+    <button className="update-btn" data-updates aria-expanded={open} title={stuck(u) ? 'A newer version could not be installed' : 'A newer version is ready'} onClick={() => (open || tasty.checkUpdate(true), updateOpenBox.set(!open))}>
       Update
     </button>
   )
@@ -97,7 +97,7 @@ function UpdateBox() {
       setErr(cleanError(e))
     }
   }
-  const [is, next] = u.both ? ['Ready.', 'It is installed once the server is done.'] : updateWords(app)
+  const [is, next] = u.both && app.step === 'ready' ? ['Ready.', 'It is installed once the server is done.'] : updateWords(app)
   const words = server && serverWords(u)
   const can = toUpdate(u)
   const updating = u.both || !!server?.busy || !!server?.restarting

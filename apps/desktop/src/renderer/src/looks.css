@@ -1433,6 +1433,10 @@
   .grid.orders td.actions:not(:empty) {
     box-shadow: none;
   }
+  /* fits its row: higher, it made rows of 19.84px, and the last row the arrow keys went to could be cut by a pixel */
+  .grid td.actions button.small {
+    line-height: 14px;
+  }
   button.row-action {
     color: var(--text);
     letter-spacing: 0;

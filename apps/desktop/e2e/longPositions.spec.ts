@@ -275,6 +275,12 @@ test('by arrow keys the marked row is always in view below the headings, in ever
         }
         if (key === 'ArrowDown') expect(await scroll.evaluate((el) => el.scrollTop), `${look}, ${kind}`).toBeGreaterThan(0)
       }
+      // rows of whole pixels: with a part of one, a scroll now and then left the marked row cut by a pixel
+      if (kind === 'positions') {
+        const heights = await scroll.locator('tbody tr[data-key]').evaluateAll((all) => all.map((tr) => tr.getBoundingClientRect().height))
+        expect(heights.length).toBeGreaterThan(0)
+        expect(heights.filter((h) => h % 1), look).toEqual([])
+      }
     }
   }
   await showTab(page, 'Positions')

@@ -138,6 +138,7 @@ function noteAccount(s: AccountSnapshot, live = true) {
   }
   s = { ...s, orders: keepTakenOn(takenOn, s.orders) }
   accounts.set(acct, s)
+  if (live && s.loaded !== false) news.follow(s)
   if (acct === selected) broadcast(EVT.account, s)
   if (live) {
     lookAtExits()

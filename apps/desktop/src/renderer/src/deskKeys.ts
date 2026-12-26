@@ -12,6 +12,8 @@ export const covered = () => !!document.querySelector<HTMLElement>('.desk')?.ine
 const FIELDS = 'input, select, textarea, [contenteditable]'
 /** whatever is open over a panel and has keys of its own */
 const MENUS = '[role="menu"], .link-menu, .ind-menu, .col-menu, .results-list, .alert-list'
+/** a button that sends, changes or cancels (ActButton.tsx) */
+const ACTS = '[data-acts]'
 
 export const kindOf = (p: Panel) => p.api.component as PanelKind
 
@@ -36,6 +38,16 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
     if (!e.repeat) toggleFill(api)
   }
 
+  // While something is open over a panel, a key that would send only closes that. (The right-click menu takes every key itself.)
+  const guard = (e: KeyboardEvent) => {
+    const at = e.target as Element
+    const sends = (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) || ((e.key === 'Enter' || e.key === ' ') && !!at.closest?.(ACTS))
+    if (!sends || covered() || at.closest?.(MENUS) || !document.querySelector(MENUS)) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (!e.repeat) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  }
+
   const type = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !/^[a-z/]$/i.test(e.key)) return
     if (covered() || document.activeElement?.closest(FIELDS) || document.querySelector(MENUS)) return
@@ -54,6 +66,7 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
     if (clicked && clicked === tabAt(e)) toggleFill(api)
   }
 
+  window.addEventListener('keydown', guard, true)
   window.addEventListener('keydown', fill, true)
   window.addEventListener('keydown', type)
   dock.addEventListener('click', click, true)

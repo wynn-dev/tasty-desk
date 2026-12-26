@@ -111,9 +111,12 @@ function AlertList({ open }: { open: NonNullable<ReturnType<typeof openBox.get>>
       if (box.current?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur()
       close()
     }
+    // on the window: also with the focus elsewhere, and for the key deskKeys.ts keeps from sending
+    const esc = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && close()
     window.addEventListener('pointerdown', away, true)
+    window.addEventListener('keydown', esc)
     window.addEventListener('resize', close)
-    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('resize', close))
+    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', esc), window.removeEventListener('resize', close))
   }, [])
 
   const remove = (ids: string[]) => {
@@ -124,7 +127,7 @@ function AlertList({ open }: { open: NonNullable<ReturnType<typeof openBox.get>>
   }
 
   return (
-    <div ref={box} className="alert-list" role="dialog" aria-label="Price alerts" tabIndex={-1} style={place(open.by)} onKeyDown={(e) => e.key === 'Escape' && !e.defaultPrevented && close()}>
+    <div ref={box} className="alert-list" role="dialog" aria-label="Price alerts" tabIndex={-1} style={place(open.by)}>
       <h2>
         Price alerts
         <button className="icon" aria-label="Close" onClick={close}>

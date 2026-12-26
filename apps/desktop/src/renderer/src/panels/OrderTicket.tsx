@@ -232,6 +232,8 @@ const OUTCOME_TEXT: Record<string, string> = {
   reviewed: 'Reviewed'
 }
 
+const NOT_SENT = 'This order was not sent.'
+
 /** Whether a latched order went out, from its record. */
 function sentText(i: OrderIntent): string {
   switch (i.outcome) {
@@ -245,7 +247,7 @@ function sentText(i: OrderIntent): string {
     case 'unknown':
       return 'It is not known whether this order was sent.'
     default:
-      return 'This order was not sent.'
+      return NOT_SENT
   }
 }
 
@@ -633,12 +635,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const follows =
     legs.length === 1 && legs[0].instrument.symbol === linked?.symbol && legs[0].side === 'buy' && !legs[0].action && !closeSrc &&
     usual !== null && orderType === 'Limit' && tif === 'Day' && !(price || stop || effect || bracket) && !busy && !reviewed
-  useDraft(legs.length > 0 && !latched && !follows)
 
   /** The latched order's record: a quick send that failed has only the id it was asked with. */
   const latchedIntent = current ?? (latched && quickOp.current?.key === key ? [...intents.values()].find((i) => i.clientRequestId === quickOp.current?.id) : undefined)
   // without any record it was refused before it was even reviewed; a record that cannot be found says nothing
-  const wasSent = latchedIntent ? sentText(latchedIntent) : phase.kind === 'outcome' && phase.intentId ? 'It is not known whether this order was sent.' : 'This order was not sent.'
+  const wasSent = latchedIntent ? sentText(latchedIntent) : phase.kind === 'outcome' && phase.intentId ? 'It is not known whether this order was sent.' : NOT_SENT
+  useDraft(legs.length > 0 && (!latched || wasSent === NOT_SENT) && !follows)
 
   // What came of the order on screen is said here, while that can be seen; from then on by the app's results.
   const root = useRef<HTMLDivElement>(null)

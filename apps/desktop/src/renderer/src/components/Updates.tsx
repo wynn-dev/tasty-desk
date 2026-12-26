@@ -1,18 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverWords, toUpdate, updateWords, type RestartHold } from '@shared/update'
+import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverWords, stuck, toUpdate, updateWords, type RestartHold } from '@shared/update'
 import { tasty } from '../api'
 import { updateOpenBox, useLock, useUpdates } from '../store/app'
 import { place } from './Alerts'
 import { cleanError, Icon } from './common'
 
-/** In the status bar, only while there is something newer (an app that can be installed, or a server), or an app that was not installed when it should have been. */
+/** In the status bar, only while there is something newer: an app that can be installed or takes a hand, or a server. */
 export function UpdateButton() {
   const open = updateOpenBox.use()
   const u = useUpdates()
-  const kept = u?.app.fail === 'kept'
-  if (!u || !(anyNewer(u) || kept || u.server?.busy)) return null
+  if (!u || !(anyNewer(u) || u.server?.busy)) return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title={kept ? 'The new version was not installed' : 'A newer version is ready'} onClick={() => updateOpenBox.set(!open)}>
+    <button className="update-btn" data-updates aria-expanded={open} title={stuck(u) ? 'A newer version could not be installed' : 'A newer version is ready'} onClick={() => updateOpenBox.set(!open)}>
       Update
     </button>
   )

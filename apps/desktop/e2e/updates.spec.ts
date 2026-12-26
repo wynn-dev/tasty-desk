@@ -15,6 +15,7 @@ test.afterEach(async () => {
   await a?.close()
   if (proxy) await Promise.all([proxy.stop(), a.server.stop()])
   proxy = undefined
+  changed = false
   github?.close()
   github = undefined
 })
@@ -22,6 +23,8 @@ test.afterEach(async () => {
 /** The answer to the list of releases: a version to find, none, or an error. */
 let newest: string | null | number
 let source = ''
+/** The file is not the one the signed list names. */
+let changed = false
 async function release() {
   github?.close()
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -33,7 +36,7 @@ async function release() {
     const name = `Tasty-Desk-${newest}-${process.arch}.zip`
     const zip = `Tasty Desk ${newest}`
     const list = Buffer.from(`# Tasty Desk ${newest}\n${createHash('sha256').update(zip).digest('hex')}  ${name}\n`)
-    const files: Record<string, string | Buffer> = { [name]: zip, SHA256SUMS: list, 'SHA256SUMS.sig': sign(null, list, privateKey).toString('base64') }
+    const files: Record<string, string | Buffer> = { [name]: changed ? `${zip}!` : zip, SHA256SUMS: list, 'SHA256SUMS.sig': sign(null, list, privateKey).toString('base64') }
     if (q.url !== '/releases') return void r.end(files[q.url!.slice(1)])
     r.end(JSON.stringify(newest ? [{ tag_name: `v${newest}`, draft: false, prerelease: false, assets: Object.keys(files).map((name) => ({ name, state: 'uploaded', size: 20, browser_download_url: `${base}/${name}` })) }] : []))
   })
@@ -144,6 +147,19 @@ test('a failed look by itself says nothing', async () => {
   expect(await a.page.evaluate(async () => (await window.tasty.init()).boot.updates.app.step)).toBe('failed')
   await expect(item()).toHaveCount(0)
   await expect(box()).toHaveCount(0)
+})
+
+test('a newer version that is refused: nothing opens, and the quiet item says why and what to do', async () => {
+  newest = '99.0.1'
+  changed = true
+  await release()
+  await open()
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await expect(box()).toHaveCount(0)
+  await item().click()
+  await expect(box()).toContainText('The new version was refused. It is not exactly what was released for Tasty Desk. Nothing was installed.')
+  await expect(box().getByRole('button', { name: 'Try again' })).toBeVisible()
+  expect(await staged()).toEqual([])
 })
 
 test('unsent input in a ticket or in Orders is asked about first, and nothing is sent', async () => {
@@ -271,6 +287,21 @@ test('input that only one window holds counts in every window', async () => {
   await ticket.getByRole('button', { name: 'none', exact: true }).click()
   await expect(ticket.getByRole('button', { name: 'Link group none' })).toBeVisible()
   await pickSymbol(ticket, 'AAPL')
+  await asks(other)
+
+  // an order that was refused before it went out: what was typed is still there
+  await a.app.evaluate(async () => {
+    const c = (globalThis as any).__tastyTest.client()
+    const call = c.call.bind(c)
+    const RpcError = await call('no.such.method', {}).catch((e: Error) => e.constructor)
+    c.call = async (method: string, ...rest: unknown[]) => {
+      if (method === 'orders.preview') throw new RpcError('invalid', 'Refused')
+      return call(method, ...rest)
+    }
+  })
+  await page.evaluate(() => window.tasty.updateSettings({ confirmOrders: false }))
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket.getByRole('button', { name: /^New order/ })).toHaveAttribute('title', /^This order was not sent\./)
   await asks(other)
 })
 

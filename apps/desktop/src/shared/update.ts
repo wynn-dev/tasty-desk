@@ -79,8 +79,12 @@ export function toUpdate(u: Updates): { app: boolean; server: boolean } {
   }
 }
 
-/** Is there anything newer to tell of? The app's is told of once it can be installed. */
-export const anyNewer = (u: Updates) => u.app.step === 'ready' || !!serverNext(u)
+/** Trying again by itself does not help: a newer app is there, and it takes a hand. */
+const LASTING: readonly (UpdateFail | undefined)[] = ['place', 'rights', 'refused', 'kept']
+export const stuck = (u: Updates) => LASTING.includes(u.app.fail)
+
+/** Is there anything newer to tell of? The app's is told of once it can be installed, or cannot. */
+export const anyNewer = (u: Updates) => u.app.step === 'ready' || stuck(u) || !!serverNext(u)
 
 const FAILED: Record<UpdateFail, [what: string, next: string]> = {
   offline: ['GitHub could not be reached.', 'Check your internet connection, then try again.'],

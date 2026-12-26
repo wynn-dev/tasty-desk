@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { ServerUpdate } from '@tasty-desk/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ServerUpdateSync } from '../src/main/serverUpdate'
-import { anyNewer, SERVER_BY_HAND, serverNext, serverWords, toUpdate, type ServerHalf, type Updates } from '../src/shared/update'
+import { anyNewer, SERVER_BY_HAND, serverNext, serverWords, toUpdate, type ServerHalf, type UpdateFail, type Updates } from '../src/shared/update'
 
 const update = (patch: Partial<ServerUpdate> = {}): ServerUpdate => ({ version: '0.2.7', latest: '0.2.8', state: 'available', requested: false, canUpdate: true, automatic: true, ...patch })
 const updated = { from: '0.2.7', to: '0.2.8', at: 50, result: 'updated' as const }
@@ -215,6 +215,9 @@ describe('what the box says and offers', () => {
     expect(anyNewer(both(undefined, none))).toBe(false)
     expect(anyNewer(both({ update: update({ latest: undefined }) }, none))).toBe(false)
     expect(anyNewer(both({}, none))).toBe(true)
+    // what trying again does not mend is told of; what passes by itself is not
+    const failed = (fail: UpdateFail) => anyNewer(both(undefined, { ...none, step: 'failed', fail }))
+    expect((['offline', 'github', 'space', 'install', 'place', 'rights', 'refused', 'kept'] as const).filter(failed)).toEqual(['place', 'rights', 'refused', 'kept'])
     const old = { able: false, version: '0.2.6', update: undefined }
     expect(anyNewer(both(old, { ...none, server: '0.2.6' }))).toBe(false)
     expect(anyNewer(both(old, { ...none, server: '0.2.10' }))).toBe(true)

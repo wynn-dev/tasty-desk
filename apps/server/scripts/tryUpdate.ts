@@ -226,7 +226,7 @@ async function inside(megabytes: number) {
   const at = 'https://github.com/wynn-dev/tasty-desk/releases/latest/download'
   check('the README has them', once.includes(at) && once.includes(RELEASE_KEY))
   await withoutOrders(() => run(once.replace(at, `http://127.0.0.1:${GITHUB}/0.9.1`).replace(RELEASE_KEY, publicHalf(key))))
-  check('its start flags stayed', readFileSync('/home/desk/.config/systemd/user/tdsrv.service', 'utf8').includes(`ExecStart=${bin}/run start --config /home/desk/.config/tdsrv --allow-private-http\n`))
+  check('its start flags stayed', readFileSync('/home/desk/.config/systemd/user/tdsrv.service', 'utf8').includes(`ExecStart=${bin}/tdsrv-service start --config /home/desk/.config/tdsrv --allow-private-http\n`))
   await same('0.9.1')
   await run('tdsrv version')
   check('nothing newer', (await run('tdsrv update')).text.includes('0.9.1 is the newest'))
@@ -256,9 +256,11 @@ async function inside(megabytes: number) {
   }
 
   say('The next good version, with the button in the app, while it sends orders')
+  // It looks by itself a minute after its start. On a weekend that would come before the button.
+  await withoutOrders(() => run('tdsrv service restart'))
+  await until('the app is connected again', 60, () => app.call('server.updateStatus').then(() => true))
   out.push('0.9.5')
   updates.length = 0
-  await Bun.sleep(31_000)
   check('the app sees it', (await app.call('server.checkUpdate')).latest === '0.9.5')
   const pressed = await Promise.all([app.call('server.update'), app.call('server.update')])
   check('it is on its way', pressed.every((p) => p.requested))

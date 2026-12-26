@@ -115,7 +115,7 @@ export async function updateProgram(say: Say, after: string) {
 
 export async function replaceProgram(release: Found, program: string, say: Say, after: string) {
   const dir = dirname(program)
-  if (process.getuid?.() === 0 && existsSync(join(dir, 'run'))) throw new UpdateError(`${program} belongs to a user's service, which updates itself.`, 'tdsrv update, without sudo')
+  if (process.getuid?.() === 0 && existsSync(programFiles(dir).run)) throw new UpdateError(`${program} belongs to a user's service, which updates itself.`, 'tdsrv update, without sudo')
   if (!writable(dir)) throw new UpdateError(`Version ${release.version} is out, but you may not write in ${dir}, where tdsrv is.`, 'sudo tdsrv update')
   // Each run downloads to a file of its own; left there by one that was killed, it goes now.
   const part = (pid: number) => join(dir, `.${basename(program)}.${pid}.part`)

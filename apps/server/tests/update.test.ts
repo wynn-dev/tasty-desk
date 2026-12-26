@@ -450,7 +450,7 @@ describe('when a server updates itself', () => {
   })
 })
 
-// The real `run`, with programs that write down that they were started.
+// The real `tdsrv-service`, with programs that write down that they were started.
 describe('the way in and the way back', () => {
   const setup = () => {
     const dir = folder()

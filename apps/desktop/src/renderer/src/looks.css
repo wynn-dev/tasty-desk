@@ -612,21 +612,19 @@
   .grid.positions tr:is(:hover, .menu-open) td.sym {
     background: #ffffff;
   }
-  .grid.positions td.num.up {
+  .grid.positions tr:not(.group-row) td.num.up {
     background: var(--up-cell);
     color: #ffffff;
   }
-  .grid.positions td.num.down {
+  .grid.positions tr:not(.group-row) td.num.down {
     background: var(--down-cell);
     color: #ffffff;
   }
   .grid td:is(.flash-up, .flash-down) {
     color: #ffffff;
   }
-  .grid tr.group-row td {
-    font-size: 11px;
-    color: #ffffff;
-    padding: 0 4px;
+  .grid.positions {
+    --cell-in: 4px;
   }
   .grid.positions td.actions,
   .grid.orders td.actions:not(:empty) {
@@ -1431,12 +1429,13 @@
   .grid td:is(.flash-up, .flash-down) {
     color: #ffffff;
   }
-  .grid tr.group-row td {
-    color: var(--muted);
-  }
   .grid.positions td.actions,
   .grid.orders td.actions:not(:empty) {
     box-shadow: none;
+  }
+  /* fits its row: higher, it made rows of 19.84px, and the last row the arrow keys went to could be cut by a pixel */
+  .grid td.actions button.small {
+    line-height: 14px;
   }
   button.row-action {
     color: var(--text);

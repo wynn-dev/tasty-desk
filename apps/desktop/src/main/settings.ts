@@ -1,5 +1,6 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PanelPlace, PlacedPanel } from '@shared/desk'
 import type { LockSettings } from '@shared/desktop'
@@ -86,6 +87,9 @@ function atomicWrite(path: string, data: string | Buffer) {
 class Store {
   private state: StateFile
   private saveTimer: NodeJS.Timeout | null = null
+  private saving = false
+  /** how many saves could not wait; one written meanwhile is older than those */
+  private writes = 0
   /** an order action could not be written before it went out, and nothing was saved since */
   unsaved = false
   onUnsaved = (_unsaved: boolean) => {}
@@ -254,7 +258,26 @@ class Store {
 
   scheduleSave(ms = 500) {
     if (this.saveTimer) return
-    this.saveTimer = setTimeout(() => this.flush(), ms)
+    // An order action that is not on disk yet comes before everything else.
+    this.saveTimer = setTimeout(() => (this.unsaved ? this.flush() : void this.save()), ms)
+  }
+
+  /** What can wait is written without holding up the app: on a busy disk that takes seconds, and clicks in one panel meant for another pass through here. */
+  private async save() {
+    this.saveTimer = null
+    if (this.saving) return this.scheduleSave()
+    this.saving = true
+    const { writes } = this
+    try {
+      const path = join(dir(), 'state.json')
+      await writeFile(`${path}.next`, JSON.stringify(this.state), { mode: 0o600 })
+      if (writes === this.writes) renameSync(`${path}.next`, path)
+      else this.scheduleSave()
+    } catch (e) {
+      console.error('state.json not saved', e)
+    } finally {
+      this.saving = false
+    }
   }
 
   flush(sending = false) {
@@ -272,6 +295,7 @@ class Store {
   }
 
   private write() {
+    this.writes++
     atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
     this.setUnsaved(false)
   }

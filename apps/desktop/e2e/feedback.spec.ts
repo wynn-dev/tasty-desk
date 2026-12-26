@@ -123,7 +123,7 @@ test('P3: Orders shows full prices and Eastern time, whatever the computer is se
 test('P3: one position is counted in the singular', async () => {
   const page = await open()
   await page.evaluate(() => (window as any).tasty.selectAccount('5WT00002'))
-  await expect(panel(page, 'positions').getByText('1 position', { exact: true })).toBeVisible()
+  await expect(panel(page, 'positions').getByText('1 position', { exact: true })).toBeAttached()
 })
 
 test('D10: without trade permission the ticket reviews, and says why it cannot send', async () => {

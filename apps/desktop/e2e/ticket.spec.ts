@@ -216,7 +216,12 @@ test('16: a filled close stays sent and never becomes an opening order', async (
   const page = await open()
   const before = (await sentOrders(page)).length
   const t = await sendClose(page, '1')
-  await expect(panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ })).toHaveCount(0, { timeout: 15_000 })
+  // the pointer still rests where Close was: the row says so and has nothing left to press, and goes once the list is left
+  const closed = panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ })
+  await expect(closed).toContainText('Closed', { timeout: 15_000 })
+  await expect(closed.getByRole('button', { name: 'Close' })).toHaveCount(0)
+  await page.mouse.move(5, 5)
+  await expect(closed).toHaveCount(0)
   await page.waitForTimeout(500)
   await expect(t.ticket.getByRole('button', { name: 'New order' })).toContainText('SELL TO CLOSE 100 AAPL')
   await t.price.press('Enter')

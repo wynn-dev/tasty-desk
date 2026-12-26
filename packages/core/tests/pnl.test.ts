@@ -3,7 +3,7 @@ import { mapPosition } from '../src/api/tasty'
 import { closedToday, dayChange, daysToExpiry, positionGreeks, positionPnl, realizedToday } from '../src/pnl'
 import type { Position } from '../src/types'
 
-const held = (over: Partial<Position> = {}) => ({ instrumentType: 'Equity Option', quantity: 2, multiplier: 100, averageOpenPrice: 3, closePrice: 4, realizedDayGain: 7, createdAt: '2020-01-02', ...over }) as Position
+const held = (over: Partial<Position> = {}) => ({ instrumentType: 'Equity Option', quantity: 2, multiplier: 100, averageOpenPrice: 3, closePrice: 4, streamerSymbol: '.X', realizedDayGain: 7, createdAt: '2020-01-02', ...over }) as Position
 
 describe('the profit of a position', () => {
   it('counts the middle of the quote, else the last trade, else the only side, else the previous close', () => {
@@ -15,6 +15,10 @@ describe('the profit of a position', () => {
     expect(positionPnl(held(), undefined)).toEqual({ mark: 4, open: 200, openPct: 1 / 3, day: 7, value: 800 })
     expect(positionPnl(held({ closePrice: 0 }), { last: 5 }).day).toBeUndefined()
     expect(positionPnl(held({ closePrice: 0 }), undefined)).toEqual({ mark: undefined, open: undefined, openPct: undefined, day: undefined, value: undefined })
+  })
+
+  it('has no price at all, not even the previous close, while the contract is not looked up', () => {
+    expect(positionPnl(held({ streamerSymbol: undefined }), undefined)).toEqual({ mark: undefined, open: undefined, openPct: undefined, day: undefined, value: undefined })
   })
 
   it("counts the day from the opening price only on New York's date of the opening", () => {

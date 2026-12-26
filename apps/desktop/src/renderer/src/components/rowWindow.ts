@@ -15,6 +15,7 @@ export type Drawn = { at: number } | { after: string; height: number }
  * the nearest before and after it, and the first and the last of all. So Tab goes
  * from row to row as if all were drawn, and the focus survives a scroll.
  * `stops` says whether Tab stops in a row: not at a heading, or where the button is off.
+ * `keep`: a row that is always drawn too, such as the one the arrow keys are on.
  *
  * `box` scrolls the table, and draws one `tr` for each of what this returns,
  * in this order, in its first `tbody`. Give each row its key, and a gap one made
@@ -22,7 +23,7 @@ export type Drawn = { at: number } | { after: string; height: number }
  * Rows can differ in height: they are measured, one not drawn yet counts as
  * high as the first. The browser keeps what is in view in place when that was wrong.
  */
-export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[], stops: (at: number) => boolean): { rows: Drawn[]; all: boolean } {
+export function useRowWindow(box: RefObject<HTMLElement | null>, keys: readonly string[], stops: (at: number) => boolean, keep?: string): { rows: Drawn[]; all: boolean } {
   /** `first` is the key of row `from`: when rows come or go above it, the same ones stay drawn. */
   const [view, setView] = useState({ from: 0, to: ALL, first: '', focused: '' })
   const heights = useRef(new Map<string, number>())
@@ -40,6 +41,7 @@ export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[],
   }
   const always = new Set([0, keys.length - 1, stop(0, 1), stop(keys.length - 1, -1)])
   if (focus >= 0) for (const i of [focus - 1, focus, focus + 1, stop(focus - 1, -1), stop(focus + 1, 1)]) always.add(i)
+  if (keep !== undefined) always.add(keys.indexOf(keep))
   const rows: Drawn[] = []
   let last = ''
   let left = 0

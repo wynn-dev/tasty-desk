@@ -47,14 +47,18 @@ export function sentSize(i: OrderIntent): UsualSizes | undefined {
 /**
  * The size a new order starts with, and where it is from. `held`: how much of
  * the leg's contract the account holds that this leg would close, 0 when it
- * opens. Never more than that is offered for closing.
+ * opens. Never more than that is offered for closing, one spread aside. From
+ * `held` only when that closes exactly all that is held.
  */
 export function startSize(legs: (Contract & { ratio: number; held: number })[], usual: UsualSizes): { size: number; from?: 'last' | 'held' } {
   const kind = kindOf(legs)
   const last = kind && usual[kind]
   if (!last) return { size: 1 }
-  const room = Math.min(...legs.filter((l) => l.held > 0).map((l) => (legs.length > 1 ? Math.max(1, Math.floor(l.held / (l.ratio || 1))) : l.held)))
-  return room < last ? { size: room, from: 'held' } : { size: last, from: 'last' }
+  const closing = legs.filter((l) => l.held > 0)
+  const spreads = legs.length > 1
+  const room = Math.min(...closing.map((l) => (spreads ? Math.max(1, Math.floor(l.held / (l.ratio || 1))) : l.held)))
+  if (room >= last) return { size: last, from: 'last' }
+  return { size: room, from: closing.every((l) => (spreads ? room * l.ratio : room) === l.held) ? 'held' : undefined }
 }
 
 /** Sizes as they were stored, by whichever device and version: only what can be one. */

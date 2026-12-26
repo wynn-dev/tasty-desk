@@ -43,7 +43,7 @@ interface Told {
 /** Kept on disk: nothing is said twice, also not after a restart. Of one server. */
 export interface NewsBook {
   serverId?: string
-  /** per account: since when it is followed. What happened before that is not news. */
+  /** per account: since when it is followed. What its first report had is not news. */
   since: Record<string, number>
   orders: Record<string, Told>
   /** the reached alerts that were told, or were reached when the list was first read; undefined before that */
@@ -130,16 +130,16 @@ const asWorked = ({ orderType, price, priceEffect, stopTrigger, complexOrderId, 
  * then not known here.
  */
 function afterwards(id: string, accountNumber: string, was: NonNullable<Told['order']>, intents: readonly OrderIntent[]): Order | undefined {
-  for (const i of intents) {
-    const last = i.accountNumber === accountNumber && !i.gone && i.broker?.orders?.find((x) => x.id === id)
-    if (!last || !isDone(last) || isUnconfirmed(last)) continue
-    const filled = last.filledQuantity ?? 0
-    const status = orderStatus(last) as Order['status']
-    // of several legs, how much of each filled is not on record
-    if (status !== 'Filled' && filled > QTY_EPS && was.legs.length > 1) return undefined
-    return { ...was, id, accountNumber, status, rejectReason: last.rejectReason, updatedAt: last.updatedAt, cancellable: false, editable: false, legs: was.legs.map((l) => ({ ...l, filled: status === 'Filled' ? l.quantity : filled })) }
-  }
-  return undefined
+  const ended = intents.flatMap((i) => (i.accountNumber === accountNumber && !i.gone && i.broker?.orders?.filter((x) => x.id === id && isDone(x) && !isUnconfirmed(x))) || [])
+  // Several actions can have it, each as it last saw it: the one that got furthest counts, most filled and then newest.
+  const got = (x: (typeof ended)[number]) => (orderStatus(x) === 'Filled' ? Infinity : (x.filledQuantity ?? 0))
+  const [last] = ended.sort((a, b) => (got(a) === got(b) ? (b.updatedAt ?? 0) - (a.updatedAt ?? 0) : got(b) > got(a) ? 1 : -1))
+  if (!last) return undefined
+  const filled = last.filledQuantity ?? 0
+  const status = orderStatus(last) as Order['status']
+  // of several legs, how much of each filled is not on record
+  if (status !== 'Filled' && filled > QTY_EPS && was.legs.length > 1) return undefined
+  return { ...was, id, accountNumber, status, rejectReason: last.rejectReason, updatedAt: last.updatedAt, cancellable: false, editable: false, legs: was.legs.map((l) => ({ ...l, filled: status === 'Filled' ? l.quantity : filled })) }
 }
 
 const SENT = ['pending', 'accepted', 'unknown', 'settled']
@@ -174,6 +174,23 @@ export interface News {
   wait: number
 }
 
+const toldOf = (o: Order, was?: Told, gone?: number): Told => {
+  const end = isDone(o) ? orderStatus(o) : undefined
+  return { filled: executedOf(wholeOrder(o)), price: paid(o), end, receivedAt: o.receivedAt ?? was?.receivedAt, order: end ? undefined : asWorked(o), gone }
+}
+
+/**
+ * Follow an account from its first complete report on: what that has is how things
+ * were, and all that comes later is news. No clock says so, as ours and the
+ * broker's differ. True when the account is new to the book.
+ */
+export function follow(book: NewsBook, { accountNumber, orders }: AccountSnapshot, now: number): boolean {
+  if (!accountNumber || book.since[accountNumber] !== undefined) return false
+  book.since[accountNumber] = now
+  for (const o of orders) book.orders[keyOf(o)] = toldOf(o)
+  return true
+}
+
 /**
  * What the accounts' orders say that `book` does not have yet. Only confirmed
  * reports count. `accounts`: complete ones only. `held`: since when a cancel nobody
@@ -189,13 +206,10 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
   let changed = false
   let wait = 0
   const { intents } = seen
-  for (const { accountNumber, orders } of seen.accounts) {
+  for (const account of seen.accounts) {
+    const { accountNumber, orders } = account
     if (!accountNumber) continue
-    const since = book.since[accountNumber]
-    if (since === undefined) {
-      book.since[accountNumber] = now
-      changed = true
-    }
+    if (follow(book, account, now)) changed = true
     let next: ReturnType<typeof replacements> | undefined
     const replaced = (o: Order) => !!(next ??= replacements({ orders, intents })).successor(o)?.accepted
 
@@ -206,26 +220,22 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
       let was: Told | undefined = book.orders[id]
       // a restarted simulator gives its order numbers out again
       if (was?.receivedAt && o.receivedAt && Math.abs(Date.parse(o.receivedAt) - Date.parse(was.receivedAt)) > 60_000) was = undefined
-      const end = isDone(o) ? orderStatus(o) : undefined
-      const is: Told = { filled: executedOf(wholeOrder(o)), price: paid(o), end, receivedAt: o.receivedAt ?? was?.receivedAt, order: end ? undefined : asWorked(o), gone }
+      const is = toldOf(o, was, gone)
+      const { end } = is
       // a later report that lists fewer of the fills takes back no price
       if (is.price === undefined && was && is.filled <= was.filled + QTY_EPS) is.price = was.price
-      const at = happenedAt(o, now)
       const say = (note = ''): NewsItem => {
         const w = wordsOf(o, !!end && replaced(o))
-        return { id, accountNumber, orderId: o.id, ...w, rest: (w.rest ?? '') + note || undefined, at, told: now }
+        return { id, accountNumber, orderId: o.id, ...w, rest: (w.rest ?? '') + note || undefined, at: happenedAt(o, now), told: now }
       }
       const tell = (item: NewsItem, call: boolean) => {
         book.line = [item, ...book.line.filter((x) => x.id !== id)].slice(0, LINE_MAX)
         if (call) calls.push(item)
       }
-      const old = since === undefined || (!was && at < since)
       // one whose legs nobody can name is Filled without a quantity
       const more = is.filled > (was?.filled ?? 0) + QTY_EPS || (end === 'Filled' && was?.end !== end)
       const quiet = () => cancelledByOwner(o, intents) || replaced(o) || endedWithBracket(o, orders, replaced)
-      if (old) {
-        // as it was when the account was first seen
-      } else if (more && (end || !was?.filled)) tell(say(), true)
+      if (more && (end || !was?.filled)) tell(say(), true)
       else if (!more && end && end !== was?.end && (end === 'Rejected' || !quiet())) {
         if (end !== 'Rejected' && end !== 'Expired') {
           const from = held.get(id) ?? now

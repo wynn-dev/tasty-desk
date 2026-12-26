@@ -181,7 +181,7 @@ function PriceBox({ o, ...box }: { o: Order } & Omit<ComponentProps<typeof Numbe
 
 /**
  * `replacedBy`: the order in its place, while its own end is not reported yet; `unsure`: what to show while that is not known.
- * `gone`: it is no longer of this list, and stays only until the pointer and the keyboard leave.
+ * `gone`: it is no longer listed at all, and stays only until the pointer and the keyboard leave.
  * `linked`: it is of the symbol the link group shows; `current`: where the arrow keys are; `lit`: its news was clicked; `onOpen`: its price is being changed, or no longer.
  */
 const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, current, lit, onCancel, onOpen }: { o: Order; replacedBy?: string; unsure?: string; gone: boolean; link: LinkColor; mid: boolean; linked: boolean; current: boolean; lit: boolean; onCancel: (t: CancelTarget[]) => void; onOpen: (key: string, open: boolean) => void }) {
@@ -847,7 +847,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             <tbody>
               {keys.map((key) => {
                 const o = rows.get(key)!
-                return <Row key={key} o={o} gone={!byKey.has(key)} replacedBy={replacedBy(o)} unsure={listedNow.has(key) ? maybeReplacedText(o) : 'No longer listed'} link={params.link} mid={midShown} linked={isLinked(o)} current={key === current} lit={lit.includes(key)} onCancel={setAsking} onOpen={onOpen} />
+                return <Row key={key} o={o} gone={!listedNow.has(key)} replacedBy={replacedBy(o)} unsure={listedNow.has(key) ? maybeReplacedText(o) : 'No longer listed'} link={params.link} mid={midShown} linked={isLinked(o)} current={key === current} lit={lit.includes(key)} onCancel={setAsking} onOpen={onOpen} />
               })}
             </tbody>
           </table>

@@ -267,6 +267,72 @@ describe('order news', () => {
     for (const seen of [[saw('Cancelled', 0), saw('Expired', 0, T0 + 9000)], [saw('Expired', 0, T0 + 9000), saw('Cancelled', 0)]]) expect(told(...seen)).toEqual(['Expired: Sell 100 MSFT · stop 492.50'])
   })
 
+  it('tells the fill of an order it had as cancelled, once, also when both reports come long after it left the list', () => {
+    const own = intent({ id: 'c', operation: 'cancel', targetOrderId: '7' })
+    const saw = (status: string, filledQuantity: number, patch: Partial<OrderIntent> = {}) => intent({ operation: 'place', broker: { orderId: '7', orders: [{ id: '7', status, filledQuantity, quantity: 100, updatedAt: T0 + 5000 }] }, ...patch })
+    const restart = (d: ReturnType<typeof desk>) => desk(JSON.parse(JSON.stringify(d.book)))
+    const off = stop([], { status: 'Cancelled' })
+    for (const cancelled of [
+      // while it was listed, the owner's own or anyone's, and after
+      (d: ReturnType<typeof desk>) => (d.at([off], [own]), d.at([], [own])),
+      (d: ReturnType<typeof desk>) => (d.at([off]), d.at([off], [], EXPLAIN_MS), d.at([])),
+      (d: ReturnType<typeof desk>) => d.at([], [own, saw('Cancelled', 0)])
+    ])
+      for (const between of [(d: ReturnType<typeof desk>) => d, restart]) {
+        let d = following([stop([])])
+        cancelled(d)
+        d = between(d)
+        expect(d.at([], [own, saw('Cancelled', 0)]).calls).toEqual([])
+        expect(d.at([], [own, saw('Filled', 100)]).calls).toEqual(['Sold 100 MSFT · stop'])
+        expect(d.line()).toEqual(['Sold 100 MSFT · stop'])
+        // no older or weaker report takes it back, from the action or from the list, and it is not said again
+        d = between(d)
+        for (const [orders, seen] of [[[], [saw('Filled', 100)]], [[], [saw('Cancelled', 0)]], [[off], [own]], [[stop([])], [own]], [[], [saw('Filled', 100)]]] as const) {
+          expect(d.at([...orders], [...seen]).calls).toEqual([])
+          expect(d.at([...orders], [...seen], EXPLAIN_MS).calls).toEqual([])
+          expect(d.line()).toEqual(['Sold 100 MSFT · stop'])
+        }
+        // forgotten a week after it left the list, as before
+        d.at([], [], 1)
+        d.at([], [], 8 * 86_400_000)
+        expect(d.book.orders).toEqual({})
+        expect(d.at([], [saw('Filled', 100)]).calls).toEqual([])
+      }
+  })
+
+  it('keeps the part that filled when a later report knows of none, and tells the rest once', () => {
+    const saw = (status: string, filledQuantity?: number) => intent({ operation: 'place', broker: { orderId: '7', orders: [{ id: '7', status, filledQuantity, quantity: 100, updatedAt: T0 + 5000 }] } })
+    const d = following([stop([])])
+    expect(d.at([stop([[40, 492.1]])]).calls).toEqual(['Sold 40 of 100 MSFT at 492.10 · stop'])
+    d.at([], [saw('Cancelled')])
+    expect(d.at([], [saw('Cancelled')], EXPLAIN_MS).calls).toEqual(['Sold 40 of 100 MSFT · stop · rest cancelled'])
+    d.at([], [saw('Cancelled', 0)], EXPLAIN_MS)
+    expect(d.at([], [saw('Cancelled', 40)], EXPLAIN_MS).calls).toEqual([])
+    expect(d.at([], [saw('Filled', 100)]).calls).toEqual(['Sold 100 MSFT · stop'])
+    expect(d.at([], [saw('Filled', 100)])).toMatchObject({ calls: [], changed: false })
+  })
+
+  it('takes no end back for a report that only has more of the fill, and nothing back from an order that filled', () => {
+    const d = following([stop([])])
+    d.at([stop([], { status: 'Cancelled' })])
+    expect(d.at([stop([], { status: 'Cancelled' })], [], EXPLAIN_MS).calls).toEqual(['Cancelled: Sell 100 MSFT · stop 492.50'])
+    // from before the cancel, and late
+    expect(d.at([stop([[60, 492.1]])]).calls).toEqual(['Sold 60 of 100 MSFT at 492.10 · stop'])
+    const ended = stop([[60, 492.1]], { status: 'Cancelled' })
+    d.at([ended])
+    expect(d.at([ended], [], EXPLAIN_MS).calls).toEqual([])
+
+    // filled, by a report without its legs: the one that has them says how many, and is no other fill
+    const f = following([stop([])])
+    expect(f.at([stop([], { status: 'Filled', legs: [] })]).calls).toHaveLength(1)
+    for (const late of [stop([[60, 492.1]]), ended, stop([], { status: 'Cancelled' })]) {
+      f.at([late])
+      expect(f.at([late], [], EXPLAIN_MS).calls).toEqual([])
+    }
+    expect(f.at([stop([[100, 492.1]], { status: 'Filled' })]).calls).toEqual([])
+    expect(f.line()).toEqual(['Sold 100 MSFT at 492.10 · stop'])
+  })
+
   it('takes an order number given out again for another order', () => {
     const d = following([stop([[100, 492.1]], { status: 'Filled' })])
     const again = (patch: Partial<Order> = {}) => stop([], { receivedAt: new Date(T0 + 3_600_000).toISOString(), ...patch })

@@ -20,10 +20,15 @@ async function start(held: { search?: string[]; resolve?: string[] } = {}) {
   await app.evaluate(({ ipcMain }, held) => {
     const names: Record<string, string> = { AAPL: 'Apple Inc.', AAP: 'Advance Auto Parts', FDX: 'FedEx', F: 'Ford Motor', MSFT: 'Microsoft Corp.', '/ES': 'E-mini S&P 500' }
     const extra: Record<string, string> = { '/ESZ6': 'Future', 'AAPL  261218C00200000': 'Equity Option' }
-    const t = { searched: [] as string[], waiting: {} as Record<string, () => void> }
+    const t = { searched: [] as string[], resolved: [] as string[], waiting: {} as Record<string, () => void> }
     ;(globalThis as any).__picker = t
     const hold = (kind: 'search' | 'resolve', q: string) =>
-      held[kind]?.includes(q) ? new Promise<void>((r) => (t.waiting[`${kind} ${q}`] = r)) : undefined
+      held[kind]?.includes(q)
+        ? new Promise<void>((r) => {
+            const before = t.waiting[`${kind} ${q}`]
+            t.waiting[`${kind} ${q}`] = () => (before?.(), r())
+          })
+        : undefined
     ipcMain.removeHandler('sym:search')
     ipcMain.handle('sym:search', async (_e, q: string) => {
       t.searched.push(q)
@@ -36,6 +41,7 @@ async function start(held: { search?: string[]; resolve?: string[] } = {}) {
     })
     ipcMain.removeHandler('sym:resolve')
     ipcMain.handle('sym:resolve', async (_e, input: string) => {
+      t.resolved.push(input)
       await hold('resolve', input)
       const s = input === '/ES' ? '/ESZ6' : input
       if (!names[s] && !extra[s]) throw new Error(`Unknown symbol ${s}`)
@@ -461,4 +467,160 @@ test('a symbol that landed while typing is shown on leaving, also when the text 
   await expect(ticket.input).toHaveValue('')
   await ticket.input.press('Tab')
   await expect(ticket.input).toHaveValue('AAPL')
+})
+
+test('what Escape throws away is acted on nowhere: every panel stays on its symbol, and the ticket orders what it shows', async () => {
+  const { page, ticket, chart, watchlist } = await start()
+  const box = (kind: string) => panel(page, kind).locator('.symbol-input input').first()
+  const state = () =>
+    page.evaluate(async () => {
+      const t = (window as any).tasty
+      return { links: Object.entries(await t.linkState()).map(([c, i]: any) => [c, i?.symbol]), added: (await t.init()).boot.watchlists.lists[0].items.length }
+    })
+  const resolved = () => a.app.evaluate(() => (globalThis as any).__picker.resolved as string[])
+  await chart.input.fill('MSFT')
+  await chart.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+  const price = panel(page, 'ticket').locator('.price-row input')
+  await price.fill('1')
+  // comparing on the chart has a picker of its own
+  await chart.input.press('Escape')
+  await panel(page, 'chart').locator('button[title^="Compare with"]').click()
+  const before = await state()
+  const compare = panel(page, 'chart').locator('.compare-input input')
+  for (const [add, input, shows] of [
+    ['', ticket.input, 'MSFT'],
+    ['', chart.input, 'MSFT'],
+    ['', compare, ''],
+    ['', watchlist.input, ''],
+    ['Option Chain', box('chain'), 'MSFT'],
+    ['Time & Sales', box('timesales'), 'MSFT'],
+    ['Vol Surface', box('surface'), 'MSFT']
+  ] as const) {
+    if (add) {
+      await page.locator('.dv-actions button[title="Add panel"]').first().click()
+      await page.locator('.add-menu').getByText(add, { exact: true }).click()
+    }
+    await input.click()
+    await expect(input).toHaveValue(shows)
+    // the list open with its row chosen by hand; then before there is a list
+    await page.keyboard.type('FED')
+    await expect(page.locator('.search-hits .hit.hi')).toHaveText('FDX FedEx')
+    await input.press('ArrowDown')
+    await input.press('Escape')
+    await expect(page.locator('.search-hits')).toHaveCount(0)
+    await expect(input).toHaveValue(shows)
+    await input.press('Enter')
+    await page.keyboard.type('FDX')
+    await input.press('Escape')
+    await expect(input).toHaveValue(shows)
+    await input.blur()
+    await expect(input).toHaveValue(shows)
+  }
+  await page.waitForTimeout(500)
+  expect(await resolved()).not.toContain('FDX')
+  expect(await state()).toEqual(before)
+  await expect(panel(page, 'chart').locator('.compare-chip')).toHaveCount(0)
+  await expect(ticket.legs).toContainText('MSFT')
+  await price.fill('1')
+  await panel(page, 'ticket').getByRole('button', { name: 'Review' }).click()
+  await panel(page, 'ticket').getByRole('button', { name: /^Send/ }).click()
+  const placed = () => page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.map((o: any) => o.underlying))
+  await expect.poll(placed).toContain('MSFT')
+  expect(await placed()).not.toContain('FDX')
+})
+
+test('Escape after an Enter that is still looked up: the ticket is for the symbol its box shows', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAPL'] })
+  await ticket.input.fill('AAPL')
+  await ticket.input.press('Enter')
+  await ticket.input.fill('FDX')
+  await expect(ticket.hits).toHaveCount(1)
+  await ticket.input.press('Escape')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  // the box and the order name the same one, not loaded, so nothing can be sent until a symbol is entered
+  await expect(ticket.input).toHaveValue('AAPL')
+  await expect(panel(page, 'ticket').locator('.quote-strip')).toHaveText('AAPLNot loaded')
+  await expect(panel(page, 'ticket').getByRole('button', { name: 'Review' })).toBeDisabled()
+  await expect(panel(page, 'ticket')).not.toContainText('FDX')
+})
+
+test('price alerts: Set saves the symbol the box shows, whatever was typed over it and thrown away', async () => {
+  const { page, release } = await start({ resolve: ['AAPL'] })
+  const alerts = () => page.evaluate(async () => (await (window as any).tasty.init()).boot.alerts.alerts.map((a: any) => `${a.symbol} ${a.price}`) as string[])
+  await page.locator('.statusbar').getByRole('button', { name: 'Price alerts' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Price alerts' })
+  const symbol = dialog.locator('.symbol-input input')
+  const price = dialog.getByLabel('Alert price', { exact: true })
+  const set = dialog.getByRole('button', { name: 'Set', exact: true })
+  const words = dialog.locator('.alert-words')
+  const hits = dialog.locator('.search-hits .hit')
+  await symbol.fill('MSFT')
+  await symbol.press('Enter')
+  await expect(price).toBeFocused()
+
+  await price.fill('4001')
+  await expect(words).toContainText('MSFT')
+  await symbol.click()
+  await page.keyboard.type('AAPL')
+  await expect(hits).toHaveCount(1)
+  await symbol.press('Escape')
+  await expect(hits).toHaveCount(0)
+  await expect(symbol).toHaveValue('MSFT')
+  await expect(words).toContainText('when MSFT trades at 4001.00')
+  await set.click()
+  await expect.poll(alerts).toEqual(['MSFT 4001'])
+
+  // left without Enter, the box keeps the text while it is looked up. Escape then: what was pressed for is no longer there, and nothing is saved.
+  await price.fill('4002')
+  await symbol.click()
+  await page.keyboard.type('AAPL')
+  // no line about one symbol while the box says another
+  await expect(words).not.toContainText('MSFT')
+  await set.click()
+  await expect(symbol).toHaveValue('AAPL')
+  await symbol.click()
+  await page.keyboard.type('FED')
+  await expect(hits).toHaveCount(1)
+  await symbol.press('Escape')
+  await expect(symbol).toHaveValue('MSFT')
+  await release('resolve AAPL')
+  await expect(words).toHaveText(/^The symbol was changed\. Press Set again\./)
+  await page.waitForTimeout(300)
+  expect(await alerts()).toEqual(['MSFT 4001'])
+  await expect(symbol).toHaveValue('MSFT')
+  await set.click()
+  await expect.poll(alerts).toEqual(['MSFT 4001', 'MSFT 4002'])
+
+  // the same without Escape, and with a row chosen from the list: the symbol in the box is the one saved
+  await price.fill('5001')
+  await symbol.click()
+  await page.keyboard.type('AAPL')
+  await set.click()
+  await expect(symbol).toHaveValue('AAPL')
+  await release('resolve AAPL')
+  await expect.poll(alerts).toHaveLength(3)
+  await expect(symbol).toHaveValue('AAPL')
+  await symbol.fill('MSFT')
+  await symbol.press('Enter')
+  await expect(price).toBeFocused()
+  await price.fill('5002')
+  await symbol.click()
+  await page.keyboard.type('AAP')
+  await hits.filter({ hasText: 'AAPL' }).click()
+  await set.click()
+  await expect(symbol).toHaveValue('AAPL')
+  await release('resolve AAPL')
+  await expect.poll(alerts).toHaveLength(4)
+  expect((await alerts()).sort()).toEqual(['AAPL 5001', 'AAPL 5002', 'MSFT 4001', 'MSFT 4002'])
+
+  // one nobody knows stays in the box, and its error is said; none is saved for the symbol before it
+  await price.fill('5003')
+  await symbol.click()
+  await page.keyboard.type('NOPE')
+  await set.click()
+  await expect(words).toContainText('Unknown symbol NOPE')
+  await expect(symbol).toHaveValue('NOPE')
+  expect(await alerts()).toHaveLength(4)
 })

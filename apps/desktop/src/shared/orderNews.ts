@@ -34,7 +34,7 @@ interface Told {
   /** the status it ended with */
   end?: string
   receivedAt?: string
-  /** as it worked: what to call it if it ends while nobody looks and is then no longer listed */
+  /** what to call it if its end, or a fill reported after that, comes when it is no longer listed */
   order?: Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger' | 'complexOrderId' | 'complexOrderTag' | 'underlying'> & { legs: Pick<Order['legs'][number], 'action' | 'symbol' | 'instrumentType' | 'quantity'>[] }
   /** since when it is no longer listed */
   gone?: number
@@ -119,23 +119,23 @@ function happenedAt(o: Order, now: number): number {
   return (filled && fills.length ? Math.max(...fills) : Number.isFinite(end) ? end : o.updatedAt) || now
 }
 
-const asWorked = ({ orderType, price, priceEffect, stopTrigger, complexOrderId, complexOrderTag, underlying, legs }: Order): Told['order'] => ({
+const nameOnly = ({ orderType, price, priceEffect, stopTrigger, complexOrderId, complexOrderTag, underlying, legs }: Order): Told['order'] => ({
   orderType, price, priceEffect, stopTrigger, complexOrderId, complexOrderTag, underlying,
   legs: legs.map(({ action, symbol, instrumentType, quantity }) => ({ action, symbol, instrumentType, quantity }))
 })
 
 /**
- * An order that worked when it was last listed, as the action that sent it knows
- * it: tastytrade's lists drop an order a day after it ended. Its fill price is
- * then not known here.
+ * An order that is no longer listed, as the action that sent it knows it:
+ * tastytrade's lists drop an order a day after it ended. Its fill price is then
+ * not known here.
  */
-function afterwards(id: string, accountNumber: string, was: NonNullable<Told['order']>, intents: readonly OrderIntent[]): Order | undefined {
+function afterwards(id: string, accountNumber: string, { order: was, filled: known }: Told, intents: readonly OrderIntent[]): Order | undefined {
   const ended = intents.flatMap((i) => (i.accountNumber === accountNumber && !i.gone && i.broker?.orders?.filter((x) => x.id === id && isDone(x) && !isUnconfirmed(x))) || [])
   // Several actions can have it, each as it last saw it: the one that got furthest counts, most filled and then newest.
   const got = (x: (typeof ended)[number]) => (orderStatus(x) === 'Filled' ? Infinity : (x.filledQuantity ?? 0))
   const [last] = ended.sort((a, b) => (got(a) === got(b) ? (b.updatedAt ?? 0) - (a.updatedAt ?? 0) : got(b) > got(a) ? 1 : -1))
-  if (!last) return undefined
-  const filled = last.filledQuantity ?? 0
+  if (!last || !was) return undefined
+  const filled = Math.max(last.filledQuantity ?? 0, known)
   const status = orderStatus(last) as Order['status']
   // of several legs, how much of each filled is not on record
   if (status !== 'Filled' && filled > QTY_EPS && was.legs.length > 1) return undefined
@@ -174,10 +174,9 @@ export interface News {
   wait: number
 }
 
-const toldOf = (o: Order, was?: Told, gone?: number): Told => {
-  const end = isDone(o) ? orderStatus(o) : undefined
-  return { filled: executedOf(wholeOrder(o)), price: paid(o), end, receivedAt: o.receivedAt ?? was?.receivedAt, order: end ? undefined : asWorked(o), gone }
-}
+const toldOf = (o: Order, was?: Told, gone?: number): Told => ({
+  filled: executedOf(wholeOrder(o)), price: paid(o), end: isDone(o) ? orderStatus(o) : undefined, receivedAt: o.receivedAt ?? was?.receivedAt, order: nameOnly(o), gone
+})
 
 /**
  * Follow an account from its first complete report on: what that has is how things
@@ -221,9 +220,17 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
       // a restarted simulator gives its order numbers out again
       if (was?.receivedAt && o.receivedAt && Math.abs(Date.parse(o.receivedAt) - Date.parse(was.receivedAt)) > 60_000) was = undefined
       const is = toldOf(o, was, gone)
+      // one whose legs nobody can name is Filled without a quantity
+      const allFilled = was?.end === 'Filled'
+      const more = (is.end === 'Filled' && !allFilled) || (is.filled > (was?.filled ?? 0) + QTY_EPS && (!allFilled || is.end === 'Filled'))
+      // Only more of a fill adds to what is known: an older report, or one with fewer of its fills, takes nothing back.
+      if (was && more) is.end ??= was.end
+      else if (was) {
+        if (is.price === undefined || is.filled < was.filled - QTY_EPS) is.price = was.price
+        is.filled = was.filled
+        is.end = was.end ?? is.end
+      }
       const { end } = is
-      // a later report that lists fewer of the fills takes back no price
-      if (is.price === undefined && was && is.filled <= was.filled + QTY_EPS) is.price = was.price
       const say = (note = ''): NewsItem => {
         const w = wordsOf(o, !!end && replaced(o))
         return { id, accountNumber, orderId: o.id, ...w, rest: (w.rest ?? '') + note || undefined, at: happenedAt(o, now), told: now }
@@ -232,10 +239,8 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
         book.line = [item, ...book.line.filter((x) => x.id !== id)].slice(0, LINE_MAX)
         if (call) calls.push(item)
       }
-      // one whose legs nobody can name is Filled without a quantity
-      const more = is.filled > (was?.filled ?? 0) + QTY_EPS || (end === 'Filled' && was?.end !== end)
       const quiet = () => cancelledByOwner(o, intents) || replaced(o) || endedWithBracket(o, orders, replaced)
-      if (more && (end || !was?.filled)) tell(say(), true)
+      if (more && !allFilled && (end || !was?.filled)) tell(say(), true)
       else if (!more && end && end !== was?.end && (end === 'Rejected' || !quiet())) {
         if (end !== 'Rejected' && end !== 'Expired') {
           const from = held.get(id) ?? now
@@ -266,7 +271,7 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
         book.orders[id] = { ...was, gone }
         changed = true
       }
-      const last = was.order && afterwards(id.slice(accountNumber.length + 1), accountNumber, was.order, intents)
+      const last = afterwards(id.slice(accountNumber.length + 1), accountNumber, was, intents)
       if (last) look(last, gone)
       if (now - gone > FORGET_MS) {
         delete book.orders[id]

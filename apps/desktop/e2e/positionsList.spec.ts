@@ -433,6 +433,60 @@ test('Positions: the arrow keys go through it with the linked panels, fold and o
   expect(await intents()).toBe(0)
 })
 
+test('Positions: a menu is about its own row while the list sorts, a folded underlying is copied as its one line, and every key is about the row with the focus', async () => {
+  const page = await open({ rate: 50 })
+  const menu = page.getByRole('menu')
+  const title = menu.locator('.ctx-title b')
+  const item = (name: string) => menu.getByRole('menuitem', { name })
+  const copied = async () => (await a.app.evaluate(({ clipboard }) => clipboard.readText())).split('\n').map((l) => l.split('\t'))
+  await header('Open P/L').getByRole('button').click()
+  await churn(swing)
+  const before = await intents()
+
+  // the pointer is on the menu, not in the list: the rows change places under it
+  await row('MSFT').click({ button: 'right', position: { x: 30, y: 8 } })
+  await expect(title).toHaveText('MSFT')
+  const was = await names()
+  await away()
+  await expect.poll(names, { timeout: 15_000 }).not.toEqual(was)
+  await expect(title).toHaveText('MSFT')
+  await item('Close position in ticket').click()
+  await expectStaged(page, { name: 'MSFT', quantity: 40 })
+
+  // the marked row, a heading too, has its menu by keyboard and is what is copied
+  await heading('AAPL').click()
+  await expect(heading('AAPL').locator('.fold')).toHaveAttribute('aria-expanded', 'false')
+  await box().focus()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(async () => (await copied())[0][0]).toBe('AAPL 3')
+  expect((await copied())[0]).toHaveLength((await header('Symbol').locator('xpath=../th').count()) - 1)
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toHaveText('AAPL')
+  await item('Copy table').click()
+  await expect.poll(async () => (await copied())[0][0]).toBe('Symbol')
+  // each position once: under a folded underlying in its line, and else by itself
+  const first = (await copied()).slice(1).map((l) => l[0])
+  expect(first.filter((n) => n.startsWith('AAPL'))).toEqual(['AAPL 3'])
+  expect(first.filter((n) => n.startsWith('SPY'))).toHaveLength(4)
+  expect(first).not.toContain('SPY 4')
+  expect(first).toHaveLength((await inAccount()).length - 2)
+
+  // on the Close of another row a key is about that one
+  await row('META').getByRole('button', { name: 'Close' }).focus()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(async () => (await copied())[0].slice(0, 2)).toEqual(['META', '25'])
+  await page.keyboard.press('Shift+F10')
+  await expect(title).toHaveText('META')
+  await page.keyboard.press('Escape')
+
+  // a header has its own menu, and still sorts
+  await box().evaluate((el) => (el.ownerDocument.activeElement as HTMLElement).blur())
+  await header('Open P/L').click({ button: 'right' })
+  await item('Hide this column').click()
+  await expect(header('Open P/L')).toHaveCount(0)
+  expect(await intents()).toBe(before)
+})
+
 test('Positions and Orders: a later month of a future is what the linked chart and ticket show, not the front month', async () => {
   const page = await open()
   const front = await page.evaluate(async () => (await window.tasty.resolve('/ES')).symbol)

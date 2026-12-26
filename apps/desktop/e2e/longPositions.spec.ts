@@ -252,7 +252,7 @@ test('by arrow keys the marked row is always in view below the headings, in ever
     const i = await phone.preview({ accountNumber, order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }] } })
     await phone.submitIntent({ accountNumber, intentId: i.id })
   }
-  /** how far the marked row is cut, at the top by the headings and at the bottom by the panel; in Orders the list keeps the focus */
+  /** how far the marked row is cut, at the top by the headings and at the bottom by the panel; in Positions and Orders the list keeps the focus */
   const cut = (kind: string) =>
     panel(page, kind).locator('.scroll').evaluate((el) => {
       const row = el.querySelector('tr.current') ?? document.activeElement!
@@ -267,7 +267,7 @@ test('by arrow keys the marked row is always in view below the headings, in ever
       const scroll = panel(page, kind).locator('.scroll')
       if (kind !== 'positions') await scroll.evaluate((el) => ((el.style.flex = 'none'), (el.style.height = '100px')))
       await scroll.evaluate((el) => (el.scrollTop = 0))
-      await (kind === 'orders' ? scroll : scroll.locator('tbody tr[tabindex]').first()).focus()
+      await (kind === 'account' ? scroll.locator('tbody tr[tabindex]').first() : scroll).focus()
       for (const [key, times] of [['ArrowDown', down], ['ArrowUp', up]] as const) {
         for (let i = 0; i < times; i++) {
           await page.keyboard.press(key)
@@ -279,10 +279,10 @@ test('by arrow keys the marked row is always in view below the headings, in ever
   }
   await showTab(page, 'Positions')
   // what is seen marked is what is copied, and what the menu is about
-  await list().locator('tbody tr[tabindex]:not(.group-row)').first().focus()
+  await box().focus()
   for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown')
   for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowUp')
-  const name = await focused()
+  const name = await list().locator('tr.current td').first().textContent()
   await page.keyboard.press('Meta+c')
   await expect.poll(() => a.app.evaluate(({ clipboard }) => clipboard.readText())).toContain(`${name}\t`)
   await page.keyboard.press('Shift+F10')

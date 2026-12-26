@@ -36,6 +36,7 @@ import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
 import { lookBox, useLook } from '../look'
 import { putIntent, setLinked, testHooks, useAccount, useAlerts, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
+import { useInstruments } from '../store/instruments'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
 import { onUndo } from '../undo'
@@ -121,7 +122,10 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const orders = useWorkingOrders()
   const symbol = linked?.symbol ?? params.symbol
   const streamer = linked?.streamerSymbol ?? params.streamer
-  const tick = linked?.tickSize ?? params.tick
+  // A row of the watchlist brings no tick, and a future's is not a cent.
+  const own = linked ? linked.tickSize : params.tick
+  const known = useInstruments(own === undefined && symbol?.startsWith('/') ? [symbol] : []).get(symbol ?? '')
+  const tick = own ?? known?.tickSize
   const interval = normalizeInterval(params.period)
   const rth = !!params.rth
   const compare = params.compare ?? null
@@ -256,7 +260,9 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
 
   // ---------------------------------------------------------------- price alerts (never an order)
 
-  const { alerts, locked: alertsLocked } = useAlerts()
+  const { alerts, locked } = useAlerts()
+  // until a future's tick is known, a price here could be one that never trades: the list takes a typed one
+  const alertsLocked = locked || (symbol?.startsWith('/') && own === undefined && !known ? `Looking up the prices ${symbol} trades at` : undefined)
   const on = symbol && streamer ? { symbol, streamerSymbol: streamer, instrumentType: linked?.instrumentType ?? instrumentTypeOfSymbol(symbol), tickSize: tick } : undefined
   const setAlert = (price: number) => {
     if (on) tasty.addAlert({ symbol: on.symbol, instrumentType: on.instrumentType, streamerSymbol: on.streamerSymbol, price }).catch((e) => setNotice(cleanError(e)))

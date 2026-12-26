@@ -96,7 +96,7 @@ describe('what an underlying adds up to', () => {
   const quotes = { AAPL: at(103), [call.streamerSymbol!]: at(4, { delta: 0.4, gamma: 0.02, theta: -0.1, vega: 0.3 }) }
 
   it('adds what can be added, and nothing else has a total', () => {
-    expect(POSITION_COLUMNS.filter((c) => c.total).map((c) => c.id)).toEqual(['value', 'day', 'open', 'delta', 'gamma', 'theta', 'vega'])
+    expect(POSITION_COLUMNS.filter((c) => c.total).map((c) => c.id)).toEqual(['open', 'day', 'value', 'delta', 'gamma', 'theta', 'vega'])
     expect(total('open', held, quotes)).toEqual({ text: '+800.00', waiting: undefined })
     expect(total('day', held, quotes)).toEqual({ text: '+800.00', waiting: undefined })
     expect(total('value', held, quotes)).toEqual({ text: '19,800.00', waiting: undefined })

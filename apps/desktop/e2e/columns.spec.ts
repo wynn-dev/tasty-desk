@@ -40,7 +40,7 @@ async function narrowUntil(page: Page, gone: string) {
   }
 }
 
-const DEFAULTS = ['Symbol', 'Qty', 'Avg', 'Mark', 'Day P/L', 'Open P/L', 'Δ', '']
+const DEFAULTS = ['Symbol', 'Qty', 'Open P/L', 'Day P/L', 'Avg', 'Mark', 'Δ', '']
 
 test('a choice for Positions applies in every window at once and is there after a restart', async () => {
   a = await launch()
@@ -56,7 +56,7 @@ test('a choice for Positions applies in every window at once and is there after 
   await expect(menu.getByText(/^(Symbol|Close)$/)).toHaveCount(0)
   await menu.getByLabel('Average price').uncheck()
   for (const name of ['Days to expiration', 'Market value', 'Theta']) await menu.getByLabel(name).check()
-  const chosen = ['Symbol', 'Qty', 'DTE', 'Mark', 'Value', 'Day P/L', 'Open P/L', 'Δ', 'Theta', '']
+  const chosen = ['Symbol', 'Qty', 'DTE', 'Open P/L', 'Day P/L', 'Mark', 'Value', 'Δ', 'Theta', '']
   for (const w of [page, pop]) await expect.poll(() => heads(w)).toEqual(chosen)
   await page.keyboard.press('Escape')
 
@@ -68,10 +68,10 @@ test('a choice for Positions applies in every window at once and is there after 
   expect((await cells(page, '/ESH7')).Value).toBe('—')
   const put = panel(page, 'positions').locator('tbody tr', { hasText: 'NVDA' })
   await expect(put.locator('td').nth(2)).toHaveText(/^\d+$/)
-  await expect(put.locator('td').nth(4)).toHaveText(/^-[\d,]+\.\d\d$/)
+  await expect(put.locator('td').nth(6)).toHaveText(/^-[\d,]+\.\d\d$/)
   // a short option earns as the days go by
   await expect(put.locator('td').nth(8)).toHaveText(/^\d+\.\d\d$/)
-  const value = panel(page, 'positions').locator('tbody tr', { hasText: 'SPY' }).locator('td').nth(4)
+  const value = panel(page, 'positions').locator('tbody tr', { hasText: 'SPY' }).locator('td').nth(6)
   const seen = new Set<string>()
   await expect.poll(async () => seen.add((await value.textContent())!).size, { timeout: 15_000 }).toBeGreaterThan(2)
 
@@ -200,6 +200,78 @@ test('with more columns than fit, the symbol and Close stay in view and only who
   await expect(panel(page, 'ticket').locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('50')
 })
 
+test('in the smallest window Positions shows Open P/L, and says how many columns there still are to the side', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(() => window.tasty.popout({ component: 'positions', params: { link: 'none' } }, 200, 200))])
+  await (await a.app.browserWindow(pop)).evaluate((w) => w.setSize(480, 380))
+  await pop.waitForFunction(() => innerWidth === 480)
+  const pos = panel(pop, 'positions')
+  await expect(pos.locator('tbody tr').first()).toBeVisible()
+  const over = pos.locator('th').last()
+  const said = () => over.evaluate((th) => Number(th.dataset.more ?? 0))
+  const hidden = () => pos.locator('th.under').count()
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await a.page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(pop.locator('html')).toHaveAttribute('data-look', look)
+    await pos.locator('.positions-list').evaluate((el) => (el.scrollLeft = 0))
+    for (const head of ['Open P/L', 'Day P/L']) await expect(pos.locator('th', { hasText: head }), look).not.toHaveClass(/under/)
+    await expect.poll(async () => (await said()) - (await hidden()), look).toBe(0)
+    // a Mac's font is narrow enough in Workstation for all of them to fit
+    expect((await said()) > 0, look).toBe(await pos.locator('.positions-list').evaluate((el) => el.scrollWidth > el.clientWidth))
+    // each click shows the next ones, until none is left
+    for (let left = await said(); left; left = await said()) {
+      await over.click()
+      await expect.poll(said, look).toBeLessThan(left)
+    }
+    await expect(pos.locator('th', { hasText: 'Δ' })).not.toHaveClass(/under/)
+    await expect(pos.locator('tbody').getByRole('button', { name: 'Close' }).first()).toBeInViewport({ ratio: 1 })
+  }
+})
+
+test('zoomed out, a click on how many columns there still are always ends with none left and the last one in view', async () => {
+  a = await launch()
+  const { app, page } = a
+  await expectConnected(page)
+  await expect(panel(page, 'positions').locator('tbody tr').first()).toBeVisible()
+  const win = await app.browserWindow(page)
+  const zoomTo = async (level: number) => {
+    await win.evaluate((w, level) => w.webContents.setZoomLevel(level), level)
+    await expect.poll(() => win.evaluate((w) => w.webContents.getZoomLevel())).toBe(level)
+  }
+  try {
+    for (const look of ['graphite', 'workstation', 'terminal', 'daylight'])
+      for (const steps of [2, 5]) {
+        await page.evaluate((l) => window.tasty.setLook(l as any), look)
+        await expect(page.locator('html')).toHaveAttribute('data-look', look)
+        await zoomTo(-steps / 2)
+        const wrong = await panel(page, 'positions').locator('.positions-list').evaluate(async (box) => {
+          const painted = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok))))
+          const wrong: string[] = []
+          for (let px = 160; px < 430; px += 12.3) {
+            box.closest<HTMLElement>('.panel')!.style.width = `${px}px`
+            box.scrollLeft = 0
+            await painted()
+            const heads = [...box.querySelectorAll<HTMLElement>('thead th')]
+            const [last, close] = heads.slice(-2)
+            for (let i = 0; i < heads.length && close.dataset.more; i++) {
+              close.click()
+              await painted()
+            }
+            const cell = box.querySelector('tbody tr:not(.group-row)')!.children[heads.length - 2]
+            const over = last.getBoundingClientRect().right - close.getBoundingClientRect().left
+            if (close.dataset.more || getComputedStyle(cell).visibility !== 'visible' || over > 2) wrong.push(`${px.toFixed(1)} px: +${close.dataset.more ?? 0}, ${over.toFixed(2)} px over`)
+          }
+          return wrong
+        })
+        expect(wrong, `${look}, ${steps} steps out`).toEqual([])
+      }
+  } finally {
+    // Chromium keeps the zoom for the next app that starts
+    await zoomTo(0)
+  }
+})
+
 test("the watchlist shows the chosen columns, says which have no room, and a click still hits what is drawn", async () => {
   a = await launch()
   const { page } = a
@@ -258,7 +330,7 @@ test('the watchlist header is one line in a new desk in every look, and every bu
     const middles = await bar.locator('select, input, button').evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((r) => (r.top + r.bottom) / 2))
     expect(middles).toHaveLength(8)
     expect(Math.max(...middles) - Math.min(...middles), look).toBeLessThan(2)
-    for (const px of [380, 180]) {
+    for (const px of [380, 180, 160]) {
       await setWidth(page, 'watchlist', px)
       // a click that would only be allowed on what is in sight and not covered
       for (const name of buttons) await bar.getByRole('button', { name, exact: true }).click({ trial: true })

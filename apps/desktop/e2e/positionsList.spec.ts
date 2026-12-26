@@ -96,7 +96,7 @@ test('Positions: a header sorts underlyings by their total and the positions in 
   await open_.getByRole('button').click()
   await expect(open_).toHaveAttribute('aria-sort', 'descending')
   expect((await underlyings())[0]).toBe('TSLA')
-  const amounts = (rows: string) => box().locator(rows).evaluateAll((trs) => trs.map((tr) => Number((tr as HTMLTableRowElement).cells[5].textContent!.replace(/[+,]/g, ''))))
+  const amounts = (rows: string) => box().locator(rows).evaluateAll((trs) => trs.map((tr) => Number((tr as HTMLTableRowElement).cells[2].textContent!.replace(/[+,]/g, ''))))
   const falling = (xs: number[]) => xs.every((x, i) => !i || xs[i - 1] >= x)
   // of each underlying its line, or the only position it has: to the nearest few dollars, as the price goes on
   await away()
@@ -444,12 +444,13 @@ test('Positions: the line of an underlying adds up its positions, folds them, an
   await expect(list().locator('.totals')).not.toHaveClass(/not-current/)
   // one with a single position has no line of its own; columns that do not add up are empty
   await expect(box().locator('tr.group-row')).toHaveCount(5)
-  expect((await numbers('AAPL')).slice(0, 3)).toEqual(['', '', ''])
+  const sums = await numbers('AAPL')
+  expect([sums[0], sums[3], sums[4]]).toEqual(['', '', ''])
   const same = async () => {
     const { total, legs } = await box().evaluate((el) => {
       const rows = [...el.querySelectorAll<HTMLTableRowElement>('tbody tr[data-key]')]
       const i = rows.findIndex((r) => r.dataset.key === 'group:AAPL')
-      const day = (r: HTMLTableRowElement) => Number(r.cells[4].textContent!.replace(/[+,]/g, ''))
+      const day = (r: HTMLTableRowElement) => Number(r.cells[3].textContent!.replace(/[+,]/g, ''))
       return { total: day(rows[i]), legs: rows.slice(i + 1, i + 4).map(day) }
     })
     return Math.abs(total - legs.reduce((a, b) => a + b, 0)) < 0.011
@@ -480,33 +481,36 @@ test('Positions: the line of an underlying adds up its positions, folds them, an
   await expect.poll(symbol).toBe('SPY')
 
   // a position without a known cost: the total of the others, and it does not look current
-  const open_ = heading('AAPL').locator('td').nth(5)
+  const open_ = heading('AAPL').locator('td').nth(2)
   await expect(open_).not.toHaveClass(/not-current/)
   await churn((positions) => positions.map((p) => (p.symbol.startsWith('AAPL ') && p.quantity === -2 ? { ...p, averageOpenPrice: undefined } : p)))
   await expect(open_).toHaveClass(/not-current/)
   await expect(open_).toHaveAttribute('title', 'Not current: waiting for the price of AAPL 01/15/27 290C (average cost)')
   await expect(open_).toHaveText(/\d/)
-  await expect(heading('NVDA').locator('td').nth(5)).not.toHaveClass(/not-current/)
+  await expect(heading('NVDA').locator('td').nth(2)).not.toHaveClass(/not-current/)
 })
 
 test('Positions: a contract that cannot be looked up has no price and counts in no total, and gets its price once it can be', async () => {
   const failing = test.info().outputPath('failing')
   writeFileSync(failing, '')
   await open({ preload: 'failedLookups', serverEnv: { LOOKUPS_FAIL: failing } })
-  await expect(row('AMD').locator('td').nth(3)).not.toHaveText('—')
+  await expect(row('AMD').locator('td').nth(5)).not.toHaveText('—')
   const futures = await inAccount().then((all) => all.map((p) => p.symbol).filter((s) => /^\.?\//.test(s)))
   expect(futures).toHaveLength(3)
-  // Qty, Avg, Mark, Day P/L, Open P/L, Delta: the previous close must not pass for a price, nor its gain for one
-  const cells = (symbol: string) => box().locator('tr[data-key]').filter({ has: a.page.locator(`td.sym[title="${symbol}"]`) }).locator('td').allTextContents()
-  for (const symbol of futures) expect((await cells(symbol)).slice(3, 6)).toEqual(['—', '—', '—'])
-  const total = heading('/ES').locator('td').nth(5)
+  // Open P/L, Day P/L and Mark: the previous close must not pass for a price, nor its gain for one
+  const figures = async (symbol: string) => {
+    const all = await box().locator('tr[data-key]').filter({ has: a.page.locator(`td.sym[title="${symbol}"]`) }).locator('td').allTextContents()
+    return [2, 3, 5].map((n) => all[n])
+  }
+  for (const symbol of futures) expect(await figures(symbol)).toEqual(['—', '—', '—'])
+  const total = heading('/ES').locator('td').nth(2)
   await expect(total).toHaveText('—')
   await expect(total).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
   await expect(list().locator('.totals')).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
 
   rmSync(failing)
   await expect(list().locator('.totals')).not.toHaveClass(/not-current/, { timeout: 30_000 })
-  for (const symbol of futures) expect((await cells(symbol)).slice(3, 6)).not.toContain('—')
+  for (const symbol of futures) expect(await figures(symbol)).not.toContain('—')
   await expect(total).toHaveText(/\d/)
   await expect(total).not.toHaveClass(/not-current/)
 })
@@ -694,7 +698,7 @@ test('Positions and Orders: a later month of a future is what the linked chart a
 test('Positions: narrow, Tab reaches the headers that are out of sight, brings each into view and sorts by it', async () => {
   const page = await open()
   await resize(960, 640)
-  await expect(box().locator('th', { hasText: 'Open P/L' })).toHaveClass(/under/)
+  await expect(box().locator('th', { hasText: 'Δ' })).toHaveClass(/under/)
   await header('Symbol').getByRole('button').focus()
   const heads = await box().locator('th button').allTextContents()
   for (const name of heads.slice(1)) {
@@ -706,6 +710,64 @@ test('Positions: narrow, Tab reaches the headers that are out of sight, brings e
   await page.keyboard.press('Enter')
   await expect(box().locator('th[aria-sort]')).toHaveText(heads.at(-1)!)
   expect(await intents()).toBe(0)
+})
+
+test('Positions: in the smallest panel, each click over Close goes on, also past a number wider than the room', async () => {
+  const page = await open()
+  await churn((positions) => positions.map((p) => (p.symbol === 'AAPL' ? { ...p, quantity: 10_000, averageOpenPrice: 100 } : p)))
+  await expect(row('AAPL').locator('td').nth(2)).toHaveText(/^\+1,\d{3},/)
+  await list().locator('.panel').evaluate((el) => Object.assign(el.style, { width: '160px', height: '140px' }))
+  const over = box().locator('th').last()
+  const said = () => over.evaluate((th) => Number(th.dataset.more ?? 0))
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(page.locator('html')).toHaveAttribute('data-look', look)
+    await box().evaluate((el) => (el.scrollLeft = 0))
+    await expect.poll(said, look).toBeGreaterThan(4)
+    const shown = new Set<string>()
+    for (let left = await said(); left; left = await said()) {
+      await over.click()
+      await expect.poll(said, look).toBeLessThan(left)
+      for (const name of await box().locator('th:not(.under)').allTextContents()) shown.add(name)
+    }
+    for (const name of ['Day P/L', 'Avg', 'Mark', 'Δ']) expect([...shown], look).toContain(name)
+  }
+
+  // scrolled a little past its start, a quantity is whole or not there: without its sign, one sold short reads as held
+  await churn((positions) => positions.map((p) => ({ ...p, quantity: p.symbol === 'AAPL' ? -1000 : -Math.abs(p.quantity) })))
+  await expect(row('AAPL').locator('td').nth(1)).toHaveText(/^[-−]1,?000$/)
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(page.locator('html')).toHaveAttribute('data-look', look)
+    for (const width of [160, 180]) {
+      await list().locator('.panel').evaluate((el, width) => (el.style.width = `${width}px`), width)
+      await expect.poll(() => box().evaluate((el) => el.clientWidth)).toBeLessThanOrEqual(width)
+      const seen = await box().evaluate(async (el) => {
+        const frame = () => new Promise((ok) => requestAnimationFrame(ok))
+        const [symbol, qty] = el.querySelectorAll('th')
+        const out: { past: number; text: string; shown: boolean; inside: number }[] = []
+        for (const past of [0, 1, 2, 3]) {
+          await frame()
+          const pinned = el.querySelector('table')!.hasAttribute('data-pinned')
+          el.scrollLeft = qty.offsetLeft - (pinned ? symbol.offsetWidth : 0) + past
+          await frame()
+          await frame()
+          const edge = pinned ? symbol.getBoundingClientRect().right : el.getBoundingClientRect().left
+          for (const td of el.querySelectorAll('tbody tr[data-key] > td:nth-child(2)')) {
+            if (!td.textContent) continue
+            const words = document.createRange()
+            words.selectNodeContents(td)
+            out.push({ past, text: td.textContent, shown: getComputedStyle(td).visibility === 'visible', inside: words.getBoundingClientRect().left - edge })
+          }
+        }
+        return out
+      })
+      const at = `${look}, ${width} px`
+      expect(seen.filter((s) => s.past === 0 && s.shown && /^[-−]1,?000$/.test(s.text)).length, at).toBeGreaterThan(0)
+      expect(new Set(seen.map((s) => s.past)).size, at).toBe(4)
+      expect(seen.filter((s) => s.shown && s.inside < 0), at).toEqual([])
+    }
+  }
 })
 
 test('Positions: a long list keeps its place behind another tab and in a sort that moves its rows', async () => {

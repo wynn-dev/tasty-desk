@@ -66,6 +66,35 @@ test('on a small screen a new window hides no other whole, also once the steps r
   }
 })
 
+test('panels moved to new windows from the same place open a step beside each other, whole on the screen', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const s = await area()
+  const all: { x: number; y: number; width: number; height: number }[] = []
+  // also at the screen's far corner, where there is no room for a window
+  for (const [x, y] of [[s.x + 200, s.y + 60], [s.x + s.width - 10, s.y + s.height - 10]] as const)
+    for (const component of ['positions', 'orders', 'account']) {
+      const [page] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(([c, x, y]) => window.tasty.popout({ component: c as any, params: { link: 'none' } }, x, y), [component, x, y] as const)])
+      const b = await bounds(page)
+      for (const o of all) expect([Math.abs(b.x - o.x) >= 32 || Math.abs(b.y - o.y) >= 32, b, o]).toEqual([true, b, o])
+      expect(b.x >= s.x && b.y >= s.y && b.x + b.width <= s.x + s.width && b.y + b.height <= s.y + s.height, JSON.stringify({ b, s })).toBe(true)
+      all.push(b)
+    }
+  // the first one is under the pointer
+  expect(all[0]).toMatchObject({ x: s.x + 160, y: s.y + 40 })
+})
+
+test('a panel moved to a new window at a full corner leaves the title bars of the others in sight', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const s = await area()
+  await (await a.app.browserWindow(a.page)).evaluate((w, b) => (w.setMinimumSize(480, 380), w.setBounds(b)), { x: s.x, y: s.y, width: 730, height: 530 })
+  await (await a.app.browserWindow(await popout('positions'))).evaluate((w, b) => w.setBounds(b), { x: s.x + s.width - 480, y: s.y + s.height - 380, width: 480, height: 380 })
+  await expect.poll(async () => (await bounds(a.page)).width).toBe(730)
+  const [page] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(([x, y]) => window.tasty.popout({ component: 'orders', params: { link: 'none' } }, x, y), [s.x + s.width - 40, s.y + s.height - 34] as const)])
+  expect((await bounds(page)).y).toBeGreaterThanOrEqual(s.y + 32)
+})
+
 test('a window moved and resized in one step, as window tools do, comes back there after a restart', async () => {
   a = await launch()
   await expectConnected(a.page)

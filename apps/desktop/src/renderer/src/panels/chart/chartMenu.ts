@@ -146,6 +146,8 @@ export function openChartMenu(e: MouseEvent, host: HTMLElement, now: () => Chart
   const pointed = placed && priced ? engine.series.close[engine.series.length - 1]! : point.price
   const level = priced ? Number((Math.round(pointed / engine.tickSize) * engine.tickSize).toFixed(8)) : 0
   const price = engine.formatPrice(level)
+  // This price was read before a future's tick was known, and stays the menu's: it may be one that never trades.
+  const early = now().noAlerts && 'Open this menu again to set an alert here.'
   const last = stale ? undefined : engine.series.close[engine.series.length - 1]
   const instrument = linked ?? bare(symbol, instrumentTypeOfSymbol(symbol), streamer)
   const fill = (side: 'buy' | 'sell', stop: boolean) => () => fillNew(link, instrument, side, stop ? { stop: level } : { price: level })
@@ -165,7 +167,7 @@ export function openChartMenu(e: MouseEvent, host: HTMLElement, now: () => Chart
           closeItem(link, symbol),
           'line',
           // by keyboard the menu is at the last price, where an alert has nothing to wait for: the list takes any other
-          priced && (placed ? { label: 'Price alert…', act: () => now().onAlert() } : { label: `Alert at ${price}`, hint: '⌥A', disabled: now().noAlerts, act: () => now().onAlert(level) }),
+          priced && (placed ? { label: 'Price alert…', act: () => now().onAlert() } : { label: `Alert at ${price}`, hint: '⌥A', disabled: now().noAlerts ?? early, act: () => now().onAlert(level) }),
           priced && { label: 'Horizontal line here', hint: '⌥H', act: () => engine.addDrawing({ id: newId('d'), type: 'hline', points: [{ time: point.time, price: level }] }) },
           priced && { label: `Copy price ${price}`, act: () => tasty.copyText(price) },
           'line',

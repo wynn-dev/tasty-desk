@@ -259,24 +259,34 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
     const heads = [...(table?.tHead?.rows[0].cells ?? [])]
     if (!el || !table || !heads.length) return
     const between = heads.slice(1, -1)
+    /** over Close: it says how many columns there still are to the right */
+    const last = heads[heads.length - 1]
     let places: { from: number; to: number }[] = []
     let start = 0
     let end = 0
     let at = -1
+    // Scrolled as far as it goes, nothing is under Close: zoomed out, the end is up to one pixel of the screen short.
+    const underClose = (p: { to: number }) => p.to - at > end + 1 && places[places.length - 1].to - at > end + 1 / devicePixelRatio
 
     const place = () => {
       at = el.scrollLeft
-      const under = places.map((p) => p.from - at < start - 1 || p.to - at > end + 1)
+      const under = places.map((p) => p.from - at < start - 2 || underClose(p))
       // none of them is where all fit: a toggle without a yes or no would flip it
       between.forEach((th, i) => th.classList.toggle('under', !!under[i]))
       table.dataset.under = under.flatMap((u, i) => (u ? [i + 2] : [])).join(' ')
       table.toggleAttribute('data-scrolled', at > 0)
+      const more = places.filter(underClose).length
+      last.title = more ? `${more} more to the right: click to see ${more > 1 ? 'them' : 'it'}` : ''
+      if (more) last.dataset.more = `${more}`
+      else delete last.dataset.more
     }
     const measure = () => {
       if (!el.clientWidth) return
-      const symbol = heads[0].offsetWidth
-      end = el.clientWidth - heads[heads.length - 1].offsetWidth
-      places = between.map((th) => ({ from: th.offsetLeft, to: th.offsetLeft + th.offsetWidth }))
+      // to the fraction: rounded, a number could reach nearly 2 px under Close
+      const symbol = heads[0].getBoundingClientRect().width
+      const left = table.getBoundingClientRect().left
+      end = last.getBoundingClientRect().left - el.getBoundingClientRect().left
+      places = between.map((th) => th.getBoundingClientRect()).map((r) => ({ from: r.left - left, to: r.right - left }))
       const over = table.offsetWidth > el.clientWidth
       const pinned = over && end - symbol >= Math.max(0, ...between.map((th) => th.offsetWidth))
       start = pinned ? symbol : 0
@@ -294,13 +304,20 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
       const p = places[between.findIndex((th) => th.contains(e.target as Node))]
       if (p) el.scrollLeft = Math.min(p.from - start, Math.max(p.to - end, el.scrollLeft))
     }
+    const onMore = () => {
+      const next = places.find(underClose)
+      // one wider than the room ends at Close, so that the next click goes on from there
+      if (next) el.scrollLeft = Math.max(next.from - start, next.to - end)
+    }
     const ro = new ResizeObserver(measure)
     for (const x of [el, table, ...heads]) ro.observe(x)
+    last.addEventListener('click', onMore)
     el.addEventListener('scroll', onScroll, { passive: true })
     table.tHead!.addEventListener('focusin', onFocus)
     measure()
     return () => {
       ro.disconnect()
+      last.removeEventListener('click', onMore)
       table.tHead?.removeEventListener('focusin', onFocus)
       el.removeEventListener('scroll', onScroll)
     }

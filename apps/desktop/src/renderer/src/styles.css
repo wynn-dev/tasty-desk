@@ -960,7 +960,16 @@ table.grid {
   visibility: hidden;
   color: transparent !important; /* what hides it on an underlying's line */
 }
-/* More columns than fit: the symbol stays as Close does. */
+/* More columns than fit: the heading over Close says how many are still to the right, and a click goes there. */
+.grid.positions th[data-more] {
+  color: var(--text);
+  text-align: center;
+  cursor: pointer;
+}
+.grid.positions th[data-more]::after {
+  content: '+' attr(data-more) ' ›';
+}
+/* The symbol stays as Close does. */
 .grid.positions[data-pinned] :is(th, td.sym):first-child {
   position: sticky;
   left: 0;
@@ -1048,7 +1057,8 @@ table.grid {
     padding-right: 2px;
   }
   .grid.positions tr:not(.group-row) > :nth-child(2) {
-    padding-left: 0;
+    /* as wide as 0 and 6, but a minus sign clears the edge that useSideways lets go by */
+    padding-inline: 3px;
   }
 }
 /* so narrow, a contract's name takes more lines and leaves the quantity its place */
@@ -3100,6 +3110,27 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar .clock,
   /* one that is not says so by its colour */
   .statusbar:has(.order-results.some) .conn-label {
+    display: none;
+  }
+}
+/*
+ * A panel in a window of its own: before order news loses its side, size or symbol, the lights that are fine go (one
+ * that is not stays), Agents takes the colour of its ON, and the sound is set in the desk.
+ */
+@media (max-width: 700px) {
+  .statusbar:has(.order-news button) {
+    & :is(.conn-connected, .sound-btn, .agents-btn .badge.on),
+    &:has(> .badge.warn) .alerts-btn {
+      display: none;
+    }
+    & .agents-btn.on {
+      color: var(--accent);
+    }
+  }
+}
+/* With READ-ONLY there too, which server it is stays in the title bar alone */
+@media (max-width: 540px) {
+  .statusbar:has(.order-news button):has(> .badge.warn) > .env:not(.env-offline) {
     display: none;
   }
 }

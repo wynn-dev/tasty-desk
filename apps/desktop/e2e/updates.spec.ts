@@ -592,6 +592,27 @@ for (const what of ['paired with another server', 'without its server'])
     }
   })
 
+test('no longer allowed to trade by the time the app is downloaded: that is said, not a lost connection, and nothing is updated', async () => {
+  newest = '99.0.1'
+  let come = () => {}
+  zipHeld = new Promise((done) => (come = done))
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  await button('Update both').click()
+  await expect(half('Server')).toContainText('It follows once the Mac app is downloaded.')
+  const [device] = JSON.parse(a.server.cli(['devices', 'list', '--json']))
+  a.server.cli(['devices', 'deny', device.id, 'trade'])
+  await expect(half('Server')).toContainText('This device may only look.')
+  come()
+  // the button is back, for the app alone, so the press is over
+  await expect(button('Update')).toBeVisible()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('This device may only look.')
+  await expect(box().locator('.error-box')).toHaveCount(0)
+  expect(server.asked).not.toContain('server.update')
+})
+
 test('why the server was not updated is still said when the item is opened again', async () => {
   newest = '99.0.1'
   const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })

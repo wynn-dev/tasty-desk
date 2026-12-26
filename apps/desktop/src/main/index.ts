@@ -722,8 +722,11 @@ async function updateNow(accepted: RestartHold[], appOnly: boolean): Promise<Res
       // that can take as long as a download: this was about the server of then
       if (store.server?.serverId !== pairedWith) return []
     }
-    if (wanted && !toUpdate(updatesNow()).server && serverUpdates.view().version === version)
+    if (wanted && !toUpdate(updatesNow()).server && serverUpdates.view().version === version) {
+      // still there, but no longer to be updated from here: its own line says why
+      if (serverUpdates.view().connected) return []
       throw new Error('The connection to the server was lost before its update began. Nothing was updated or restarted. Try again once it is connected, or update the app alone now.')
+    }
     if (!appOnly && toUpdate(updatesNow()).server) {
       // one that is tried again and again would end with the server's restart; the server knows only what reached it
       const open = restartHolds(accepted).filter((h) => h === 'sending')

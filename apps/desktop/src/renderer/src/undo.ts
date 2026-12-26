@@ -14,6 +14,12 @@ export function guardUndo() {
   )
 }
 
+/** Select All with no text field in use selects nothing: it would mark what is written in every field and panel of the window. */
+export function guardSelectAll() {
+  // It asks the page itself then. A field, or text a drag starts on, is asked by itself.
+  window.addEventListener('selectstart', (e) => e.target === document.body && e.preventDefault(), true)
+}
+
 const isText = (el: Element) => el.matches('input, textarea, [contenteditable]')
 
 /** Undo or Redo was chosen while `panel` is selected: something in it, or its tab, has the focus, and it is no text field. */

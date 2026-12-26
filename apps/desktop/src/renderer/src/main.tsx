@@ -7,11 +7,12 @@ import './looks.css' // after the panels' own sheets, which it changes
 import { initLook } from './look'
 import { initAppStores } from './store/app'
 import { perfCounters } from './store/quotes'
-import { guardUndo } from './undo'
+import { guardSelectAll, guardUndo } from './undo'
 
 async function boot() {
   initLook()
   guardUndo()
+  guardSelectAll()
   // One round trip for the layout and the data of the first frame (cached or live).
   const init = await initAppStores()
   if (init.perf) startPerfProbe()

@@ -969,6 +969,7 @@ function registerIpc() {
       const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])), pressed)
       const sent = await send(c, known, grant)
       report(server, { id: sent.id, accountNumber: sent.accountNumber, intent: sent })
+      news.ask()
       return sent
     } catch (e) {
       report(server, { id: target.intentId, accountNumber: known?.accountNumber ?? target.accountNumber, intent: known, said, error: (e as Error).message })
@@ -1200,7 +1201,7 @@ function installTestHooks() {
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
     resume: () => powerMonitor.emit('resume'),
-    news: { log: news.log, click: () => news.openMissed() }
+    news: { log: news.log, asked: () => news.asked, click: () => news.openMissed() }
   }
   const auth: Authenticator = (reason) => {
     t.prompts.push(reason)

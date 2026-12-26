@@ -5,7 +5,7 @@ import type { ChainExpiration, ChainStrike, Instrument, OptionChain as Chain, Qu
 import { nameOfSymbol } from '@shared/symbols'
 import { bare, closeItem, columnMenu, copyItem, fillTicket, watchItem } from '../actions'
 import { tasty } from '../api'
-import { getGridTheme } from '../components/canvasGrid'
+import { getGridTheme, onDensity } from '../components/canvasGrid'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { openMenu } from '../components/ContextMenu'
@@ -51,7 +51,7 @@ const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefi
     const ctx = canvas.getContext('2d', { alpha: false })
     if (!ctx) return
     const theme = getGridTheme()
-    const dpr = window.devicePixelRatio || 1
+    let dpr = window.devicePixelRatio || 1
     const cssH = 18
     let cssW = 0
     let prevPrice = ''
@@ -100,7 +100,16 @@ const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefi
       }
     }
     apply(getQuote(sym))
-    return sym ? subscribeQuote(sym, apply) : undefined
+    const off = sym ? subscribeQuote(sym, apply) : undefined
+    const offDensity = onDensity(() => {
+      dpr = window.devicePixelRatio || 1
+      shown = false
+      apply(getQuote(sym))
+    })
+    return () => {
+      off?.()
+      offDensity()
+    }
   }, [sym, label, look])
   return <canvas ref={canvasRef} className="quote-head" style={{ display: 'none', verticalAlign: 'middle' }} />
 })

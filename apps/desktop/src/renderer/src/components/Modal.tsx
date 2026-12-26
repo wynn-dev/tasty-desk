@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { closeMenu } from './ContextMenu'
+import { closeMenu, takeMenu } from './ContextMenu'
 
 // Every overlay in a window goes through here (dialogs, approvals, the lock
 // screen). While one is open, the desk and any overlay under it are inert: no
@@ -105,9 +105,20 @@ export function Modal({
   onBackdrop?: () => void
   children: ReactNode
 }) {
-  // The second press of a double click belongs to the button that opened it.
   return createPortal(
-    <Layer rank={rank} onEscape={onEscape} className={`modal-backdrop${rank ? ' approval-backdrop' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && e.detail < 2 && onBackdrop?.()}>
+    <Layer
+      rank={rank}
+      onEscape={onEscape}
+      className={`modal-backdrop${rank ? ' approval-backdrop' : ''}`}
+      // The second press of a double click belongs to the button that opened it. A right-click, on a Mac also one with
+      // Control held, waits for its own event: closed at the press, the panel behind would get that and open its menu.
+      onMouseDown={(e) => e.target === e.currentTarget && e.button !== 2 && !e.ctrlKey && e.detail < 2 && onBackdrop?.()}
+      onContextMenu={(e) => {
+        if (e.target !== e.currentTarget || !onBackdrop) return
+        takeMenu(e.nativeEvent)
+        onBackdrop()
+      }}
+    >
       <div className={`modal ${className}`} role={alert ? 'alertdialog' : 'dialog'} aria-modal="true" aria-label={label} tabIndex={-1}>
         {children}
       </div>

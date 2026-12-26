@@ -35,6 +35,8 @@ export class OrderNews {
   private soundAt = 0
   /** e2e: what was shown and heard */
   readonly log = { notices: [] as { title: string; body: string; subtitle?: string }[], sounds: 0 }
+  /** e2e: the Mac was asked whether the app may notify */
+  asked = false
 
   constructor(private desk: Desk) {}
 
@@ -111,6 +113,15 @@ export class OrderNews {
     n.on('click', () => this.openMissed(items))
     this.notice = n
     if (!testHooksEnabled() || process.platform === 'darwin') n.show()
+  }
+
+  /**
+   * A Mac asks once whether the app may notify, and shows nothing until that is answered. So it is asked when the first
+   * order goes out, not by the first fill nobody saw. Electron asks when notifications are first used, for anything.
+   */
+  ask() {
+    this.asked = true
+    if (process.platform === 'darwin') Notification.isSupported()
   }
 
   /** A click on the notification. */

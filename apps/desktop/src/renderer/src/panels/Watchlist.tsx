@@ -19,7 +19,7 @@ import {
   type NumericAtlas
 } from '../components/canvasGrid'
 import { bindCanvasPress } from '../components/canvasPress'
-import { AlertOn } from '../components/Alerts'
+import { AlertOn, openAlerts } from '../components/Alerts'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { atMenuPlace, menuPlace, openMenu } from '../components/ContextMenu'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
@@ -161,8 +161,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
   /** On a row, or without one on a heading. About the symbol in its list, wherever its row goes meanwhile. */
   const onMenu = (e: MouseEvent, item?: WatchItem, column?: ColSpec['id']) => {
+    const at = (e.target as Element).closest('.panel')!
     if (!item) {
-      const at = (e.target as Element).closest('.panel')!
       const c = WATCHLIST_COLUMNS.find((c) => c.id === column)
       return openMenu(e, () => c && !watchlistColumns.get().includes(c.id) ? `${c.name} is no longer shown here.` : columnMenu(at, column === 'sym' ? 'Symbol' : c?.name, c && (() => watchlistColumns.set(watchlistColumns.get().filter((id) => id !== c.id)))))
     }
@@ -183,6 +183,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           'line',
           ...showItems(params.link, symbol),
           'line',
+          { label: 'Price alert…', act: () => openAlerts(at.querySelector('[data-alerts]'), instrument) },
           watchItem(instrument, list),
           { label: `Remove from ${list}`, disabled: now.locked, act: () => shown.current.removeSymbol(item, list) },
           'line',

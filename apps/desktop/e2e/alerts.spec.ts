@@ -95,6 +95,35 @@ test('from the watchlist: set, moved in the list, reached once, and a click show
   await expect(page.locator('.order-results .result')).toHaveCount(0)
 })
 
+test('from the menu of a watchlist row: on that row, not on the picked one, also by keyboard', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const wl = panel(page, 'watchlist')
+  const rows = wl.locator('canvas.grid-canvas')
+  const symbol = (r: number) => rows.evaluate((el: any, r) => el.__grid?.getRow(r)?.symbol as string, r)
+  const at = (r: number) => ({ x: 20, y: 24 + (r + 0.5) * 22 })
+  await expect.poll(() => symbol(4)).toBe('MSFT')
+  const other = await symbol(2)
+  await rows.click({ position: at(4) })
+  await rows.click({ position: at(2), button: 'right' })
+  await page.getByRole('menu').getByText('Price alert…').click()
+  await expect(list().getByLabel('Alert price', { exact: true })).toBeFocused()
+  await expect(list()).toContainText(`${other} last traded at`)
+  await page.keyboard.type('4000')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => alerts(page)).toMatchObject([{ symbol: other, price: 4000, side: 'above' }])
+  await page.keyboard.press('Escape')
+  await expect(list()).toHaveCount(0)
+
+  await wl.locator('.grid-scroll').focus()
+  await page.keyboard.press('Shift+F10')
+  await expect(page.getByRole('menu').locator('.ctx-title')).toContainText('MSFT')
+  await page.getByRole('menu').getByText('Price alert…').click()
+  await expect(list().getByLabel('Alert price', { exact: true })).toBeFocused()
+  await expect(list()).toContainText('MSFT last traded at')
+})
+
 test('reached with the app closed: told on the next start, with its time, once', async () => {
   await open()
   await inFront(false)

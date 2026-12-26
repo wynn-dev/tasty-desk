@@ -31,7 +31,7 @@ import type { DeskCommand, PanelPlace, PlacedPanel } from './desk'
 import type { Look } from './looks'
 import type { OrderResult } from './results'
 import type { DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
-import type { RestartHold, Updates } from './update'
+import type { RestartHold, UpdateHalf, Updates } from './update'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
 /** The symbol of every link group, and which group's pick this answers when it was made in the window it goes to. */
@@ -299,11 +299,11 @@ export interface TastyApi {
   lockNow(): void
   updateLock(patch: Partial<LockSettings>): Promise<LockState>
 
-  /** Look for a newer Tasty Desk now, app and server. */
+  /** Look for a newer Tasty Desk now, app and server. `opened`: only to show it, so nothing is downloaded that is not by itself. */
   checkUpdate(opened?: boolean): void
   setAutoUpdate(on: boolean): void
   /** Updates the server, then installs the app's version and opens it. The app does not restart while something would be cut off that is not in `accepted`: that comes back. */
-  updateNow(accepted: RestartHold[], appOnly?: boolean): Promise<RestartHold[]>
+  updateNow(accepted: RestartHold[], only?: UpdateHalf): Promise<RestartHold[]>
   /** Whether this window holds order input that was not sent. */
   setDraft(held: boolean): void
 

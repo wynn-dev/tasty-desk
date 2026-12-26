@@ -248,7 +248,7 @@ test('input that only one window holds counts in every window', async () => {
   await choose()
   await expect(box()).toContainText('Ready.')
   await page.keyboard.press('Escape')
-  const asks = async (from: Page) => expect(await from.evaluate(() => window.tasty.updateNow([], true))).toEqual(['draft'])
+  const asks = async (from: Page) => expect(await from.evaluate(() => window.tasty.updateNow([], 'app'))).toEqual(['draft'])
   const opened = a.app.waitForEvent('window')
   await page.evaluate(() => window.tasty.popout({ component: 'orders', params: { link: 'none' } }, 200, 200))
   const other = await opened
@@ -438,7 +438,7 @@ test('an OK given before the server updates does not count after it', async () =
   await expect(half('Mac app')).toContainText('Ready.')
   await page.keyboard.press('Escape')
   server.onPress(() => server.set({ state: 'waiting', requested: true }))
-  const said = page.evaluate(() => window.tasty.updateNow(['draft', 'unsaved', 'sending'], false))
+  const said = page.evaluate(() => window.tasty.updateNow(['draft', 'unsaved', 'sending']))
   said.catch(() => {}) // the app is gone
   await expect.poll(() => server.asked).toContain('server.update')
   const ticket = panel(page, 'ticket')
@@ -667,6 +667,79 @@ test('a press looks again before it decides what to update', async () => {
   server.onPress(() => server.set({ state: 'installing', requested: true }))
   await button('Update').click()
   await expect.poll(() => server.asked).toContain('server.update')
+  server.go()
+  await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
+})
+
+test('with automatic updates off, opening the item downloads nothing, and the server can go alone', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'waiting', latest: '99.0.1', reason: 'It installs by itself this weekend.' })
+  await a.page.evaluate(() => window.tasty.setAutoUpdate(false))
+  await item().click()
+  await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  await expect(button('Update both')).toBeVisible()
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update the server').click()
+  await expect.poll(() => server.asked).toContain('server.update')
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.1', { state: 'current', last: updated })
+  await expect(half('Server')).toContainText('Up to date.', { timeout: 40_000 })
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  expect(await staged()).toEqual([])
+  // now the app, as it is asked for
+  await gone(() => button('Update').click())
+})
+
+test('a server that could not look says so, and the app goes alone only when told to', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'unknown' })
+  server.onCheck(() => 'The server did not answer in time.')
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  // pressed before anything is known of the server
+  expect(await a.page.evaluate(() => window.tasty.updateNow([]))).toEqual([])
+  await item().click()
+  await expect(half('Server')).toContainText('Could not find out whether there is a newer version. The server did not answer in time. Try again.')
+  await button('Try both again').click()
+  await expect(button('Try both again')).toBeVisible()
+  await a.page.waitForTimeout(1000)
+  await expect(half('Mac app')).toContainText('Ready.')
+  expect(server.asked).not.toContain('server.update')
+  await gone(() => button('Update the app').click())
+})
+
+test('a server that was up to date and then could not look, or was lost, keeps the app from going alone too', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'current' })
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('Up to date.')
+  await expect.poll(() => server.asked).toContain('server.checkUpdate')
+  server.onCheck(() => 'The server did not answer in time.')
+  await button('Update').click()
+  await expect(half('Server')).toContainText('Could not find out whether there is a newer version.')
+  await expect(button('Update the app')).toBeVisible()
+  // found by the next look, but the connection goes before that is said
+  server.onCheck(() => {
+    server.go()
+  })
+  await button('Try both again').click()
+  await expect(box().locator('.error-box')).toContainText('The connection to the server was lost before its update began. Nothing was updated or restarted.')
+  expect(server.asked).not.toContain('server.update')
+})
+
+test('with automatic updates off, a server whose update failed can be tried again with the app, alone, or be left out', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'failed', latest: '99.0.1', reason: 'The disk is too full.', fix: 'Free some space.' })
+  await a.page.evaluate(() => window.tasty.setAutoUpdate(false))
+  await item().click()
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  await expect(box().locator('.update-foot button')).toHaveText(['Try both again', 'Server only', 'App only'])
+  server.onPress(() => server.set({ state: 'installing', requested: true, reason: undefined, fix: undefined }))
+  await button('Try both again').click()
+  await expect.poll(() => server.asked, { timeout: 30_000 }).toContain('server.update')
   server.go()
   await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
 })

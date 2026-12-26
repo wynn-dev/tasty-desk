@@ -304,6 +304,16 @@ describe('the updater', () => {
       expect(u.state.step).toBe('idle')
     })
 
+    it('only looks, and downloads nothing, when that is turned off and nobody asked', async () => {
+      offer(release('0.2.7'))
+      const u = make({ auto: false })
+      await u.check()
+      expect(u.state).toMatchObject({ step: 'idle', next: '0.2.7' })
+      expect(asked.map((a) => a.url)).toEqual(['/releases'])
+      await u.check(true)
+      expect(u.state.step).toBe('ready')
+    })
+
     it('never looks in a build that was not released', async () => {
       const u = start(nothingNew, { source: null })
       await vi.advanceTimersByTimeAsync(24 * 60 * MIN)
@@ -322,6 +332,7 @@ it('has plain words for every state', () => {
   const say = (s: Partial<UpdateState>) => updateWords({ version: '0.2.6', auto: true, step: 'idle', ...s }).join(' ').trim()
   expect(say({ step: 'never' })).toBe('A development build. It does not look for updates.')
   expect(say({ step: 'idle' })).toBe('Not looked for a newer version yet.')
+  expect(say({ step: 'idle', next: '0.2.7' })).toBe('Available. Not downloaded yet.')
   expect(say({ step: 'checking' })).toBe('Looking for a newer version…')
   expect(say({ step: 'current' })).toBe('Up to date.')
   expect(say({ step: 'downloading', next: '0.2.7' })).toBe('Downloading… You can go on working.')

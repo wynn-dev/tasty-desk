@@ -12,7 +12,7 @@ export interface UpdateState {
   auto: boolean
   /** `never`: a build that was not released, and is not updated */
   step: 'never' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'failed'
-  /** the version being downloaded, or ready */
+  /** the version being downloaded, or ready; with `idle`: found, and only downloaded when asked for */
   next?: string
   fail?: UpdateFail
   /** what exactly went wrong, as it was reported */
@@ -28,7 +28,9 @@ export interface ServerHalf {
   version?: string
   /** it can update itself: from 0.2.7 on */
   able: boolean
-  /** this device may have it do so */
+  /** this device may see what the server says of its updates */
+  reads: boolean
+  /** this device may have it do so, and may see what comes of it */
   may: boolean
   update?: ServerUpdate
   /** it is restarting for an update, or about to: nothing is sent to it */
@@ -37,6 +39,8 @@ export interface ServerHalf {
   busy: boolean
   /** what kept the one asked for here from being done, if the server does not say it itself */
   error?: string
+  /** why it could not be asked for a newer version the last time */
+  lookFailed?: string
 }
 
 /** Both halves, as the windows show them. */
@@ -50,6 +54,9 @@ export interface Updates {
 
 /** What a restart would cut into: the owner decides. */
 export type RestartHold = 'sending' | 'unsaved' | 'draft'
+
+/** Only one of them is to be updated. */
+export type UpdateHalf = 'app' | 'server'
 
 export const releasePage = (version: string) => `https://github.com/wynn-dev/tasty-desk/releases/tag/v${version}`
 
@@ -74,10 +81,14 @@ export function serverNext({ app, server }: Updates): string | undefined {
 export function toUpdate(u: Updates): { app: boolean; server: boolean } {
   const s = u.server
   return {
-    app: u.app.step === 'ready' || (u.app.step === 'downloading' && !!u.app.next),
+    app: u.app.step === 'ready' || ((u.app.step === 'downloading' || u.app.step === 'idle') && !!u.app.next),
     server: !!s?.connected && s.able && s.may && !!s.update?.canUpdate && !!s.update.latest
   }
 }
+
+/** It could be updated from here, but whether it has anything newer is not known: it has not looked, or could not. */
+export const serverUnsure = (s?: ServerHalf) =>
+  !!s?.connected && s.able && s.may && s.update?.canUpdate !== false && !s.update?.latest && (!s.update || !!s.lookFailed || s.update.state === 'unknown' || s.update.state === 'failed')
 
 /** Trying again by itself does not help: a newer app is there, and it takes a hand. */
 const LASTING: readonly (UpdateFail | undefined)[] = ['place', 'rights', 'refused', 'kept']
@@ -105,7 +116,7 @@ export function updateWords(s: UpdateState): [is: string, next: string] {
     case 'never':
       return ['A development build.', 'It does not look for updates.']
     case 'idle':
-      return ['Not looked for a newer version yet.', '']
+      return s.next ? ['Available.', 'Not downloaded yet.'] : ['Not looked for a newer version yet.', '']
     case 'checking':
       return ['Looking for a newer version…', '']
     case 'current':
@@ -157,9 +168,13 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
     if (serverNext(u)) return { is: 'This version cannot update itself yet.', next: 'Run this once on the server’s computer, as the user whose service it is, and not while an order is being sent. After that it updates itself.', command: SERVER_BY_HAND }
     return { is: u.app.server ? 'Up to date.' : 'This version cannot update itself yet.' }
   }
+  if (!s.reads) return { is: 'This device lacks the read permission.', next: 'Grant it on the server, or update the server there.' }
+  if (s.lookFailed) return { is: 'Could not find out whether there is a newer version.', failed: true, next: `${s.lookFailed} Try again.` }
   if (!it) return { is: 'Asking…' }
   // `latest`: right after its restart it has not looked again
-  const back = it.last?.result === 'went_back' && it.last.to === (it.latest ?? it.last.to) ? it.last : undefined
+  const went = it.last?.result === 'went_back' && it.last.to === (it.latest ?? it.last.to) ? it.last : undefined
+  // a failure since then is what counts now; the server only repeating that one's reason is none
+  const back = went && it.state === 'failed' && !(went.reason && it.reason?.endsWith(went.reason)) ? undefined : went
   switch (it.state) {
     case 'current':
       return { is: 'Up to date.' }

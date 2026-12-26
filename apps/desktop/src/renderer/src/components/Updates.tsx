@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverWords, stuck, toUpdate, updateWords, type RestartHold } from '@shared/update'
+import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverUnsure, serverWords, stuck, toUpdate, updateWords, type RestartHold, type UpdateHalf } from '@shared/update'
 import { tasty } from '../api'
 import { updateOpenBox, useLock, useUpdates } from '../store/app'
 import { place } from './Alerts'
@@ -63,6 +63,8 @@ function UpdateBox() {
   const box = useRef<HTMLDivElement>(null)
   /** what a restart would cut into, once it was asked for */
   const [holds, setHolds] = useState<RestartHold[]>([])
+  /** what was pressed last: going on is with that */
+  const [pressed, setPressed] = useState<UpdateHalf>()
   const [err, setErr] = useState<string | null>(null)
   const close = () => updateOpenBox.set(false)
 
@@ -85,12 +87,13 @@ function UpdateBox() {
   if (!u) return null
 
   const { app, server } = u
-  const update = async (e: MouseEvent, appOnly = false) => {
+  const update = async (e: MouseEvent, only?: UpdateHalf) => {
     // a double-click must not answer the question that takes this button's place
     if (e.detail > 1) return
     setErr(null)
+    setPressed(only)
     try {
-      const open = await tasty.updateNow(holds, appOnly)
+      const open = await tasty.updateNow(holds, only)
       // all that is said now is accepted with the next press
       setHolds((had) => (open.length ? [...new Set([...had, ...open])] : []))
     } catch (e) {
@@ -102,8 +105,13 @@ function UpdateBox() {
   const can = toUpdate(u)
   const updating = u.both || !!server?.busy || !!server?.restarting
   const looking = app.step === 'checking' || app.step === 'downloading'
+  const unsure = serverUnsure(server)
   /** the server was tried: the app need not wait for it */
-  const alone = can.server && can.app && !!words?.failed
+  const alone = can.app && !!words?.failed && (can.server || unsure)
+  /** automatic updates are off, and the app was not asked for: nor need the server bring it */
+  const apart = can.app && app.step === 'idle' && (can.server || alone)
+  /** a press looks first, and that decides */
+  const depends = alone || apart || (can.server ? app.step === 'checking' || (app.step === 'failed' && !stuck(u)) : unsure)
   return (
     <div ref={box} className="alert-list update-box" role="dialog" aria-label="Updates" tabIndex={-1} style={place(document.querySelector('.update-btn'), 340)}>
       <h2>
@@ -144,24 +152,30 @@ function UpdateBox() {
           {err}
         </div>
       )}
-      {can.server && !updating ? (
-        <p className="update-note">{can.app ? 'Server and app restart for a moment.' : 'The server restarts for a moment.'} An order that is reviewed but not sent has to be reviewed again.</p>
-      ) : (
-        app.step === 'ready' && !updating && <p className="update-note">Tasty Desk restarts for a moment.</p>
+      {!updating && !holds.length && (can.server || (can.app && !looking)) && (
+        <p className="update-note">
+          {depends ? 'What is updated restarts for a moment.' : !can.server ? 'Tasty Desk restarts for a moment.' : can.app ? 'Server and app restart for a moment.' : 'The server restarts for a moment.'}
+          {(can.server || unsure) && ' An order that is reviewed but not sent has to be reviewed again.'}
+        </p>
       )}
       <div className="update-foot">
         {updating ? (
           <button disabled>Updating…</button>
-        ) : alone ? (
+        ) : holds.length ? (
+          <button className="primary" onClick={(e) => void update(e, pressed)}>
+            Restart anyway
+          </button>
+        ) : alone || apart ? (
           <>
-            <button onClick={(e) => void update(e)}>Try both again</button>
-            <button className="primary" onClick={(e) => void update(e, true)}>
-              {holds.length ? 'Restart anyway' : 'Update the app'}
+            {alone && <button onClick={(e) => void update(e)}>Try both again</button>}
+            {apart && <button onClick={(e) => void update(e, 'server')}>{alone ? 'Server only' : 'Update the server'}</button>}
+            <button className="primary" onClick={(e) => void update(e, alone ? 'app' : undefined)}>
+              {!alone ? 'Update both' : apart ? 'App only' : 'Update the app'}
             </button>
           </>
-        ) : can.server || app.step === 'ready' ? (
+        ) : can.server || (can.app && !looking) ? (
           <button className="primary" onClick={(e) => void update(e)}>
-            {holds.length ? 'Restart anyway' : can.server && can.app ? 'Update both' : 'Update'}
+            {can.server && can.app ? 'Update both' : 'Update'}
           </button>
         ) : (
           <button disabled={looking} onClick={() => tasty.checkUpdate()}>

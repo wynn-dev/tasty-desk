@@ -265,15 +265,17 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
     let start = 0
     let end = 0
     let at = -1
+    // Scrolled as far as it goes, nothing is under Close: zoomed out, the end is up to one pixel of the screen short.
+    const underClose = (p: { to: number }) => p.to - at > end + 1 && places[places.length - 1].to - at > end + 1 / devicePixelRatio
 
     const place = () => {
       at = el.scrollLeft
-      const under = places.map((p) => p.from - at < start - 2 || p.to - at > end + 1)
+      const under = places.map((p) => p.from - at < start - 2 || underClose(p))
       // none of them is where all fit: a toggle without a yes or no would flip it
       between.forEach((th, i) => th.classList.toggle('under', !!under[i]))
       table.dataset.under = under.flatMap((u, i) => (u ? [i + 2] : [])).join(' ')
       table.toggleAttribute('data-scrolled', at > 0)
-      const more = places.filter((p) => p.to - at > end + 1).length
+      const more = places.filter(underClose).length
       last.title = more ? `${more} more to the right: click to see ${more > 1 ? 'them' : 'it'}` : ''
       if (more) last.dataset.more = `${more}`
       else delete last.dataset.more
@@ -283,7 +285,7 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
       // to the fraction: rounded, a number could reach nearly 2 px under Close
       const symbol = heads[0].getBoundingClientRect().width
       const left = table.getBoundingClientRect().left
-      end = el.clientWidth - last.getBoundingClientRect().width
+      end = last.getBoundingClientRect().left - el.getBoundingClientRect().left
       places = between.map((th) => th.getBoundingClientRect()).map((r) => ({ from: r.left - left, to: r.right - left }))
       const over = table.offsetWidth > el.clientWidth
       const pinned = over && end - symbol >= Math.max(0, ...between.map((th) => th.offsetWidth))
@@ -303,7 +305,7 @@ function useSideways(box: RefObject<HTMLDivElement | null>, columns: readonly Po
       if (p) el.scrollLeft = Math.min(p.from - start, Math.max(p.to - end, el.scrollLeft))
     }
     const onMore = () => {
-      const next = places.find((p) => p.to - at > end + 1)
+      const next = places.find(underClose)
       // one wider than the room ends at Close, so that the next click goes on from there
       if (next) el.scrollLeft = Math.max(next.from - start, next.to - end)
     }

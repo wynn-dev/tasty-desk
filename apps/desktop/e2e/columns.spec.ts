@@ -229,6 +229,49 @@ test('in the smallest window Positions shows Open P/L, and says how many columns
   }
 })
 
+test('zoomed out, a click on how many columns there still are always ends with none left and the last one in view', async () => {
+  a = await launch()
+  const { app, page } = a
+  await expectConnected(page)
+  await expect(panel(page, 'positions').locator('tbody tr').first()).toBeVisible()
+  const win = await app.browserWindow(page)
+  const zoomTo = async (level: number) => {
+    await win.evaluate((w, level) => w.webContents.setZoomLevel(level), level)
+    await expect.poll(() => win.evaluate((w) => w.webContents.getZoomLevel())).toBe(level)
+  }
+  try {
+    for (const look of ['graphite', 'workstation', 'terminal', 'daylight'])
+      for (const steps of [2, 5]) {
+        await page.evaluate((l) => window.tasty.setLook(l as any), look)
+        await expect(page.locator('html')).toHaveAttribute('data-look', look)
+        await zoomTo(-steps / 2)
+        const wrong = await panel(page, 'positions').locator('.positions-list').evaluate(async (box) => {
+          const painted = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok))))
+          const wrong: string[] = []
+          for (let px = 160; px < 430; px += 12.3) {
+            box.closest<HTMLElement>('.panel')!.style.width = `${px}px`
+            box.scrollLeft = 0
+            await painted()
+            const heads = [...box.querySelectorAll<HTMLElement>('thead th')]
+            const [last, close] = heads.slice(-2)
+            for (let i = 0; i < heads.length && close.dataset.more; i++) {
+              close.click()
+              await painted()
+            }
+            const cell = box.querySelector('tbody tr:not(.group-row)')!.children[heads.length - 2]
+            const over = last.getBoundingClientRect().right - close.getBoundingClientRect().left
+            if (close.dataset.more || getComputedStyle(cell).visibility !== 'visible' || over > 2) wrong.push(`${px.toFixed(1)} px: +${close.dataset.more ?? 0}, ${over.toFixed(2)} px over`)
+          }
+          return wrong
+        })
+        expect(wrong, `${look}, ${steps} steps out`).toEqual([])
+      }
+  } finally {
+    // Chromium keeps the zoom for the next app that starts
+    await zoomTo(0)
+  }
+})
+
 test("the watchlist shows the chosen columns, says which have no room, and a click still hits what is drawn", async () => {
   a = await launch()
   const { page } = a

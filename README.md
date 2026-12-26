@@ -63,10 +63,12 @@ Every command takes `--config <dir>`. The default is `~/.config/tdsrv` on Linux 
 Run `init` once. For another device to connect, use one of the `init` commands in step 2 **instead** of the loopback example below. For a system-wide Linux service, use the separate setup in step 3.
 
 ```bash
-tdsrv init --env production --read-only  # or sandbox, or simulator (no account needed)
-tdsrv login                          # prompts for the client secret and refresh token, never echoes them
-tdsrv doctor                         # checks files, TLS, tastytrade reachability and your clock
+tdsrv init --env production --read-only
+tdsrv login
+tdsrv doctor
 ```
+
+For the sandbox, replace `production` with `sandbox`. `tdsrv login` asks for the client secret and refresh token without displaying them. `tdsrv doctor` checks your files, TLS, the connection to tastytrade and your clock.
 
 To get the tastytrade credentials: on my.tastytrade.com go to **Manage → My Profile → API → OAuth Applications**, create an app with scopes `read` and `trade`, and save the client secret. Then **Manage → Create Grant** gives you a refresh token. `tdsrv login` checks them by refreshing a token before it saves anything. Non-interactive: `tdsrv login --secret-file F --refresh-file F`.
 
@@ -94,10 +96,9 @@ tdsrv init --env production --read-only --host 100.101.102.103 --allow-private-h
 
 Tailscale encrypts traffic between your devices, so HTTP over the tailnet is fine. On a plain LAN anyone on the network can read the traffic; prefer TLS there (option B with a self-signed certificate works on a LAN too).
 
-**B. Public, with TLS.** Either let `tdsrv` terminate TLS:
+**B. Public, with TLS.** To let `tdsrv` terminate TLS, use a certificate from your CA, Let's Encrypt or `tailscale cert`, or make a self-signed one with the first command below.
 
 ```bash
-# a certificate from your CA, Let's Encrypt, or `tailscale cert`; or a self-signed one:
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
   -keyout key.pem -out cert.pem -subj /CN=desk.example.com -addext "subjectAltName=DNS:desk.example.com"
 chmod 600 key.pem
@@ -128,11 +129,13 @@ Anything else (0.0.0.0 or a public address without TLS) needs `--insecure`, and 
 Run `tdsrv start --read-only` in the foreground (Ctrl-C to stop), or install a background service, not both. On Linux, use systemd 240 or newer. To start a user service at boot and keep it running after logout, run `sudo loginctl enable-linger "$USER"`.
 
 ```bash
-tdsrv service install -- --read-only # systemd user unit (Linux) or launchd agent (macOS)
+tdsrv service install -- --read-only
 tdsrv service status
-tdsrv status                         # effective mode, URL and device count
-tdsrv service logs                   # follow logs; Ctrl-C to exit
+tdsrv status
+tdsrv service logs
 ```
+
+This installs a systemd user unit on Linux or a launchd agent on macOS. `tdsrv status` shows the effective mode, URL and device count. Press Ctrl-C to stop following the logs.
 
 Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
 
@@ -222,8 +225,12 @@ For this setup, use `sudo tdsrv service …` for service commands and run other 
 For a new device, choose the command for your setup. Add `--simulator` for a simulator running alongside the configured server.
 
 ```bash
-tdsrv pair                                  # read + preview (default)
-# Or for the system-wide Linux service
+tdsrv pair
+```
+
+For the system-wide Linux service, use this instead.
+
+```bash
 sudo -u tdsrv tdsrv pair --config /etc/tdsrv
 ```
 
@@ -235,11 +242,13 @@ On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair�
 
 ```bash
 tdsrv devices list
-tdsrv devices grant dev_8f3a… trade            # add permissions (applies to live connections at once); trade brings modify
+tdsrv devices grant dev_8f3a… trade
 tdsrv devices deny dev_8f3a… trade
-tdsrv devices revoke dev_8f3a…                  # its connections drop within half a second
-tdsrv devices trade-key-reset dev_8f3a…         # forget an iPhone's Face ID / Touch ID trade key; it cannot trade until it sets up a new one
+tdsrv devices revoke dev_8f3a…
+tdsrv devices trade-key-reset dev_8f3a…
 ```
+
+Permission changes apply to live connections at once. Revoking a device drops its connections within half a second. `trade-key-reset` forgets an iPhone’s Face ID or Touch ID trade key. The iPhone cannot trade until it sets up a new one.
 
 Revoking a device does not change the agent token. If the device was an `admin` it may have copied it, so `revoke` and the app's Agents dialog say so and offer a new one. It is never replaced unasked, because that also cuts off your own agents; without a prompt, add `--regenerate-agent-token`.
 
@@ -261,13 +270,9 @@ Download the signed and notarized `.dmg` from the [0.2.7 Mac release](https://gi
 
 On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of a commit on `origin/main` whose GitHub checks are green. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them. [RELEASE_NOTES.md](RELEASE_NOTES.md) is the text of the next release.
 
-**Sign every release.** Servers and Mac apps install only what the project's key signed. Create the release as a draft. When all its files and their `SHA256SUMS` are in one folder, run this on your own computer (never in GitHub Actions), with the key in `TDSRV_RELEASE_KEY_B64`:
+**Sign every release.** Servers and Mac apps install only what the project's key signed. Create the release as a draft. When all its files and their `SHA256SUMS` are in one folder, run this on your own computer (never in GitHub Actions), with the key in `TDSRV_RELEASE_KEY_B64`.
 
-```bash
-bun apps/server/scripts/sign-release.ts <folder> <version>    # puts the version into SHA256SUMS and writes SHA256SUMS.sig
-```
-
-Upload both with the other files, then publish. Changing a file afterwards means signing again. The Mac ZIPs keep the names `release-mac.sh` gives them.
+`bun apps/server/scripts/sign-release.ts <folder> <version>` puts the version into `SHA256SUMS` and writes `SHA256SUMS.sig`. Upload both with the other files, then publish. Changing a file afterwards means signing again. The Mac ZIPs keep the names `release-mac.sh` gives them.
 
 **Updates.** A notarized release looks for a newer one shortly after it starts and every four hours, and downloads it in the background. The status bar then shows **Update**, also when the server has something newer, which by itself waits for the weekend. It opens one place for both: what runs, what comes and how it stands. **Update both** has the server update itself first, waits until it is back, then installs the new app and restarts it; if the server goes back to its old version, the app stays as it is and can be updated alone. Tasty Desk never restarts by itself: a downloaded version is otherwise installed when you quit it. It asks first while an order is being sent or a ticket holds input that was not. If a newer version cannot be installed until you do something about it, **Update** says so and what to do. **Tasty Desk → Check for Updates…** looks at once, says what came of it, and has the setting that turns the app's looking by itself off. With it off, opening **Update** only shows what there is: the app is downloaded once you press **Update** or check from the menu, and the server can be updated without it. For a server that cannot update itself yet, it shows the command to run there.
 
@@ -385,15 +390,17 @@ Uses [pnpm](https://pnpm.io) (`corepack enable` picks the pinned version) and [B
 
 ```bash
 pnpm install
-pnpm typecheck        # every package
-pnpm test             # vitest (core, protocol, desktop) + bun test (server: unit and integration)
-pnpm test:e2e         # builds the app; each spec starts a simulator tdsrv and drives the app (Playwright)
-pnpm server start --simulator --config /tmp/tdsrv     # run the server from source (after `pnpm server init --config /tmp/tdsrv`)
-pnpm dev              # desktop with hot reload (set TASTY_DESK_PAIR=<link> to pair on start)
-pnpm server:build     # tdsrv binaries in apps/server/dist
-pnpm bench            # simulator load test (starts its own server)
-pnpm startup          # launch → first content, → live quotes, and wake → live, against a local simulator server
+pnpm typecheck
+pnpm test
+pnpm test:e2e
 ```
+
+`pnpm typecheck` checks every package. `pnpm test` runs Vitest and the server’s Bun unit and integration tests. `pnpm test:e2e` builds the desktop app and drives it with Playwright against simulator servers.
+
+- Run the server from source with `pnpm server start --simulator --config /tmp/tdsrv` after `pnpm server init --config /tmp/tdsrv`.
+- Start the desktop with hot reload using `pnpm dev`. Set `TASTY_DESK_PAIR=<link>` to pair on start.
+- Build the binaries in `apps/server/dist` with `pnpm server:build`.
+- `pnpm bench` runs a load test on its own simulator. `pnpm startup` measures time to first content and live quotes at launch, and time to live quotes after waking.
 
 ### Testing against a real account (read-only)
 
@@ -401,9 +408,11 @@ Two opt-in suites. Put the client secret and refresh token in two separate files
 
 ```bash
 export TASTY_LIVE_SECRET_FILE=/path/to/secret TASTY_LIVE_REFRESH_FILE=/path/to/refresh
-pnpm test:live        # core against the API: GETs, streaming, symbols, chains, order dry-runs
-pnpm test:e2e:live    # server logged in from those files, started with --read-only; the app only clicks Review
+pnpm test:live
+pnpm test:e2e:live
 ```
+
+`pnpm test:live` tests GETs, streaming, symbols, chains and order dry-runs against the API. `pnpm test:e2e:live` logs in from those files and starts the server with `--read-only`. The app only clicks Review.
 
 Neither can change your account. Both skip without the variables. Set `TASTY_LIVE_ENV=sandbox` for the sandbox.
 

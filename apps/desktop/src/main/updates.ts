@@ -210,7 +210,7 @@ export class Updater {
       await pipeline(createReadStream(zip), got)
       if (got.digest('hex') !== hash) throw new UpdateError('refused', 'changed file')
       // turned off meanwhile
-      if (!this.state.auto && !this.asked) return this.set({ step: 'idle', next: undefined })
+      if (!this.state.auto && !this.asked) return this.set({ step: 'idle', next: found.version })
       await this.d.stage(zip, found.version)
       this.set({ step: 'ready' })
     } catch (e) {

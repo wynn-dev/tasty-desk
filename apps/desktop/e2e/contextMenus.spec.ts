@@ -495,7 +495,13 @@ test('what a tab menu moves out goes back from its menu there, and what it close
   await expect(orders).toHaveCount(0)
   await expect(pop.getByRole('button', { name: 'Move back' })).toBeVisible()
   await pop.locator('.dv-tab').click({ button: 'right' })
-  await Promise.all([pop.waitForEvent('close'), item(pop, 'Move back').click()])
+  // Moving the last tab can close its window before Playwright gets the click's reply.
+  await Promise.all([
+    pop.waitForEvent('close'),
+    item(pop, 'Move back').click().catch((e) => {
+      if (!pop.isClosed()) throw e
+    })
+  ])
   await expect.poll(tabs).toEqual(before)
 
   await orders.click({ button: 'right' })

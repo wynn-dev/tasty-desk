@@ -134,6 +134,13 @@ function UpdateBox() {
         <Half name="Server" version={server.version} next={serverNext(u)}>
           <span className={words.failed ? 'update-failed' : 'update-is'}>{words.is}</span> {words.next}
           {serverNext(u) && serverNext(u) !== app.next && <WhatsNew version={serverNext(u)!} />}
+          {words.command === SERVER_BY_HAND && (
+            <div>
+              <a href="https://github.com/wynn-dev/tasty-desk#one-time-upgrade-for-a-user-service" target="_blank" rel="noreferrer">
+                If you use a custom config or data folder
+              </a>
+            </div>
+          )}
           {words.command && <Command key={words.command} text={words.command} />}
           {words.command === SERVER_BY_HAND && (
             <a href="https://github.com/wynn-dev/tasty-desk#3-run-it" target="_blank" rel="noreferrer">

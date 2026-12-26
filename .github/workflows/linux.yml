@@ -48,24 +48,21 @@ jobs:
           [[ $UNIT == success && $SERVER == success ]]
 
   screens:
-    name: e2e ${{ matrix.shard }}/3
+    name: e2e ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
       # Exercise the small display used by the macOS runner. Simulator only.
-      # Split by test, not by file, as on the Mac. The weights are each part's share of the
-      # tests, set so the parts take equally long: the slowest tests come first.
-      - env:
-          PWTEST_SHARD_WEIGHTS: '28:28:44'
-        run: xvfb-run -a -s "-screen 0 1024x704x24" pnpm --filter tasty-desk run test:e2e --retries=0 --fully-parallel --shard=${{ matrix.shard }}/3
+      # Deal tests round-robin across shards (e2e/shard.ts) so every part takes about the same time.
+      - run: xvfb-run -a -s "-screen 0 1024x704x24" pnpm --filter tasty-desk run test:e2e --retries=0 --fully-parallel --shard=${{ matrix.shard }}/4
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -75,7 +72,7 @@ jobs:
             apps/desktop/e2e-results
           retention-days: 7
 
-  # One result for the three parts above, under the name that branch checks and releases look for.
+  # One result for the parts above, under the name that branch checks and releases look for.
   e2e:
     name: e2e
     needs: screens

@@ -239,11 +239,24 @@ test('the usual size closes no more than is held, is not guessed for an unknown 
   }
 })
 
+/** AAPL sold elsewhere, and the account sure of what is left: the fill and the position are two reports, and the ticket drops a review for each of them. */
+async function sellElsewhere(page: Page, quantity: number) {
+  const { intent } = await placeOrder(page, { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action: 'Sell to Close' }] })
+  await expect
+    .poll(() =>
+      page.evaluate(async (id) => {
+        const { orders, positions } = await window.tasty.accountSnapshot()
+        return orders.find((o) => o.id === id)?.status === 'Filled' && !positions.find((p) => p.symbol === 'AAPL')?.stale
+      }, intent.broker?.orderId)
+    )
+    .toBe(true)
+}
+
 test('"all you hold" is true or not said, and a change of what is held is said before anything can be sent', async () => {
   const page = await open()
   const t = ticketOf(page)
   const notice = t.ticket.locator('.ticket-notice')
-  const sells = (quantity: number) => placeOrder(page, { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action: 'Sell to Close' }] })
+  const sells = (quantity: number) => sellElsewhere(page, quantity)
   const sent = () => page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.dispatch !== undefined).length)
   await pick(t, 'MSFT')
   await send(t, '250', '2')
@@ -298,7 +311,7 @@ test('an edit of the ticket is not said to be a change of the position, and a no
   const page = await open()
   const t = ticketOf(page)
   const notice = t.ticket.locator('.ticket-notice')
-  const sells = (quantity: number) => placeOrder(page, { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action: 'Sell to Close' }] })
+  const sells = (quantity: number) => sellElsewhere(page, quantity)
   const review = async () => {
     await t.price.fill('900')
     await t.review.click()

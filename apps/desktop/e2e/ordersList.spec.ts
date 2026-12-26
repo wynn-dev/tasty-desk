@@ -277,6 +277,34 @@ test('Orders: what is found says how many, its cancel button covers those orders
   phone.close()
 })
 
+test('Orders: an order that is no longer found while the list is in use can still be cancelled, until the list is left', async () => {
+  const { page, orders } = await open()
+  const [aapl, amd] = await place(page, [buy('AAPL', 10), buy('AMD', 11)])
+  await find(orders).fill('a')
+  await expect.poll(() => keys(orders)).toEqual([amd, aapl])
+  const cancel = row(orders, aapl!).getByRole('button', { name: 'Cancel', exact: true })
+  await cancel.hover()
+  const at = (await cancel.boundingBox())!
+  // "a" now names exactly this one, and AMD is gone from every list
+  const agilent = await phonePlaces(buy('A', 12))
+  await a.app.evaluate((_e, id) => void ((globalThis as any).__gone = id), amd)
+  await churn((orders) => orders.filter((o) => o.id !== (globalThis as any).__gone))
+  await expect.poll(() => keys(orders)).toEqual([amd, aapl, agilent])
+  await expect(orders.locator('.found')).toHaveText('1 of 2')
+  await expect(row(orders, amd!)).toHaveClass(/dim/)
+  await expect(row(orders, amd!)).toContainText('No longer listed')
+  await expect(row(orders, amd!).getByRole('button')).toHaveCount(0)
+  await expect(row(orders, aapl!)).not.toHaveClass(/dim/)
+  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog.locator('.cancel-list')).toContainText(`#${aapl}`)
+  await dialog.getByRole('button', { name: 'Keep' }).click()
+  await page.mouse.move(5, 5)
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await expect.poll(() => keys(orders)).toEqual([agilent])
+  expect(await sent(page)).toEqual([])
+})
+
 test('Orders: a search that finds one order of a bracket cancels that one and not the bracket', async () => {
   const { page, orders } = await open()
   await page.evaluate(async (accountNumber) => {

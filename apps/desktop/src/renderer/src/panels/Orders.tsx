@@ -737,16 +737,19 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const isLinked = (o: Order) => !!linked && (o.underlying === linked.symbol || (linked.instrumentType === 'Future' && o.underlying === linked.underlying) || legSymbols(o).includes(linked.symbol))
   /** the row the arrow keys are on: the last one pressed or gone to */
   const [current, setCurrent] = useState<string>()
+  /** the row a key is about: the one the focus is in, as on its Cancel, or else the marked one */
+  const meant = (focus: Element) => focus.closest<HTMLTableRowElement>('tr[data-key]') ?? list.current!.querySelector<HTMLTableRowElement>('tr.current')
   /** ↑ and ↓ go to the row above or below, for its menu, and show its symbol in the linked panels. No key here cancels or sends. */
   const onKey = (e: React.KeyboardEvent) => {
     if ((e.target as Element).closest('input, .frozen-change-row')) return
     if (e.key === 'Escape' && find) return setFind('')
-    if (copyRowKey(e, list.current!.querySelector<HTMLTableRowElement>('tr.current'))) return
+    const on = meant(e.target as Element)
+    if (copyRowKey(e, on)) return
     if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     if (!keys.length) return
     e.preventDefault()
     const down = e.key === 'ArrowDown'
-    const from = keys.indexOf(current ?? '')
+    const from = keys.indexOf(on?.dataset.key ?? '')
     const at = from >= 0 ? from : keys.findIndex((k) => isLinked(rows.get(k)!))
     const to = at < 0 ? (down ? 0 : keys.length - 1) : Math.min(keys.length - 1, Math.max(0, at + (down ? 1 : -1)))
     const box = list.current!
@@ -761,15 +764,16 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     const { underlying } = rows.get(keys[to])!
     if (params.link !== 'none' && underlying !== linked?.symbol) linkTo(params.link, underlying)
   }
-  // The menu key is for the row the arrows are on: the list keeps the focus, as a row can go.
+  // The menu key is for the row the arrows are on, also from a heading: the list keeps the focus, as a row can go.
   useLayoutEffect(() => {
     const box = list.current
     if (!box) return
     const row = current === undefined ? null : box.querySelector(`[data-key="${CSS.escape(current)}"]`)
-    menuPlace(box, row ?? box, () => {
-      const r = row?.getBoundingClientRect()
-      return r && { x: r.left + 12, y: r.bottom - 4 }
-    })
+    for (const el of [box, ...box.querySelectorAll('th button')])
+      menuPlace(el, row ?? el, () => {
+        const r = row?.getBoundingClientRect()
+        return r && { x: r.left + 12, y: r.bottom - 4 }
+      })
   })
 
   useLayoutEffect(() => {

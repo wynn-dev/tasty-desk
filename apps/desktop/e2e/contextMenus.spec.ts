@@ -333,13 +333,41 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   await expect(menu(page)).toHaveCount(0)
 
   // without a menu, the row marked by the arrows
+  const third = await place(page, 'NVDA', 3.5)
+  await expect(row(page, third)).toBeVisible()
+  const orders = panel(page, 'orders')
+  const at = (n: number) => orders.locator('tr[data-key]').nth(n)
+  const numberOf = async (tr: Locator) => (await tr.locator('.sym .muted').first().innerText()).trim()
+  const cancelOf = (n: number) => at(n).getByRole('button', { name: 'Cancel', exact: true })
+  await orders.locator('.orders-list').focus()
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp')
+  await expect(at(0)).toHaveClass(/current/)
+  const numbers = [await numberOf(at(0)), await numberOf(at(1)), await numberOf(at(2))]
   await a.app.evaluate(({ clipboard }) => clipboard.clear())
-  await panel(page, 'orders').locator('.orders-list').focus()
-  await page.keyboard.press('ArrowDown')
-  const marked = (await panel(page, 'orders').locator('tr.current .sym .muted').first().innerText()).trim()
   await page.keyboard.press('Meta+c')
-  await expect.poll(copied).toContain(`\t${marked} Buy to Open 1 `)
+  await expect.poll(copied).toContain(`\t${numbers[0]} Buy to Open 1 `)
   expect((await copied()).split('\n')).toHaveLength(1)
+
+  // Tab goes on to the buttons of another order: then every key is about that one
+  for (let i = 0; i < 40 && !(await cancelOf(2).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press('Tab')
+  await expect(cancelOf(2)).toBeFocused()
+  await expect(at(0)).toHaveClass(/current/)
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toContain(`\t${numbers[2]} Buy to Open 1 `)
+  await page.keyboard.press('Shift+F10')
+  await expect(menu(page).locator('.ctx-title b')).toContainText(numbers[2])
+  await page.keyboard.press('Escape')
+  await expect(cancelOf(2)).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(orders.locator('tr.current')).toContainText(numbers[1])
+  // and on a heading about the marked one
+  await orders.locator('th button').first().focus()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toContain(`\t${numbers[1]} Buy to Open 1 `)
+  await page.keyboard.press('Shift+F10')
+  await expect(menu(page).locator('.ctx-title b')).toContainText(numbers[1])
+  await page.keyboard.press('Escape')
+  await expect(menu(page)).toHaveCount(0)
 
   // text fields: what they always could, and only what works now
   const qty = panel(page, 'ticket').getByLabel('Quantity')

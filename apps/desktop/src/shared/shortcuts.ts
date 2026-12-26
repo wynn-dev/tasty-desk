@@ -65,19 +65,22 @@ export const SHORTCUTS: ShortcutGroup[] = [
     ]
   },
   {
-    title: 'Orders',
+    title: 'Positions',
     rows: [
-      ['↑ ↓', 'Mark a row, for its menu'],
-      ['⌘C', 'Copy the marked row'],
-      ['↩', 'Review a changed price'],
-      ['esc', 'Leave the price as it was']
+      ['⌘F', 'Find a position'],
+      ['↑ ↓', 'Pick a row, also for its menu'],
+      ['← →', 'Fold or open an underlying'],
+      ['⌘C', 'Copy the marked row']
     ]
   },
   {
-    title: 'Positions',
+    title: 'Orders',
     rows: [
-      ['↑ ↓', 'Mark a row, for its menu'],
-      ['⌘C', 'Copy the marked row']
+      ['⌘F', 'Find orders'],
+      ['↑ ↓', 'Pick a row, also for its menu, or step a changed price'],
+      ['⌘C', 'Copy the marked row'],
+      ['↩', 'Review a changed price'],
+      ['esc', 'Leave the price as it was']
     ]
   },
   {

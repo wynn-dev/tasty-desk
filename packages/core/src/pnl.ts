@@ -41,11 +41,12 @@ function openedToday(p: Position, now: number): boolean | undefined {
 
 /**
  * The mark is the middle of the quote, else its last trade or only side, else
- * the previous close. With none of them the position has no value to count.
+ * the previous close. With none of them the position has no value to count, nor
+ * has one whose contract is not looked up yet: its price can't be asked for.
  */
 export function positionPnl(p: Position, q: Quote | undefined, now = Date.now()) {
   const close = p.closePrice || undefined
-  const mark = quoteMid(q) ?? close
+  const mark = quoteMid(q) ?? (p.streamerSymbol ? close : undefined)
   if (mark === undefined || p.multiplier === undefined) return { mark, open: undefined, openPct: undefined, day: undefined, value: undefined }
   const k = p.quantity * p.multiplier
   const today = openedToday(p, now)

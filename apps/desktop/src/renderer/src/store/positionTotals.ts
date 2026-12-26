@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { nameOf } from '@shared/symbols'
 import type { AccountSnapshot, Position } from '@shared/types'
 import { closedToday, positionPnl } from '@tasty-desk/core/pnl'
+import { waitingFor } from '../format'
 import { getQuote, isLiveQuote, useQuoteSubscriptions, useThrottledQuotes } from './quotes'
 
 /** `waiting` says which prices are not live: until they are, the sum has older ones in it and must not look current. */
@@ -21,8 +22,7 @@ export function positionTotals(positions: Position[], closed?: AccountSnapshot['
     else if (r.day === undefined) old.push(`${nameOf(p.symbol, p.instrumentType)} (day P/L)`)
   }
   if (!known) old.push('positions closed today (day P/L)')
-  const waiting = old.length ? `Not current: waiting for the price of ${old.slice(0, 3).join(', ')}${old.length > 3 ? ` and ${old.length - 3} more` : ''}` : undefined
-  return { day, open, waiting }
+  return { day, open, waiting: waitingFor(old) }
 }
 
 /**

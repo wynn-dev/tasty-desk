@@ -91,6 +91,9 @@ export function fmtQty(v: number): string {
   return fmtFixed(v, 8).replace(/\.?0+$/, '')
 }
 
+/** What a sum says that is not current, by what it waits for. */
+export const waitingFor = (old: readonly string[]) => (old.length ? `Not current: waiting for the price of ${old.slice(0, 3).join(', ')}${old.length > 3 ? ` and ${old.length - 3} more` : ''}` : undefined)
+
 export const signClass = (v: number | undefined) => (v === undefined || !Number.isFinite(v) || v === 0 ? '' : v > 0 ? 'up' : 'down')
 
 const etTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })

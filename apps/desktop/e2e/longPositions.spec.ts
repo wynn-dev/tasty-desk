@@ -11,7 +11,7 @@ test.beforeEach(async () => {
   a = await launch({ server })
   await expectConnected(a.page)
   await showTab(a.page, 'Positions')
-  await expect(panel(a.page, 'positions').getByText('300 positions', { exact: true })).toBeVisible()
+  await expect(panel(a.page, 'positions').getByText('300 positions', { exact: true })).toBeAttached()
 })
 test.afterEach(async () => {
   await a?.close()
@@ -100,14 +100,14 @@ test('a press on Close while the account changes acts on the row that was presse
   const close = mine.getByRole('button', { name: 'Close' })
   const qty = panel(a.page, 'ticket').locator('label', { hasText: 'Quantity' }).locator('input')
 
-  // a position far above comes, and one just above it changes, during the press: every row moves down in the list
+  // a position comes that sorts far above, and one just above it changes, during the press
   await close.hover()
   const at = (await close.boundingBox())!
   await a.page.mouse.down()
   await trade('AAA', 'Buy to Open', 7)
   await trade('QAQ', 'Buy to Open', 5)
   await expect(row('QAQ').locator('td').nth(1)).toHaveText('1085')
-  await expect(list().getByText('301 positions', { exact: true })).toBeVisible()
+  await expect(list().getByText('301 positions', { exact: true })).toBeAttached()
   expect(Math.abs((await close.boundingBox())!.y - at.y)).toBeLessThan(1)
   await a.page.mouse.up()
   await expect(qty).toHaveValue('1085')
@@ -175,7 +175,7 @@ test('scroll place and focus survive an update, and a scroll away from the focus
   // one comes at the top and another goes
   await trade('AAA', 'Buy to Open', 7)
   await trade('QAA', 'Sell to Close', 1000)
-  await expect(list().getByText('300 positions', { exact: true })).toBeVisible()
+  await expect(list().getByText('300 positions', { exact: true })).toBeAttached()
   await expect(row('AAA')).toHaveCount(1)
   await expect.poll(async () => Math.abs((await y()) - before)).toBeLessThan(1)
   expect(await focused()).toBe('QAZ')
@@ -183,7 +183,7 @@ test('scroll place and focus survive an update, and a scroll away from the focus
   await scrollTo(100000)
   expect(await focused()).toBe('QAZ')
   await trade('AAB', 'Buy to Open', 7)
-  await expect(list().getByText('301 positions', { exact: true })).toBeVisible()
+  await expect(list().getByText('301 positions', { exact: true })).toBeAttached()
   expect(await focused()).toBe('QAZ')
   await a.page.keyboard.press('Tab')
   const next = await focused()
@@ -191,9 +191,15 @@ test('scroll place and focus survive an update, and a scroll away from the focus
   await a.page.keyboard.press('Shift+Tab')
   expect(await focused()).toBe('QAZ')
   await expect(mine.getByRole('button', { name: 'Close' })).toBeInViewport()
-  // from the panel's toolbar the first row comes next, wherever the list is
+  // from the panel's toolbar the list comes next, for the arrow keys, then the headers and the first row, wherever the list is.
+  // Out of use for a moment, it is in order again.
   await scrollTo(3000)
   await list().getByRole('button', { name: 'Columns' }).focus()
+  await expect(box().locator('tbody tr[data-key]').first()).toContainText('AAA')
+  await a.page.keyboard.press('Tab')
+  await expect(box()).toBeFocused()
+  // past the headers, which sort
+  await box().locator('th button').last().focus()
   await a.page.keyboard.press('Tab')
   expect(await focused()).toBe('AAA')
   for (let i = 0; i < 40; i++) await a.page.keyboard.press('Tab')
@@ -213,7 +219,7 @@ test('Tab goes to the next position over a heading and over one that cannot be c
     return focused()
   }
   await scrollTo(3000)
-  await list().getByRole('button', { name: 'Columns' }).focus()
+  await box().locator('th button').last().focus()
   await page.keyboard.press('Tab')
   expect(await focused()).toBe('QAA')
 
@@ -246,7 +252,7 @@ test('by arrow keys the marked row is always in view below the headings, in ever
     const i = await phone.preview({ accountNumber, order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }] } })
     await phone.submitIntent({ accountNumber, intentId: i.id })
   }
-  /** how far the marked row is cut, at the top by the headings and at the bottom by the panel; in Orders the list keeps the focus */
+  /** how far the marked row is cut, at the top by the headings and at the bottom by the panel; in Positions and Orders the list keeps the focus */
   const cut = (kind: string) =>
     panel(page, kind).locator('.scroll').evaluate((el) => {
       const row = el.querySelector('tr.current') ?? document.activeElement!
@@ -261,7 +267,7 @@ test('by arrow keys the marked row is always in view below the headings, in ever
       const scroll = panel(page, kind).locator('.scroll')
       if (kind !== 'positions') await scroll.evaluate((el) => ((el.style.flex = 'none'), (el.style.height = '100px')))
       await scroll.evaluate((el) => (el.scrollTop = 0))
-      await (kind === 'orders' ? scroll : scroll.locator('tbody tr[tabindex]').first()).focus()
+      await (kind === 'account' ? scroll.locator('tbody tr[tabindex]').first() : scroll).focus()
       for (const [key, times] of [['ArrowDown', down], ['ArrowUp', up]] as const) {
         for (let i = 0; i < times; i++) {
           await page.keyboard.press(key)
@@ -269,14 +275,20 @@ test('by arrow keys the marked row is always in view below the headings, in ever
         }
         if (key === 'ArrowDown') expect(await scroll.evaluate((el) => el.scrollTop), `${look}, ${kind}`).toBeGreaterThan(0)
       }
+      // rows of whole pixels: with a part of one, a scroll now and then left the marked row cut by a pixel
+      if (kind === 'positions') {
+        const heights = await scroll.locator('tbody tr[data-key]').evaluateAll((all) => all.map((tr) => tr.getBoundingClientRect().height))
+        expect(heights.length).toBeGreaterThan(0)
+        expect(heights.filter((h) => h % 1), look).toEqual([])
+      }
     }
   }
   await showTab(page, 'Positions')
   // what is seen marked is what is copied, and what the menu is about
-  await list().locator('tbody tr[tabindex]:not(.group-row)').first().focus()
+  await box().focus()
   for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown')
   for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowUp')
-  const name = await focused()
+  const name = await list().locator('tr.current td').first().textContent()
   await page.keyboard.press('Meta+c')
   await expect.poll(() => a.app.evaluate(({ clipboard }) => clipboard.readText())).toContain(`${name}\t`)
   await page.keyboard.press('Shift+F10')

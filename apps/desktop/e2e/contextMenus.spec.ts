@@ -1182,12 +1182,16 @@ test('by keyboard: the picked row of the watchlist and the row of a position hav
 
   await panel(page, 'positions').getByRole('button', { name: 'Columns' }).focus()
   await page.keyboard.press('Tab')
+  await expect(panel(page, 'positions').locator('.positions-list')).toBeFocused()
+  // to the first row, a future, and one down
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp')
   await page.keyboard.press('ArrowDown')
-  await expect(heldRow(page, 'AAPL')).toBeFocused()
+  await expect(heldRow(page, 'AAPL')).toHaveClass(/current/)
   await page.keyboard.press('Meta+c')
   await expect.poll(copied).toMatch(/^AAPL\t100\t/)
   await page.keyboard.press('Shift+F10')
   await expect(title).toHaveText('AAPL')
   await page.keyboard.press('Escape')
-  await expect(heldRow(page, 'AAPL')).toBeFocused()
+  await expect(heldRow(page, 'AAPL')).toHaveClass(/current/)
+  await expect(panel(page, 'positions').locator('.positions-list')).toBeFocused()
 })

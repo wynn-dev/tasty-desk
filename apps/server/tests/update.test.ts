@@ -563,6 +563,29 @@ describe('the way in and the way back', () => {
     expect(open()).toEqual(['before'])
   })
 
+  it('stays stopped when the stop comes before the server is started, in the trial and on the way back', () => {
+    for (const sh of [['sh'], ['bash', '--posix']]) {
+      const { f, open, run, swap } = setup()
+      writeFileSync(f.next, `#!/bin/sh\nexec sleep 20\n`, { mode: 0o755 })
+      swap()
+      const bin = folder()
+      writeFileSync(join(bin, 'sync'), '#!/bin/sh\nkill -TERM "$PPID"\n', { mode: 0o755 })
+      const stopped = () => {
+        const at = performance.now()
+        const p = Bun.spawnSync([...sh, f.run, 'start'], { env: { PATH: `${bin}:${process.env.PATH}` }, stdio: ['ignore', 'ignore', 'ignore'] })
+        expect(performance.now() - at).toBeLessThan(5000)
+        return [p.signalCode ?? null, p.exitCode]
+      }
+      expect(stopped()).toEqual([null, 0])
+      expect(existsSync(f.started)).toBe(true)
+      expect(stopped()).toEqual([null, 0])
+      // Neither version was left running or started by itself.
+      expect(existsSync(join(f.dir, 'started'))).toBe(false)
+      expect(run()).toStartWith('old')
+      expect(open()).toEqual(['before'])
+    }
+  }, 25_000)
+
   it('a power loss on the way back: it goes on where it was', () => {
     // Before the database, after it, and after the program.
     for (const done of [0, 1, 2]) {

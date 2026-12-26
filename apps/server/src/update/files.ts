@@ -50,20 +50,30 @@ export function runScript(dir: string): string {
 # After an update the new version has one start to show that it works, in which
 # it lets nobody in. If it is started again before it did, the version and the
 # database from before the update are put back.
+
+# Stopped on purpose it ends without an error, so that it stays stopped.
+# launchd kills only this script when a stop takes 5 seconds. A server that
+# hangs would live on, and keep every later one from starting.
+stop= pid=
+stop_server() {
+  kill -TERM $pid
+  ( sleep ${STOP_SECONDS}; kill -9 $pid 2>/dev/null ) &
+}
+trap 'stop=1; [ -z "$pid" ] || stop_server' TERM INT HUP
+
 cd ${sh(dir)} || exit 1
 if [ -e trial ]; then
   if [ ! -e trial.started ] && touch trial.started; then
     sync
+    [ -z "$stop" ] || exit 0
     ${SERVICE_DIR_ENV}=${sh(dir)}
     export ${SERVICE_DIR_ENV}
     # Not in place of this script: ending without an error before it showed
     # that it works must also lead to another start.
     ./tdsrv "$@" &
     pid=$!
-    # launchd kills only this script when a stop takes 5 seconds. A server that
-    # hangs would live on, and keep every later one from starting.
-    stop=
-    trap 'stop=1; kill -TERM $pid; ( sleep ${STOP_SECONDS}; kill -9 $pid 2>/dev/null ) &' TERM INT HUP
+    # A stop from just before there was a server to pass it on to.
+    [ -z "$stop" ] || stop_server
     ( sleep ${TRIAL_SECONDS}; [ ! -e trial ] || kill -9 $pid ) &
     wait $pid
     code=$?
@@ -71,7 +81,6 @@ if [ -e trial ]; then
       wait $pid
       code=$?
     done
-    # Stopped on purpose, it stays stopped.
     [ -z "$stop" ] || exit 0
     [ ! -e trial ] || exit ${EXIT_RESTART}
     exit $code
@@ -90,6 +99,7 @@ if [ -e trial ]; then
     echo "Version $to did not show that it works. Version $from and its database are back."
   fi
 fi
+[ -z "$stop" ] || exit 0
 ${SERVICE_DIR_ENV}=${sh(dir)}
 export ${SERVICE_DIR_ENV}
 exec ./tdsrv "$@"

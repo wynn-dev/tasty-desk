@@ -43,7 +43,7 @@ export interface UpdateSource {
 export function updateSource(): UpdateSource | undefined {
   if (testHooksEnabled()) return process.env.TASTY_DESK_TEST_UPDATES ? JSON.parse(process.env.TASTY_DESK_TEST_UPDATES) : undefined
   if (!app.isPackaged || process.platform !== 'darwin') return undefined
-  return JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')).updates
+  return JSON.parse(readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8')).updates
 }
 
 /** 1.2.3 as numbers. Anything else, such as `edge` or 1.2.3-rc.1, is no finished version. */

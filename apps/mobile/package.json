@@ -1,6 +1,6 @@
 {
   "name": "@tasty-desk/mobile",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "type": "module",
   "description": "Tasty Desk for iPhone (One 3.18): thin client of the Tasty Desk server, laid out for the iPhone Duo",

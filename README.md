@@ -49,7 +49,7 @@ The repository is a pnpm workspace:
 
 ## Install the server
 
-Download `tdsrv` for your platform from the [0.2.6 server release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6). Check it against `SHA256SUMS`, put it on your `PATH` and make it executable. The release lists the library licences in `tdsrv-THIRD-PARTY-NOTICES.txt`.
+Download `tdsrv` for your platform from the [0.2.7 server release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.7). Check it against `SHA256SUMS`, put it on your `PATH` and make it executable. The release lists the library licences in `tdsrv-THIRD-PARTY-NOTICES.txt`.
 
 ```bash
 sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
@@ -136,7 +136,12 @@ tdsrv service logs                   # follow logs; Ctrl-C to exit
 
 Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
 
-**Upgrade to 0.2.6.** With server 0.2.4 or 0.2.5, you can update the apps or the server first. The new Mac menus, columns, sorting and order notices work with either server. Price alerts need server 0.2.6 and real-time prices. [Download the Mac app](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6) and update the [iPhone app](https://github.com/wynn-dev/tasty-desk/tree/v0.2.6/apps/mobile#release-testflight) in TestFlight. No new pairing or login is needed. Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. If the server doesn't update itself yet, verify the new download, repeat the `sudo install` command above and restart as shown below.
+**Upgrade to 0.2.7.** From 0.2.6, install the Mac app and server by hand once, in either order. [Download the Mac app](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.7) and replace your copy in Applications. Update the [iPhone app](https://github.com/wynn-dev/tasty-desk/tree/v0.2.7/apps/mobile#release-testflight) in TestFlight.
+
+Keep the same account, config and data folder. Skip login and pairing. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade.
+
+- **User service** — Run the [one-time upgrade](#one-time-upgrade-for-a-user-service). It restarts the server for you.
+- **System-wide or started by hand** — Verify the new download, repeat the `sudo install` command above and restart as shown below. Stop a foreground server before replacing it.
 
 | Setup | Restart | Checks before and after |
 | --- | --- | --- |
@@ -148,7 +153,7 @@ Look for the expected environment and folder, `server running` with a PID and `r
 
 Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock; a read-only switch set in an app stays on, and `init` says so. It leaves service flags alone, and says when it put the address, port or name back to the default.
 
-From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.6 server, nor a 0.2.6 app through a 0.2.0 server.
+From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.7 server, nor a 0.2.7 app through a 0.2.0 server.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`), `readOnly` and `autoUpdate`. Edit it and restart.
 
@@ -160,7 +165,11 @@ From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0,
 - `tdsrv version`, `tdsrv doctor` and the log say what the last update did, or why there can't be one and what to do.
 - A server in the foreground only says that there is a new version. A system-wide service belongs to root and doesn't update itself: `sudo tdsrv update && sudo tdsrv service restart`.
 
-**Once, for a user service from 0.2.6 or older.** Its program belongs to root, so it can't replace it. This moves the service to a program in your own data folder, with the settings and start flags it has, and makes `/usr/local/bin/tdsrv` a link to it. The `tdsrv` you have checks the download first: it must carry the project's signature and be a newer version. Run it as the user whose service it is, on Linux or a Mac, and not while an order is being sent:
+#### One-time upgrade for a user service
+
+For a service installed with `tdsrv service install` on 0.2.6 or earlier, run this as the user who runs the service. Wait until no order, change or cancel is being sent. You need Linux (x64 or arm64) or an Apple silicon Mac, the installed `tdsrv` on your `PATH`, `curl`, access to GitHub and `sudo` for the link in `/usr/local/bin`. For custom folders, see below before running it.
+
+The installed `tdsrv` checks the latest download’s signature, version and checksum. The new program goes in your data folder so it can update itself. The service restarts with the same settings and start flags. The last command replaces `/usr/local/bin/tdsrv` with a link to the new program.
 
 ```bash
 (
@@ -185,9 +194,11 @@ chmod +x $f && ./$f service install && test -x "$p" && sudo ln -sf "$p" /usr/loc
 )
 ```
 
-With a config or data folder of your own, end the block with `./$f service install --config <dir>` instead, and then run the `ln` command it prints.
+For a custom config or data folder, replace the line starting with `chmod` with `chmod +x $f && ./$f service install --config "/path/to/config"`. Use your existing config directory. Then run the `ln` command it prints.
 
-**Optional: system-wide Linux service.** On a fresh host, use a dedicated account instead of the user setup. Root manages the unit and config; the service account owns the key and data. This example starts a loopback simulator; add your network options to `init` if needed.
+#### Optional system-wide Linux service
+
+On a fresh host, use a dedicated account instead of the user setup. Root manages the unit and config; the service account owns the key and data. This example starts a loopback simulator; add your network options to `init` if needed.
 
 ```bash
 sudo useradd --system --user-group --home-dir /var/lib/tdsrv --shell /usr/sbin/nologin tdsrv
@@ -246,7 +257,7 @@ New devices get `read` and `preview`. `admin` does not imply `trade`. Giving a d
 
 ## Install the desktop app
 
-Download the signed and notarized `.dmg` from the [0.2.6 Mac release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6). Choose `arm64` for Apple silicon or `x64` for Intel.
+Download the signed and notarized `.dmg` from the [0.2.7 Mac release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.7). Choose `arm64` for Apple silicon or `x64` for Intel.
 
 On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of a commit on `origin/main` whose GitHub checks are green. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them. [RELEASE_NOTES.md](RELEASE_NOTES.md) is the text of the next release.
 

@@ -295,7 +295,7 @@ function bringUp(w: BrowserWindow | undefined, channel: string, payload?: unknow
   w.show()
   w.focus()
   if (process.platform === 'darwin') app.focus({ steal: true })
-  if (!lock.isLocked) w.webContents.send(channel, payload)
+  if (!lock.isLocked) windows.moveKeys(w, channel, payload)
 }
 
 /** The exits `i` lost, as shown everywhere. */
@@ -980,6 +980,7 @@ function registerIpc() {
   handle(IPC.newWindow, () => {
     windows.create(undefined, [{ component: 'watchlist' }])
   })
+  ipcMain.on(SEND.keysMoved, (e, move: unknown) => windows.keysMoved(e.sender.id, move))
   handle(IPC.showPanel, (e, kind: PanelKind, color: LinkColor) => windows.showPanel(e.sender.id, kind, color))
   ipcMain.on(SEND.edit, (e, what: unknown) => {
     if (what === 'cut' || what === 'copy' || what === 'paste') e.sender[what]()
@@ -1342,6 +1343,7 @@ function installTestHooks() {
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
     resume: () => powerMonitor.emit('resume'),
+    keysHeld: () => windows.keysHeld,
     staged: stagedInTests,
     news: { log: news.log, asked: () => news.asked, click: () => news.openMissed() }
   }
@@ -1438,7 +1440,7 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
-        { id: 'newWindow', label: 'New Window', accelerator: MENU_KEYS.newWindow, click: () => !lock.isLocked && windows.create(undefined, [{ component: 'watchlist' }]) },
+        { id: 'newWindow', label: 'New Window', accelerator: MENU_KEYS.newWindow, click: () => !lock.isLocked && windows.newWindow() },
         { id: 'reopen', label: 'Reopen Last Closed', accelerator: MENU_KEYS.reopen, click: () => !lock.isLocked && windows.reopen() },
         { type: 'separator' },
         { id: 'lock', label: 'Lock Tasty Desk', accelerator: MENU_KEYS.lock, click: () => !lock.isLocked && lock.lockNow('manual') },

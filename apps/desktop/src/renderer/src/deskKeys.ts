@@ -50,7 +50,8 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
 
   const type = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !/^[a-z/]$/i.test(e.key)) return
-    if (covered() || document.activeElement?.closest(FIELDS) || document.querySelector(MENUS)) return
+    // left for a panel that is on its way: the selected one is still the one before it
+    if (covered() || document.activeElement === dock || document.activeElement?.closest(FIELDS) || document.querySelector(MENUS)) return
     const panel = api.activePanel?.view.content.element
     const box = panel?.querySelector<HTMLInputElement>('.symbol-input input')
     if (box && !panel!.querySelector('[data-busy]')) typeInto(box)
@@ -78,10 +79,26 @@ const KEYS = '[tabindex="0"]:not(button, input, select, a), .ticket-body'
 /** the panel gone to whose rows are not there yet */
 let coming: MutationObserver | undefined
 
+/**
+ * Takes the keys from what has them, when what gets them is not there yet or in another window. The dock has them
+ * then, where no key does anything. Not nothing: a list that is drawn again takes the keys back from that.
+ */
+export function leave() {
+  coming?.disconnect()
+  // in a dialog it is the dialog itself, not one of its buttons
+  if (covered()) return document.activeElement?.closest<HTMLElement>('.modal')?.focus({ preventScroll: true })
+  const dock = document.querySelector<HTMLElement>('.dock')!
+  dock.tabIndex = -1
+  dock.focus({ preventScroll: true })
+  // also once the window itself is left: back in it, the keys are those of the selected panel
+  dock.addEventListener('blur', () => dock.removeAttribute('tabindex'), { once: true })
+}
+
 /** Selects a panel and gives it the keys. Its rows take them as soon as they are there, unless the keys went anywhere else by then. */
-function goTo(api: DockviewApi, panel: Panel) {
+export function goTo(api: DockviewApi, panel: Panel) {
   coming?.disconnect()
   panel.api.setActive()
+  if (covered()) return
   const content = panel.view.content.element
   if (content.contains(document.activeElement)) return
   // while there are no rows: what of the dock a click on an empty panel focuses
@@ -127,24 +144,33 @@ function takeQuantity(ticket: Panel, tries = 20) {
 
 /** Does what the menu asks. `add` puts a new panel of a kind on the desk. */
 export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'shortcuts' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
+  if (c.do === 'leave') return leave()
   if (covered()) return
+  /** Another window is asked for what this one does not have. However long that takes, no key goes to what had them here. */
+  const elsewhere = (kind: PanelKind) => {
+    leave()
+    return tasty.askOtherWindow(kind, c)
+  }
   if (c.do === 'closeTab') {
     const panel = api.activePanel ?? api.groups[0]?.activePanel
     if (panel && api.panels.length > 1) return panel.api.close()
     tasty.saveLayout(api.toJSON())
+    leave()
     return window.close()
   }
   if (c.do === 'quantity') {
     const ticket = ticketFor(api)
-    if (!ticket && (await tasty.askOtherWindow('ticket', c))) return
+    if (!ticket && (await elsewhere('ticket'))) return
     const to = ticket ?? add('ticket')
     to.api.setActive()
+    // its quantity can take a moment
+    if (!to.view.content.element.contains(document.activeElement)) leave()
     return takeQuantity(to)
   }
   const all = api.panels.filter((p) => kindOf(p) === c.kind)
   // The next of its kind when one is selected already; else one that is in sight.
   const at = all.indexOf(api.activePanel!)
   const to = at >= 0 ? all[(at + 1) % all.length] : (all.find((p) => p.api.isVisible) ?? all[0])
-  if (!to && (await tasty.askOtherWindow(c.kind, c))) return
+  if (!to && (await elsewhere(c.kind))) return
   goTo(api, to ?? add(c.kind))
 }

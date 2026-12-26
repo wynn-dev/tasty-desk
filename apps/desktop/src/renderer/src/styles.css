@@ -321,6 +321,11 @@ textarea {
   opacity: 0.7;
 }
 
+/* has the keys only while they are on their way to a panel or another window */
+.dock:focus {
+  outline: none;
+}
+
 .dv-actions {
   display: flex;
   align-items: center;

@@ -29,6 +29,9 @@ export const MENU_KEYS = {
   shortcuts: 'CmdOrCtrl+/'
 }
 
+/** The shortcuts after which the keyboard is somewhere else: in another panel, window or dialog. */
+export const MOVING_KEYS = new Set([...PANEL_KEYS.map((_, i) => `CmdOrCtrl+${i + 1}`), ...Object.values(MENU_KEYS).filter((k) => k !== MENU_KEYS.undo && k !== MENU_KEYS.redo)])
+
 /** A menu's shortcut as the Mac writes it: Shift+CmdOrCtrl+T is ⇧⌘T. */
 export const keyText = (accelerator: string) => accelerator.replace('Shift+', '⇧').replace('CmdOrCtrl+', '⌘')
 

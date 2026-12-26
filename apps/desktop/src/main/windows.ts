@@ -1,8 +1,9 @@
-import { BrowserWindow, screen, shell, type BaseWindow, type Rectangle } from 'electron'
+import { BrowserWindow, screen, shell, type BaseWindow, type Input, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
 import { EVT } from '@shared/ipc'
 import { LOOK_ARG, lookOf } from '@shared/looks'
+import { MOVING_KEYS } from '@shared/shortcuts'
 import type { LinkColor, PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
 import { store, type Closed, type LayoutProfile, type WindowRecord } from './settings'
@@ -70,6 +71,17 @@ const STEP = 32
 /** Docking, undocking and waking up change the screens in several steps. They have settled once nothing changed for this long. */
 const SCREENS_SETTLE_MS = 1000
 
+/** How often a window that has not said that its keyboard has moved is asked again. */
+const ASK_KEYS_MS = 250
+
+/** This key is one of the menu's that move the keyboard. */
+function movesKeys(i: Input): boolean {
+  const [mod, other] = process.platform === 'darwin' ? [i.meta, i.control] : [i.control, i.meta]
+  if (!mod || other || i.alt) return false
+  const key = /^Digit(\d)$/.exec(i.code)?.[1] ?? i.key.toUpperCase()
+  return MOVING_KEYS.has(`${i.shift ? 'Shift+' : ''}CmdOrCtrl+${key}`)
+}
+
 interface Managed {
   id: string
   win: BrowserWindow
@@ -82,6 +94,12 @@ interface Managed {
   seed?: PanelSeed[]
   /** its desk is there and takes commands */
   ready?: boolean
+  /** runs while its keyboard is on its way somewhere else and no key gets in: asks whether it is there */
+  moving?: NodeJS.Timeout
+  /** which move that is */
+  move?: number
+  /** its shortcut was pressed, and the menu has not done anything with it so far */
+  pressed?: boolean
   /** its last panel moved to another window: nothing to reopen */
   movedBack?: boolean
 }
@@ -92,6 +110,8 @@ export class WindowManager {
   private quitting = false
   private profileKey = displayKey()
   private counter = 0
+  /** counts the moves of the keyboard: only the answer to a window's last one counts */
+  private moves = 0
   private saveTimer: NodeJS.Timeout | null = null
   /** runs while the screens are changing: nothing is saved, as the system moves windows then */
   private screensSettling?: NodeJS.Timeout
@@ -220,7 +240,17 @@ export class WindowManager {
     win.on('minimize', syncVisibility)
     win.on('restore', syncVisibility)
     win.on('focus', syncVisibility)
-    win.webContents.on('did-navigate', () => { m.visible = undefined })
+    win.webContents.on('did-navigate', () => {
+      m.visible = undefined
+      // what had the keyboard is gone, and so is the answer
+      this.releaseKeys(m)
+    })
+    win.webContents.on('render-process-gone', () => this.releaseKeys(m))
+    // Main sees every key first. After a shortcut that moves the keyboard none goes on to what had it.
+    win.webContents.on('before-input-event', (e, input) => {
+      if (movesKeys(input)) return void (input.type === 'keyDown' && this.holdKeys(m, true))
+      if (m.moving) e.preventDefault()
+    })
 
     const { track } = m
     // A window tool sets a size in one step, which ends without `resized`. It is
@@ -244,6 +274,7 @@ export class WindowManager {
       win.on('leave-full-screen', syncFullScreen)
     }
     win.on('closed', () => {
+      this.releaseKeys(m)
       this.windows.delete(id)
       this.byWebContents.delete(wcId)
       // A window the user closes is gone from the layout; on quit we keep everything.
@@ -319,9 +350,58 @@ export class WindowManager {
     if (m && this.windows.size > 1) m.win.close()
   }
 
+  /**
+   * Keeps every key out of a window until the page has answered. The order in which a message and a key get
+   * to a page is not certain, and a key that comes first could send the order in the ticket just left. Keys
+   * pressed meanwhile are dropped. It ends with the page's answer, which a busy page gives once it has caught
+   * up and one the shortcut did nothing in gives too, or with the page itself.
+   */
+  private holdKeys(m: Managed, pressed = false): number {
+    this.releaseKeys(m)
+    m.pressed = pressed
+    const move = (m.move = ++this.moves)
+    m.moving = setInterval(() => m.win.webContents.send(EVT.keysMoved, move), ASK_KEYS_MS)
+    return move
+  }
+
+  private releaseKeys(m: Managed) {
+    clearInterval(m.moving)
+    m.moving = undefined
+  }
+
+  keysMoved(webContentsId: number, move: unknown) {
+    const m = this.byWebContents.get(webContentsId)
+    if (!m || m.move !== move) return
+    if (!m.pressed) return this.releaseKeys(m)
+    // The page gets the shortcut first and only then the menu, which can still be about to act on it.
+    setTimeout(() => m.move === move && this.releaseKeys(m), ASK_KEYS_MS)
+  }
+
+  get keysHeld() {
+    return [...this.windows.values()].some((m) => m.moving)
+  }
+
+  /** Sends a window something that moves its keyboard: no key gets in before that is done. */
+  moveKeys(w: BrowserWindow, channel: string, payload?: unknown) {
+    w.webContents.send(channel, payload)
+    const m = this.byWebContents.get(w.webContents.id)
+    if (m) w.webContents.send(EVT.keysMoved, this.holdKeys(m))
+  }
+
   sendToFocused(channel: string, payload: unknown) {
     const w = BrowserWindow.getFocusedWindow() ?? this.all()[0]
-    w?.webContents.send(channel, payload)
+    if (w) this.moveKeys(w, channel, payload)
+  }
+
+  /** Another window comes to the front: until it has the keyboard, no key does anything in this one. */
+  private leaveFront(to?: BrowserWindow) {
+    const front = BrowserWindow.getFocusedWindow()
+    if (front && front !== to) this.moveKeys(front, EVT.desk, { do: 'leave' } satisfies DeskCommand)
+  }
+
+  newWindow() {
+    this.leaveFront()
+    this.create(undefined, [{ component: 'watchlist' }])
   }
 
   /** The window to show a panel of this kind in: `from` or else the one in front, unless only another has one. */
@@ -338,7 +418,7 @@ export class WindowManager {
 
   /** Only in the window in front: with none there, nothing closes unseen. */
   closeTab(front: BaseWindow | undefined) {
-    if (front instanceof BrowserWindow) front.webContents.send(EVT.desk, { do: 'closeTab' } satisfies DeskCommand)
+    if (front instanceof BrowserWindow) this.moveKeys(front, EVT.desk, { do: 'closeTab' } satisfies DeskCommand)
   }
 
   /** The window's desk has been drawn. */
@@ -380,9 +460,10 @@ export class WindowManager {
   }
 
   private show(m: Managed, command: DeskCommand) {
+    this.leaveFront(m.win)
     if (m.win.isMinimized()) m.win.restore()
     m.win.show()
-    m.win.webContents.send(EVT.desk, command)
+    this.moveKeys(m.win, EVT.desk, command)
   }
 
   askOther(webContentsId: number, kind: PanelKind, command: DeskCommand): boolean {
@@ -409,6 +490,7 @@ export class WindowManager {
       if ('record' in c) {
         // docking the screens may have brought it back by itself
         if (this.windows.has(c.record.id)) continue
+        this.leaveFront()
         this.create(c.record)
       } else {
         const front = BrowserWindow.getFocusedWindow()

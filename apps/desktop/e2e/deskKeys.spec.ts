@@ -11,13 +11,15 @@ test.afterEach(async () => {
 })
 
 const hooks = <T>(fn: (t: TestHooks) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
-/** What a menu shortcut does, by the name of its item: keys pressed in a test never reach the menu. */
-const menu = async (label: string, front = a.page) =>
-  (await a.app.browserWindow(front)).evaluate((window, label) => {
+/** What a menu shortcut does, by the name of its item. No key gets in until the keyboard is where it leads. */
+const menu = async (label: string, front = a.page) => {
+  await (await a.app.browserWindow(front)).evaluate((window, label) => {
     const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
     const item = Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === label)
     if (item.enabled) item.click({}, window, window.webContents)
   }, label)
+  await expect.poll(() => hooks((t) => t.keysHeld())).toBe(false)
+}
 const tabs = (page: Page) => page.locator('.dv-tab').allTextContents()
 const selected = (page: Page) => page.locator('.dv-active-group .dv-active-tab')
 const box = (page: Page, kind: string) => panel(page, kind).locator('.symbol-input input').first()

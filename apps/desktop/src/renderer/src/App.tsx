@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { Component, useCallback, useEffect, useRef, useState, type FunctionComponent, type ReactNode } from 'react'
 import {
   DockviewReact,
@@ -26,7 +27,7 @@ import { ServerDialog } from './components/ServerDialog'
 import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { StatusBar } from './components/StatusBar'
 import { Updates } from './components/Updates'
-import { bringForward, covered, deskKeys, kindOf, runCommand } from './deskKeys'
+import { bringForward, covered, deskKeys, goTo, kindOf, leave, runCommand } from './deskKeys'
 import { returnTo } from './dockLayout'
 import { closeMoved, placeOf, watchClosed } from './panelPlace'
 import { Box } from './store/box'
@@ -324,6 +325,8 @@ function AddMenu({ byKey, onPick, onClose }: { byKey: boolean; onPick: (kind: Pa
 
 /** To a window of its own, or `back` to the one it came from. */
 async function movePanel(api: DockviewApi, panel: IDockviewPanel, back: boolean, screenX: number, screenY: number) {
+  // the keyboard goes along
+  leave()
   // the place it has among the others, not the whole window
   if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
   const component = kindOf(panel)
@@ -482,8 +485,9 @@ export function App({ init }: { init: DesktopInit }) {
       tasty.on('desk', (c) => {
         const api = apiRef.current
         if (!api || lockBox.get()?.locked) return
-        if (c.do === 'put') putPanel(api, c.panel.seed, c.panel.place)
-        else if (c.do === 'shortcuts') setShowShortcuts((on) => on || !covered())
+        if (c.do === 'put') goTo(api, putPanel(api, c.panel.seed, c.panel.place))
+        // at once: main lets keys in again after this
+        else if (c.do === 'shortcuts') flushSync(() => setShowShortcuts((on) => on || !covered()))
         else void runCommand(api, c, (kind) => newPanel(api, kind))
       }),
     []
@@ -509,7 +513,7 @@ export function App({ init }: { init: DesktopInit }) {
         if (!api || lockBox.get()?.locked) return
         const all = api.panels.filter((p) => p.api.component === 'orders')
         const panel = all.find((p) => p.api.isVisible) ?? all[0] ?? addPanel(api, { component: 'orders' }, api.activeGroup ? { referenceGroup: api.activeGroup, direction: 'within' } : undefined)
-        panel.api.setActive()
+        goTo(api, panel)
         showOrdersBox.set({ ...to, panelId: panel.id })
       }),
     []

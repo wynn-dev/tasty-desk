@@ -1,0 +1,201 @@
+import { expect, test, type Page } from '@playwright/test'
+import { expectConnected, launch, panel, pickSymbol, type Launched } from './app'
+
+// A shortcut takes the keyboard out of a ticket with a reviewed order. No key pressed after it may still reach that
+// ticket: not one that comes to the page before the menu's message, nor one while another window or the page is slow.
+// "Once per unlock" is on, so a ⌘↵ that got there would send without asking anything.
+
+let a: Launched
+test.afterEach(async () => {
+  await a?.close()
+})
+
+const MOD = process.platform === 'darwin' ? 'meta' : 'control'
+const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
+/** the panels that are not on a new desk, by the names of their menu items: ⌘3, ⌘8 and ⌘9 */
+const NEW = ['Option Chain', 'Time && Sales', 'Vol Surface']
+
+/** One moment in the main process: a menu item chosen (none: undefined), then keys, each so many ms later. */
+const at = async (item: string | undefined, keys: { keyCode: string; modifiers: string[]; after?: number }[] = [], page = a.page) =>
+  (await a.app.browserWindow(page)).evaluate(
+    async (window, { item, keys }) => {
+      const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+      if (item) Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === item).click({}, window, window.webContents)
+      for (const { after, ...key } of keys) {
+        if (after) await new Promise((done) => setTimeout(done, after))
+        for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, ...key } as any)
+      }
+    },
+    { item, keys }
+  )
+const held = () => a.app.evaluate(() => (globalThis as any).__tastyTest.keysHeld?.() ?? false)
+const settled = () => expect.poll(held).toBe(false)
+
+/** Orders that went to the simulator, once whatever was on its way has had its time. */
+async function sent() {
+  await a.page.waitForTimeout(700)
+  return a.page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'place' && i.dispatch !== undefined).length)
+}
+
+const body = (page: Page) => panel(page, 'ticket').locator('.ticket-body')
+/** The ticket has the keys, and its order is reviewed and not sent. */
+async function inTicket() {
+  await at('Order Ticket')
+  await settled()
+  await expect.poll(() => body(a.page).evaluate((el) => el.contains(document.activeElement))).toBe(true)
+  await expect(panel(a.page, 'ticket').getByRole('button', { name: /^Send/ })).toBeEnabled()
+}
+
+/** One share of MSFT far below the market, reviewed. */
+async function reviewed() {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(() => window.tasty.updateLock({ orderAuth: 'unlock' }))
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.getByLabel('Quantity').fill('1')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await inTicket()
+}
+
+test('a shortcut and ⌘↵ at the same moment never send the order in the ticket that was left', async () => {
+  await reviewed()
+  for (const item of [...NEW, 'Chart', 'Orders', 'New Window', 'Keyboard Shortcuts']) {
+    await at(item, [ENTER, ENTER])
+    expect(await sent(), item).toBe(0)
+    await settled()
+    if (item === 'Keyboard Shortcuts') await a.page.keyboard.press('Escape')
+    if (item === 'New Window') await (await a.app.browserWindow(a.page)).evaluate((w) => w.focus())
+    await inTicket()
+  }
+  // a tab that comes back takes the keys too
+  await at('Vol Surface')
+  await settled()
+  await at('Close Tab')
+  await expect(panel(a.page, 'surface')).toHaveCount(0)
+  await inTicket()
+  await at('Reopen Last Closed', [ENTER])
+  await expect(panel(a.page, 'surface')).toBeVisible()
+  await at(undefined, [ENTER])
+  expect(await sent(), 'Reopen Last Closed').toBe(0)
+
+  // the order was there to be sent all along: gone back to, it goes out once
+  await inTicket()
+  await at(undefined, [ENTER])
+  expect(await sent()).toBe(1)
+})
+
+test('the keys themselves, pressed without a pause, never send it either', async () => {
+  await reviewed()
+  for (const keyCode of ['3', '8', '9', '1']) {
+    await at(undefined, [{ keyCode, modifiers: [MOD] }, ENTER, { ...ENTER, after: 5 }])
+    expect(await sent(), keyCode).toBe(0)
+    await inTicket()
+  }
+})
+
+test('⌘↵ while the other windows are still being asked for the panel sends nothing', async () => {
+  await reviewed()
+  await a.app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: any[]) => any>
+    const real = handlers.get('win:askOther')!
+    ipcMain.removeHandler('win:askOther')
+    ipcMain.handle('win:askOther', async (...args) => {
+      await new Promise((done) => setTimeout(done, 80))
+      return real(...args)
+    })
+  })
+  // letters neither: they would start another symbol in the ticket, once it is no longer under review
+  const keys = [{ ...ENTER, after: 35 }, { keyCode: 'n', modifiers: [] }, { ...ENTER, after: 10 }]
+  // no other window has it, and it opens here
+  for (const item of NEW) {
+    await at(item, keys)
+    expect(await sent(), item).toBe(0)
+    await inTicket()
+  }
+  // another window has it
+  for (const kind of ['chain', 'timesales', 'surface']) {
+    const group = a.page.locator('.dv-groupview').filter({ has: panel(a.page, kind) })
+    await at(NEW[['chain', 'timesales', 'surface'].indexOf(kind)])
+    await settled()
+    const [other] = await Promise.all([a.app.waitForEvent('window'), group.getByRole('button', { name: 'Move to a new window' }).click()])
+    await expect(panel(other, kind)).toBeVisible()
+    await expect(panel(a.page, kind)).toHaveCount(0)
+    await other.waitForTimeout(500) // its layout is kept
+  }
+  for (const item of NEW) {
+    await (await a.app.browserWindow(a.page)).evaluate((w) => w.focus())
+    await inTicket()
+    await at(item, keys)
+    expect(await sent(), `${item} in another window`).toBe(0)
+  }
+  await expect(panel(a.page, 'ticket').locator('.symbol-input input')).toHaveValue('MSFT')
+})
+
+test('letters after a shortcut never get into the ticket that was left', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const symbol = panel(a.page, 'ticket').locator('.symbol-input input')
+  await pickSymbol(panel(a.page, 'ticket'), 'MSFT')
+  const quantity = panel(a.page, 'ticket').locator('[data-quantity]')
+  await quantity.fill('12')
+  for (const item of NEW) {
+    await settled()
+    await quantity.focus()
+    await at(item, [{ keyCode: '7', modifiers: [] }, { keyCode: 'n', modifiers: [] }])
+    await a.page.waitForTimeout(300)
+    await at('Order Ticket')
+    await expect(quantity).toHaveValue('12')
+    await expect(symbol).toHaveValue('MSFT')
+  }
+})
+
+test('the shortcut to the ticket, then ⌘↵, sends its reviewed order once', async () => {
+  await reviewed()
+  await at('Chart')
+  await settled()
+  await inTicket()
+  await a.page.keyboard.press('ControlOrMeta+Enter')
+  expect(await sent()).toBe(1)
+})
+
+test('keys work again when a shortcut leads nowhere, the page is busy or it is loaded anew, and none pressed before that counts', async () => {
+  await reviewed()
+  const { page } = a
+  // something in the page takes the key, as an open menu does, and it never gets to the menu bar
+  await page.evaluate(() => window.addEventListener('keydown', (e) => e.key === '3' && e.preventDefault(), true))
+  const three = { keyCode: '3', modifiers: [MOD] }
+  await at(undefined, [three, ENTER])
+  expect(await held()).toBe(true)
+  await settled()
+  expect(await sent()).toBe(0)
+  await expect(panel(page, 'chain')).toHaveCount(0)
+
+  // busy for longer than anyone waits: a key pressed in that time comes to the page before the menu's message
+  await (await a.app.browserWindow(page)).evaluate((w) => void w.webContents.executeJavaScript('for (const end = Date.now() + 2000; Date.now() < end; );'))
+  await at('Option Chain', [{ ...ENTER, after: 1200 }, { ...ENTER, after: 300 }])
+  expect(await held()).toBe(true)
+  await settled()
+  expect(await sent()).toBe(0)
+  await expect(panel(page, 'chain')).toBeVisible()
+
+  await inTicket()
+  await at(undefined, [three])
+  await settled()
+  await at(undefined, [ENTER])
+  expect(await sent()).toBe(1)
+
+  // the page that was asked is gone
+  await (await a.app.browserWindow(page)).evaluate((w) => {
+    const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+    w.webContents.reload()
+    Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === 'Orders').click({}, w, w.webContents)
+  })
+  await settled()
+  await expectConnected(page)
+  await panel(page, 'watchlist').locator('.symbol-input input').click()
+  await page.keyboard.type('nv')
+  await expect(panel(page, 'watchlist').locator('.symbol-input input')).toHaveValue('NV')
+})

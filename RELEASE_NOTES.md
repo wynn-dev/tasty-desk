@@ -5,8 +5,8 @@
 ## Working with positions and orders
 
 - **Right-click a row, chart, tab or text field.** Copy a row, put a chart price in the ticket or move a tab to another window. No menu sends, changes or cancels an order on its own.
-- **Choose Columns** in Positions or the watchlist. New Positions columns include days to expiration, market value, day change %, open P/L %, gamma, theta, vega and implied volatility. Click the number above **Close** to see columns that don’t fit.
-- **Click a heading** to sort Positions, Orders or a watchlist. Click again to reverse the sort and a third time to clear it. Rows stay put under the pointer. A hollow arrow means the list is waiting to sort again.
+- **Choose Columns** in Positions or the watchlist. New Positions columns include days to expiration, market value, day change %, open P/L %, gamma, theta, vega and implied volatility.
+- **Click a heading** to sort Positions, Orders or a watchlist. Click again to reverse the sort and a third time to clear it. Rows stay put under the pointer.
 - **Press ⌘F** in Positions or Orders to find a symbol. Escape clears the search. Positions groups holdings by underlying. Click a group to fold it down to one line with totals for day P/L, open P/L and delta.
 - **Rename a watchlist** or choose **Own order** and drag symbols into place. With the watchlist selected, ⌘Z undoes an addition, move or removal.
 
@@ -14,7 +14,7 @@
 
 **Order notices.** A fill or rejection appears in the status bar with a sound. Click the line to see the order. The speaker button mutes the sound. If Tasty Desk is in the background, macOS can also show a notification. The app skips a second notice for a rejection it’s already showing.
 
-If part of an order fills and the rest is rejected, the notice shows both, even if the reports arrive out of order.
+**Check partial fills.** If part of an order fills and the rest is rejected or cancelled, a notice can be missing or wrong. Check the Orders list and tastytrade’s app to confirm what filled and how the order ended.
 
 **Price alerts need server 0.2.6 and real-time prices.** Right-click a watchlist row and choose **Price alert…**, or click the bell beside a chart price. Drag the line on the chart to move the alert. Alerts work in read-only mode and never place orders.
 

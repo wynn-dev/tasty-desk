@@ -286,6 +286,13 @@ test('a click does not stop the sorting; under the pointer the rows stay and the
   // for the time to the next look at the prices, and no longer
   expect(await wrong).toBeLessThan(1000)
   await at(page, [...first].reverse())
+
+  // the pointer rests on the heading it just clicked: its tooltip comes and goes with the hollow arrow
+  for (let n = 0; n < 3; n++) await click(page, { head: 'last' })
+  for (const late of [true, false, true, false]) {
+    await turn(!late)
+    await expect(canvas(page)).toHaveAttribute('title', late ? /^Not in this order right now/ : '', { timeout: 15_000 })
+  }
 })
 
 test('a row dragged to another place stays there on every device, and a drag is never a click', async () => {

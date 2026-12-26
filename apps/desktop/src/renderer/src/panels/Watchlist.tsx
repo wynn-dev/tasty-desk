@@ -74,6 +74,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   const [heads, setHeads] = useState<Head[]>([])
   /** in use, its rows are not in the order of its heading any more */
   const [late, setLate] = useState(false)
+  /** the heading the pointer is on, kept while it rests there and the list is set up again */
+  const over = useRef<ColId | ''>('')
   const { lists, locked, problem } = useWatchlists()
   const before = useRef(lists)
   /** The name a list has now: the panel follows it when it is renamed, on any device. Undefined when it is gone. */
@@ -439,7 +441,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     let scrollTop = scrollEl.scrollTop
     let hoverRow = -1
     let hoverRemove = false
-    let hoverHead: ColId | '' = ''
+    if (!canvas.matches(':hover')) over.current = ''
     let fullDirty = true
     /** the row that is marked, until its mark has faded */
     let markRow = -1
@@ -487,6 +489,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     const holds = !!sort && drawn.current.view === view && inUse(scrollEl)
     let isLate = holds && late
     setLate(isLate)
+    // the buttons of the headings are for the keyboard: under the pointer is the canvas
+    const tip = () => void (canvas.title = isLate && over.current === sort?.by ? LATE : '')
+    tip()
     setOrder(!sort ? own : holds ? held() : sorted())
     let raf = 0
     let flashTimer: number | null = null
@@ -586,7 +591,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         const tx = theme.headCenter ? c.x + c.w / 2 : c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
         const label = headText(theme, c.label)
         const by = sort?.by === c.id
-        ctx.fillStyle = by || hoverHead === c.id ? theme.textStrong : theme.headInk
+        ctx.fillStyle = by || over.current === c.id ? theme.textStrong : theme.headInk
         ctx.fillText(label, tx, midY)
         if (!by) continue
         // As in the other tables (SortTh): beside its label, which stays where it is; before a number's, after a name's.
@@ -1025,9 +1030,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const r = rowAt(e.clientY)
       const overAct = r >= 0 && colAt(e) === 'act'
       const head = headAt(e) ?? ''
-      canvas.title = isLate && head === sort?.by ? LATE : ''
-      if (head !== hoverHead) {
-        hoverHead = head
+      if (head !== over.current) {
+        over.current = head
+        tip()
         fullDirty = true
         canvas.style.cursor = r >= 0 || head ? 'pointer' : ''
         schedule()
@@ -1043,8 +1048,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const onLeave = () => {
-      if (hoverHead) {
-        hoverHead = ''
+      if (over.current) {
+        over.current = ''
         fullDirty = true
         canvas.style.cursor = ''
         schedule()
@@ -1184,6 +1189,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const waits = used || now - sortedAt < (missing && now - began < FILL_MS ? 0 : RESORT_MS)
       if (isLate !== (used && !same)) {
         setLate((isLate = !isLate))
+        tip()
         fullDirty = true
         schedule()
       }

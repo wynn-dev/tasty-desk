@@ -612,6 +612,42 @@ test('Positions: in the smallest panel, each click over Close goes on, also past
     }
     for (const name of ['Day P/L', 'Avg', 'Mark', 'Δ']) expect([...shown], look).toContain(name)
   }
+
+  // scrolled a little past its start, a quantity is whole or not there: without its sign, one sold short reads as held
+  await churn((positions) => positions.map((p) => ({ ...p, quantity: p.symbol === 'AAPL' ? -1000 : -Math.abs(p.quantity) })))
+  await expect(row('AAPL').locator('td').nth(1)).toHaveText(/^[-−]1,?000$/)
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight']) {
+    await page.evaluate((l) => window.tasty.setLook(l as any), look)
+    await expect(page.locator('html')).toHaveAttribute('data-look', look)
+    for (const width of [160, 180]) {
+      await list().locator('.panel').evaluate((el, width) => (el.style.width = `${width}px`), width)
+      await expect.poll(() => box().evaluate((el) => el.clientWidth)).toBeLessThanOrEqual(width)
+      const seen = await box().evaluate(async (el) => {
+        const frame = () => new Promise((ok) => requestAnimationFrame(ok))
+        const [symbol, qty] = el.querySelectorAll('th')
+        const out: { past: number; text: string; shown: boolean; inside: number }[] = []
+        for (const past of [0, 1, 2, 3]) {
+          await frame()
+          const pinned = el.querySelector('table')!.hasAttribute('data-pinned')
+          el.scrollLeft = qty.offsetLeft - (pinned ? symbol.offsetWidth : 0) + past
+          await frame()
+          await frame()
+          const edge = pinned ? symbol.getBoundingClientRect().right : el.getBoundingClientRect().left
+          for (const td of el.querySelectorAll('tbody tr[data-key] > td:nth-child(2)')) {
+            if (!td.textContent) continue
+            const words = document.createRange()
+            words.selectNodeContents(td)
+            out.push({ past, text: td.textContent, shown: getComputedStyle(td).visibility === 'visible', inside: words.getBoundingClientRect().left - edge })
+          }
+        }
+        return out
+      })
+      const at = `${look}, ${width} px`
+      expect(seen.filter((s) => s.past === 0 && s.shown && /^[-−]1,?000$/.test(s.text)).length, at).toBeGreaterThan(0)
+      expect(new Set(seen.map((s) => s.past)).size, at).toBe(4)
+      expect(seen.filter((s) => s.shown && s.inside < 0), at).toEqual([])
+    }
+  }
 })
 
 test('Positions: a long list keeps its place behind another tab and in a sort that moves its rows', async () => {

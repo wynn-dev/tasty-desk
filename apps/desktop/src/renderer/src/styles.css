@@ -1057,7 +1057,8 @@ table.grid {
     padding-right: 2px;
   }
   .grid.positions tr:not(.group-row) > :nth-child(2) {
-    padding-left: 0;
+    /* as wide as 0 and 6, but a minus sign clears the edge that useSideways lets go by */
+    padding-inline: 3px;
   }
 }
 /* so narrow, a contract's name takes more lines and leaves the quantity its place */

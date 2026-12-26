@@ -104,7 +104,11 @@ export class ServerUpdateSync {
     }
     try {
       const u = await c.call('server.updateStatus')
-      if (c === this.client) this.take(u, true)
+      if (c !== this.client) return
+      const { asked } = this
+      this.take(u, true)
+      // back from the update asked for here: it would look again only in a minute
+      if (asked && u.state === 'unknown') void this.check()
     } catch (e) {
       console.warn('[server update] not read:', (e as Error).message)
       setTimeout(() => void this.read(c), this.opts.retryMs ?? 5000)

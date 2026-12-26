@@ -146,26 +146,32 @@ export function serverWords(u: Updates): { is: string; next?: string; failed?: b
     return { is: u.app.server ? 'Up to date.' : 'This version cannot update itself yet.' }
   }
   if (!it) return { is: 'Asking…' }
+  // `latest`: right after its restart it has not looked again
+  const back = it.last?.result === 'went_back' && it.last.to === (it.latest ?? it.last.to) ? it.last : undefined
   switch (it.state) {
-    case 'unknown':
-      return { is: 'Not looked for a newer version yet.' }
     case 'current':
       return { is: 'Up to date.' }
     case 'downloading':
       return { is: `Downloading…${it.progress === undefined ? '' : ` ${Math.floor(it.progress * 100)}%`}` }
     case 'waiting':
-      return { is: 'Waiting.', next: it.reason }
+      return { is: 'Waiting.', next: [it.reason, it.fix].filter(Boolean).join(' ') }
     case 'installing':
       return { is: 'Updating…' }
+    case 'unknown':
+      if (!back) return { is: it.last?.result === 'updated' && it.last.to === it.version ? `Updated from ${it.last.from}.` : 'Not looked for a newer version yet.' }
+      break
     case 'failed':
-      return { is: it.reason ?? 'The update failed.', failed: true, command: it.fix }
+      if (!back) return { is: it.reason ?? 'The update failed.', failed: true, ...toDo(it.fix) }
   }
-  const back = it.last?.result === 'went_back' && it.last.to === it.latest ? it.last : undefined
+  if (!it.canUpdate) return { is: it.cannot ?? 'It cannot update itself.', failed: true, ...toDo(it.fix) }
   const is = back ? `${back.to} did not start, so ${back.from} runs again.${back.reason ? ` ${back.reason}` : ''}` : 'Available.'
-  if (!it.canUpdate) return { is: it.cannot ?? 'It cannot update itself.', failed: true, command: it.fix }
   if (!s.may) return { is, failed: !!back, next: 'This device may only look. Update it from one that may trade, or on the server.' }
-  return { is, failed: !!back, next: it.reason ?? (it.automatic ? 'It is installed by itself while markets are closed, or now.' : undefined) }
+  if (back) return { is, failed: true, next: 'It is not installed by itself again. The version after it is.' }
+  return { is, next: it.reason ?? (it.automatic ? 'It is installed by itself while markets are closed, or now.' : undefined) }
 }
+
+/** What to do is a command to copy, or a sentence. */
+const toDo = (fix?: string) => (fix && /^(tdsrv|sudo) [^,]*$/.test(fix) ? { command: fix } : { next: fix })
 
 export const HOLD_WORDS: Record<RestartHold, string> = {
   sending: 'An order, change or cancel is being sent. What has not gone out yet will not be sent, and nothing is sent twice. What came of the rest is looked up after the restart.',

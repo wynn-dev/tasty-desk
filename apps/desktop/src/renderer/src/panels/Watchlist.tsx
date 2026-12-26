@@ -1283,17 +1283,17 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         <span className="spacer" />
         <span className="wl-lists">
           <AlertOn on={linked && items.some((i) => i.symbol === linked.symbol) ? linked : undefined} />
-          <ColumnPicker groups={COLUMN_GROUPS} chosen={columns} visible={items.length ? visible : columns} onChange={watchlistColumns.set} />
+          <ColumnPicker icon groups={COLUMN_GROUPS} chosen={columns} visible={items.length ? visible : columns} onChange={watchlistColumns.set} />
           <button className="icon" aria-label="Import" disabled={importing || !!locked} onClick={() => void importRemote()} title={locked ?? 'Import your tastytrade watchlists'}>
             <Icon name="import" />
           </button>
           {current && (
-            <button className="icon" disabled={!!locked} onClick={() => openForm(current.name)} title={locked ?? 'Rename this list'}>
+            <button className="icon" aria-label="Rename this list" disabled={!!locked} onClick={() => openForm(current.name)} title={locked ?? 'Rename this list'}>
               <Icon name="pencil" />
             </button>
           )}
           {current && (
-            <button className="icon" disabled={!!locked} onClick={() => void deleteList()} title={locked ?? 'Delete this list'}>
+            <button className="icon" aria-label="Delete this list" disabled={!!locked} onClick={() => void deleteList()} title={locked ?? 'Delete this list'}>
               <Icon name="trash" />
             </button>
           )}

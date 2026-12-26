@@ -243,3 +243,28 @@ test("the watchlist shows the chosen columns, says which have no room, and a cli
   await menu.getByRole('button', { name: 'Reset' }).click()
   await expect.poll(() => ids(page)).toEqual(before)
 })
+
+test('the watchlist header is one line in a new desk in every look, and every button has a name and can be reached at any width', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const bar = panel(page, 'watchlist').locator('.toolbar')
+  const buttons = ['Price alert', 'Columns', 'Import', 'Rename this list', 'Delete this list']
+  for (const look of ['graphite', 'workstation', 'terminal', 'daylight'] as const) {
+    await page.evaluate((l) => window.tasty.setLook(l), look)
+    await expect(page.locator('html')).toHaveAttribute('data-look', look)
+    // as wide as a new desk makes it (seedDefault in App.tsx)
+    await setWidth(page, 'watchlist', 380)
+    const middles = await bar.locator('select, input, button').evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((r) => (r.top + r.bottom) / 2))
+    expect(middles).toHaveLength(8)
+    expect(Math.max(...middles) - Math.min(...middles), look).toBeLessThan(2)
+    for (const px of [380, 180]) {
+      await setWidth(page, 'watchlist', px)
+      // a click that would only be allowed on what is in sight and not covered
+      for (const name of buttons) await bar.getByRole('button', { name, exact: true }).click({ trial: true })
+    }
+  }
+  await bar.getByRole('button', { name: 'Columns', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.col-menu')).toBeVisible()
+})

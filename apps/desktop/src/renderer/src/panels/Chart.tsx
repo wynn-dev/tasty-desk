@@ -25,6 +25,7 @@ import type { CancelTarget } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
 import { intentTerms } from '@shared/terms'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
+import { nameOfSymbol } from '@shared/symbols'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { openAlerts } from '../components/Alerts'
@@ -175,7 +176,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const alertsRef = useRef<AlertLine[]>([])
   const crosshairMoved = useRef<(info: CrosshairInfo | null) => void>(() => {})
 
-  useEffect(() => setTitle(symbol ? `${symbol} · ${INTERVAL_LABEL[interval]}` : 'Chart'), [symbol, interval, setTitle])
+  useEffect(() => setTitle(symbol ? `${nameOfSymbol(symbol)} · ${INTERVAL_LABEL[interval]}` : 'Chart'), [symbol, interval, setTitle])
 
   // ---------------------------------------------------------------- persistence
   // Indicators, series type and scale stay with the panel (its params, in the layout). Drawings stay with the

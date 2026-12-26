@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { SYNC_LIMITS, type TastyDeskClient } from '@tasty-desk/protocol'
+import { nameOfSymbol } from '@tasty-desk/core/symbols'
 import { dropProxy } from './dropProxy'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, type Launched } from './app'
@@ -667,4 +668,42 @@ test('a connection lost with the answer: the symbol is not lost, and Undo works 
   await at(page, 'TLT SPY QQQ IWM AAPL MSFT')
   await expect.poll(onServer).toEqual(['Main: TLT SPY QQQ IWM AAPL MSFT'])
   await proxy.stop()
+})
+
+test('an option has its readable name in the list, in what is said and copied of it, and on the tabs that show it', async () => {
+  const page = await open(list('Main', 'SPY', 'AAPL'))
+  const option = await page.evaluate(async () => {
+    const s = (await window.tasty.chain(await window.tasty.resolve('AAPL'))).expirations[2]!.strikes[10]!
+    // what is drawn from here on
+    const g = window as Any
+    g.__drawn = []
+    const real = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (text: string, ...at: [number, number]) {
+      g.__drawn.push(text)
+      return real.call(this, text, ...at)
+    }
+    return { symbol: s.call, instrumentType: 'Equity Option' as const, streamerSymbol: s.callStreamer }
+  })
+  const name = nameOfSymbol(option.symbol)
+  expect(name).toMatch(/^AAPL \d+\/\d+\/\d\d [\d.]+C$/)
+  await fromPhone((lists) => [{ ...lists[0], items: [...lists[0].items, option] }])
+  await at(page, ['SPY', 'AAPL', option.symbol])
+  const drawn = () => page.evaluate(() => (window as Any).__drawn as string[])
+  await expect.poll(drawn).toContain(name)
+  expect((await drawn()).filter((t) => t.startsWith('AAPL ') && t !== name)).toEqual([])
+
+  await click(page, { row: 2 })
+  const tab = (title: string) => page.locator('.dv-tab', { hasText: title })
+  await expect(tab(`Ticket · ${name}`)).toBeVisible()
+  await expect(tab(name).filter({ hasNotText: 'Ticket' })).toHaveText(/^AAPL .*C · /)
+  await page.locator('.dv-groupview').filter({ has: panel(page, 'chart') }).getByRole('button', { name: 'Add panel' }).click()
+  await page.locator('.add-menu').getByText('Time & Sales', { exact: true }).click()
+  await expect(tab(`T&S · ${name}`)).toBeVisible()
+
+  // ⌘ is Meta here too
+  await box(page).focus()
+  await page.keyboard.press('Meta+c')
+  await expect.poll(() => a!.app.evaluate(({ clipboard }) => clipboard.readText())).toContain(name)
+  await click(page, { row: 2, remove: true })
+  await expect(pill(page)).toContainText(`${name} removed`)
 })

@@ -1,7 +1,7 @@
 const ACT_W = 24
 const ACT_MIN_W = 14
-/** a long option symbol is cut with "…" rather than pushing the prices out */
-const MAX_SYM_W = 96
+/** The name of a stock option fits; a longer one is cut with "…" rather than pushing the prices out. */
+const MAX_SYM_W = 128
 
 export type ColId = 'sym' | 'last' | 'chg' | 'pct' | 'bid' | 'ask' | 'vol' | 'high' | 'low' | 'act'
 
@@ -78,12 +78,15 @@ export function layoutCols(width: number, text: TextWidths, padX = 6, chosen?: r
     shown = wanted.filter((c) => ids.includes(c.id) || before.includes(c))
     if (need() > avail) shown = before
   }
-  const extra = Math.max(0, avail - need())
+  const spare = Math.max(0, avail - need())
+  // Room that is left goes to a name that would be cut, before it spreads the numbers.
+  const more = Math.min(spare, Math.max(0, Math.ceil(text.sym) - MAX_SYM_W))
+  const extra = spare - more
   const totalWt = shown.reduce((a, c) => a + c.wt, 0)
   const out: ColSpec[] = []
   let x = 0
   for (const c of shown) {
-    const w = min(c.id) + Math.floor((c.wt / totalWt) * extra)
+    const w = min(c.id) + (c.id === 'sym' ? more : 0) + Math.floor((c.wt / totalWt) * extra)
     out.push({ id: c.id, label: c.label, align: c.id === 'sym' ? 'left' : 'right', x, w })
     x += w
   }

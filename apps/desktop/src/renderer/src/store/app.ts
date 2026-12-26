@@ -308,12 +308,21 @@ function takeLinks({ links, answers }: LinkUpdate) {
   linkBox.set({ ...links, ...Object.fromEntries(newer) })
 }
 
+/** Which pick in that link group is the newest: another one since, in any panel or window, is another text. */
+export const newestPick = (color: LinkColor) => `${color} ${picks[color] ?? 0}`
+
+/** Shows what a pick found, once it is looked up: that is no newer pick (startPick). */
 export function setLinked(color: LinkColor, inst: Instrument) {
   if (color === 'none') return
-  startPick(color)
   unanswered[color] = (unanswered[color] ?? 0) + 1
   linkBox.set({ ...linkBox.get(), [color]: inst })
   tasty.setLink(color, inst)
+}
+
+/** A pick that needs no looking up. */
+export function pickLinked(color: LinkColor, inst: Instrument) {
+  startPick(color)
+  setLinked(color, inst)
 }
 
 /** Show `symbol` in every panel of the link group (a click on a position or an order). */

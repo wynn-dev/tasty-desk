@@ -482,6 +482,48 @@ test('Orders: no search and no sort hides an order on its way, of an unknown out
   }
 })
 
+test('Orders: a changed price, reviewed and not sent, stays in sight whichever orders are listed', async () => {
+  const { page, orders } = await open()
+  const [spy, amd] = await place(page, [buy('SPY', 14), buy('AMD', 15)])
+  const filled = (await place(page, [market('MSFT', 1)]))[0]!
+  const tab = (name: string) => orders.getByRole('button', { name: new RegExp(`^${name}( \\(|$)`) }).click()
+  await row(orders, spy!).locator('.clickable').click()
+  await orders.getByRole('textbox', { name: 'New limit price' }).fill('14.5')
+  // not reviewed yet
+  await tab('Filled')
+  await expect(row(orders, filled)).toBeVisible()
+  await expect(orders.getByRole('textbox', { name: 'New limit price' })).toHaveValue('14.5')
+  await expect(row(orders, amd!)).toHaveCount(0)
+  await tab('Working')
+  await orders.getByRole('textbox', { name: 'New limit price' }).press('Enter')
+  const review = orders.locator('.frozen-change')
+  await expect(review).toContainText(`Change #${spy} to 14.50`)
+  for (const name of ['Filled', 'All', 'Working', 'Filled']) {
+    await tab(name)
+    await expect(review).toContainText(`Change #${spy} to 14.50`)
+    await expect(row(orders, spy!)).toBeVisible()
+  }
+  expect((await keys(orders)).sort()).toEqual([spy, filled].sort())
+  // it counts among the filled ones no more than it did
+  await expect(orders.locator('.averages')).toContainText('MSFT')
+  await expect(orders.locator('.averages')).not.toContainText('SPY')
+  await find(orders).fill('zzz')
+  await expect(orders.locator('.found')).toContainText('0 of 1')
+  await expect(review).toBeVisible()
+  await find(orders).fill('')
+  expect(await sent(page)).toEqual([])
+  // given up, it goes from this list
+  await orders.getByRole('button', { name: 'Discard' }).click()
+  await page.keyboard.press('Escape')
+  await page.mouse.move(5, 5)
+  await panel(page, 'watchlist').locator('canvas').first().click({ position: { x: 5, y: 5 } })
+  await page.mouse.move(5, 5)
+  await expect(row(orders, spy!)).toHaveCount(0)
+  await tab('Working')
+  await expect(row(orders, spy!)).toContainText('14.00')
+  expect(await sent(page)).toEqual([])
+})
+
 test('Orders: the mid beside each order, and a click on bid, mid or ask only fills the price box', async () => {
   const { page, orders } = await open()
   const [aapl] = await place(page, [buy('AAPL', 10)])
@@ -723,4 +765,69 @@ test('Orders: All is newest first with the date of an earlier day, Filled has th
   } finally {
     await server.stop()
   }
+})
+
+test('Orders: a changed price that was not sent goes with its account, and that is said', async () => {
+  const { page, orders } = await open()
+  const [spy, amd] = await place(page, [buy('SPY', 14), buy('AMD', 15)])
+  const account = (acct: string) => page.locator('.acct-select').selectOption(acct)
+  const price = orders.getByRole('textbox', { name: 'New limit price' })
+  const said = orders.locator('.dropped-changes')
+  // reviewed
+  await row(orders, spy!).locator('.clickable').click()
+  await price.fill('14.5')
+  await price.press('Enter')
+  await expect(orders.locator('.frozen-change')).toContainText(`Change #${spy} to 14.50`)
+  await account('5WT00002')
+  await expect(said).toHaveText(new RegExp(`^The account changed: the price change of #${spy} Buy to Open 1 SPY in ${ACCOUNT} was dropped, not sent\\.`))
+  await expect(orders.locator('.frozen-change')).toHaveCount(0)
+  // back there the order is as it was, and it is still said
+  await account(ACCOUNT)
+  await expect(row(orders, spy!)).toContainText('14.00')
+  await expect(orders.locator('.frozen-change')).toHaveCount(0)
+  await expect(said).toBeVisible()
+  await said.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(said).toHaveCount(0)
+
+  // one still being typed; the next change ends what was said
+  await row(orders, amd!).locator('.clickable').click()
+  await price.fill('15.5')
+  await account('5WT00002')
+  await expect(said).toContainText(`#${amd} Buy to Open 1 AMD`)
+  await expect(said).not.toContainText('SPY')
+  await account(ACCOUNT)
+  await row(orders, amd!).locator('.clickable').click()
+  await expect(said).toHaveCount(0)
+
+  // given up, or none at all: nothing to say
+  await price.press('Escape')
+  await expect(price).toHaveCount(0)
+  await account('5WT00002')
+  await expect(orders).toContainText('No working orders')
+  await expect(said).toHaveCount(0)
+  await account(ACCOUNT)
+  expect(await sent(page)).toEqual([])
+
+  // on its way it was not dropped: what comes of it is said elsewhere
+  await row(orders, amd!).locator('.clickable').click()
+  await price.fill('15.25')
+  await price.press('Enter')
+  const send = orders.getByRole('button', { name: 'Send change' })
+  await expect(send).toBeVisible()
+  await a.app.evaluate(({ ipcMain }) => {
+    const g = globalThis as any
+    const real = (ipcMain as any)._invokeHandlers.get('order:submitIntent')
+    ipcMain.removeHandler('order:submitIntent')
+    ipcMain.handle('order:submitIntent', async (...args) => {
+      await new Promise<void>((go) => (g.__go = go))
+      return real(...args)
+    })
+  })
+  await send.click()
+  await expect.poll(() => a.app.evaluate(() => !!(globalThis as any).__go)).toBe(true)
+  await account('5WT00002')
+  await expect(orders).toContainText('No working orders')
+  await a.app.evaluate(() => (globalThis as any).__go())
+  await expect.poll(() => sent(page)).toEqual([`replace ${amd}`])
+  await expect(said).toHaveCount(0)
 })

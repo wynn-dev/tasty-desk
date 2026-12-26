@@ -191,6 +191,7 @@ test('the chart: the price clicked goes into the ticket as the order it can be t
   await chartMenu(page, chart, 0.06)
   await pop.evaluate(async () => {
     const t = (window as any).tasty
+    t.pickLink('red')
     t.setLink('red', await t.resolve('MSFT'))
   })
   await expect(menu(page)).toContainText('The chart now shows MSFT.')

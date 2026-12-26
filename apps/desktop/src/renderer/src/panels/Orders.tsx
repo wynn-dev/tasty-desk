@@ -189,9 +189,9 @@ function PriceBox({ o, ...box }: { o: Order } & Omit<ComponentProps<typeof Numbe
 /**
  * `replacedBy`: the order in its place, while its own end is not reported yet; `unsure`: what to show while that is not known.
  * `gone`: it is no longer listed at all, and stays only until the pointer and the keyboard leave.
- * `linked`: it is of the symbol the link group shows; `current`: where the arrow keys are; `lit`: its news was clicked; `onOpen`: its price is being changed, or no longer.
+ * `linked`: it is of the symbol the link group shows; `current`: where the arrow keys are; `lit`: its news was clicked; `onOpen`: its price is being changed, or no longer; `onDropped`: it went with a change that was not sent.
  */
-const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, current, lit, onCancel, onOpen }: { o: Order; replacedBy?: string; unsure?: string; gone: boolean; link: LinkColor; mid: boolean; linked: boolean; current: boolean; lit: boolean; onCancel: (t: CancelTarget[]) => void; onOpen: (key: string, open: boolean) => void }) {
+const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, current, lit, onCancel, onOpen, onDropped }: { o: Order; replacedBy?: string; unsure?: string; gone: boolean; link: LinkColor; mid: boolean; linked: boolean; current: boolean; lit: boolean; onCancel: (t: CancelTarget[]) => void; onOpen: (key: string, open: boolean) => void; onDropped: (o: Order) => void }) {
   const [editing, setEditing] = useState(false)
   const [price, setPrice] = useState('')
   /** the one price a change edits: the trigger of a stop, the limit of anything else */
@@ -239,11 +239,15 @@ const Row = memo(function Row({ o, replacedBy, unsure, gone, link, mid, linked, 
   useLayoutEffect(() => void (editing || keepFocus()), [editing])
 
   const key = keyOf(o)
+  const goingOut = busy && !!change
   useEffect(() => {
     if (!editing) return
     onOpen(key, true)
-    return () => onOpen(key, false)
-  }, [editing, key])
+    return () => {
+      onOpen(key, false)
+      if (!goingOut) onDropped(o)
+    }
+  }, [editing, key, goingOut])
 
   useDraft(editing || !!change)
 
@@ -697,7 +701,15 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const [find, setFind] = useState('')
   /** the orders whose price is being changed */
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
-  const onOpen = useCallback((key: string, is: boolean) => setOpen((was) => new Set(is ? [...was, key] : [...was].filter((k) => k !== key))), [])
+  const onOpen = useCallback((key: string, is: boolean) => {
+    if (is) setDropped([])
+    setOpen((was) => new Set(is ? [...was, key] : [...was].filter((k) => k !== key)))
+  }, [])
+  const showing = useRef(account)
+  useLayoutEffect(() => void (showing.current = account))
+  /** price changes that went, unsent, because another account is shown: said until the next change is begun */
+  const [dropped, setDropped] = useState<Order[]>([])
+  const onDropped = useCallback((o: Order) => showing.current && o.accountNumber !== showing.current && setDropped((was) => [...was, o]), [])
   const list = useRef<HTMLDivElement>(null)
   // whatever is looked for may not be among them
   const lit = useAskedFor(
@@ -711,13 +723,14 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     list
   )
 
-  const listed = newestFirst(orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? works(o) : orderStatus(o) === 'Filled')))
+  const inFilter = (o: Order) => (filter === 'all' ? true : filter === 'working' ? works(o) : orderStatus(o) === 'Filled')
+  const listed = newestFirst(orders.filter(inFilter))
   const finding = !!find.trim()
   const finds = finding ? finder(find, listed) : () => true
   const found = listed.filter(finds)
   const undecided = openQuestions(intents.values())
-  // What is on its way, not known, or being changed right here stays on the list, whatever is looked for.
-  const shown = finding ? listed.filter((o) => finds(o) || open.has(keyOf(o)) || undecided(o, maybeReplacedText(o))) : listed
+  // What is on its way or not known stays on the list, whatever is looked for; what is being changed right here, also in every list.
+  const shown = newestFirst(orders.filter((o) => open.has(keyOf(o)) || (inFilter(o) && (finds(o) || undecided(o, maybeReplacedText(o))))))
 
   const midShown = filter === 'working'
   // Only Working has a Mid column to sort by.
@@ -836,6 +849,14 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
       </Toolbar>
       <div className="notices foot" ref={notices}>
         {warning && <div className="warn-box">{warning}</div>}
+        {dropped.length > 0 && (
+          <div className="inflight-row warn-box dropped-changes">
+            <span>The account changed: {dropped.map((o) => `the price change of #${o.id} ${legText(o)} in ${o.accountNumber}`).join(' and ')} {dropped.length > 1 ? 'were' : 'was'} dropped, not sent.</span>
+            <button className="small ghost" onClick={() => setDropped([])}>
+              Dismiss
+            </button>
+          </div>
+        )}
         <InFlight account={account} />
       </div>
       {asking && <CancelDialog targets={asking} onClose={() => setAsking(null)} />}
@@ -857,7 +878,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             <tbody>
               {keys.map((key) => {
                 const o = rows.get(key)!
-                return <Row key={key} o={o} gone={!listedNow.has(key)} replacedBy={replacedBy(o)} unsure={listedNow.has(key) ? maybeReplacedText(o) : 'No longer listed'} link={params.link} mid={midShown} linked={isLinked(o)} current={key === current} lit={lit.includes(key)} onCancel={setAsking} onOpen={onOpen} />
+                return <Row key={key} o={o} gone={!listedNow.has(key)} replacedBy={replacedBy(o)} unsure={listedNow.has(key) ? maybeReplacedText(o) : 'No longer listed'} link={params.link} mid={midShown} linked={isLinked(o)} current={key === current} lit={lit.includes(key)} onCancel={setAsking} onOpen={onOpen} onDropped={onDropped} />
               })}
             </tbody>
           </table>

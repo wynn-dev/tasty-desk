@@ -51,9 +51,18 @@ The repository is a pnpm workspace:
 
 Download `tdsrv` for your platform from the [0.2.7 server release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.7). Check it against `SHA256SUMS`, put it on your `PATH` and make it executable. The release lists the library licences in `tdsrv-THIRD-PARTY-NOTICES.txt`.
 
+On Linux (on arm64 take `tdsrv-linux-arm64`):
+
 ```bash
-sudo mkdir -p /usr/local/bin     # on a Mac: a new one does not have this folder
-sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
+sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv
+tdsrv version
+```
+
+On a Mac, where a new one does not have `/usr/local/bin` yet:
+
+```bash
+sudo mkdir -p /usr/local/bin
+sudo install -m 755 tdsrv-darwin-arm64 /usr/local/bin/tdsrv
 tdsrv version
 ```
 

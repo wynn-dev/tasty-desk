@@ -78,18 +78,21 @@ const KEYS = '[tabindex="0"]:not(button, input, select, a), .ticket-body'
 /** the panel gone to whose rows are not there yet */
 let coming: MutationObserver | undefined
 
-/** Selects a panel and gives it the keys, or as soon as its rows are there: unless they went anywhere else by then. */
+/** Selects a panel and gives it the keys. Its rows take them as soon as they are there, unless the keys went anywhere else by then. */
 function goTo(api: DockviewApi, panel: Panel) {
   coming?.disconnect()
   panel.api.setActive()
   const content = panel.view.content.element
   if (content.contains(document.activeElement)) return
+  // while there are no rows: what of the dock a click on an empty panel focuses
+  const empty = content.closest<HTMLElement>('.dv-content-container')
   ;(document.activeElement as HTMLElement | null)?.blur()
+  empty?.focus({ preventScroll: true })
   const give = () => {
     const at = document.activeElement
     // a symbol entered in this panel meanwhile is what its rows wait for
     if (content.contains(at) && at!.matches(FIELDS)) return
-    if (api.activePanel !== panel || (at && at !== document.body)) return coming?.disconnect()
+    if (api.activePanel !== panel || (at && at !== document.body && at !== empty)) return coming?.disconnect()
     const to = covered() ? null : content.querySelector<HTMLElement>(KEYS)
     if (!to) return
     coming?.disconnect()

@@ -129,8 +129,8 @@ test('unsent input in a ticket or in Orders is asked about first, and nothing is
   await ticket.locator('label', { hasText: 'Quantity' }).locator('input').fill('37')
   await item().click()
   const press = (name: string) => box().getByRole('button', { name, exact: true }).click()
-  // the second click of a double-click is no answer to the question
-  await box().getByRole('button', { name: 'Update', exact: true }).dblclick()
+  // the second click of a double-click, by a hand, is no answer to the question
+  await box().getByRole('button', { name: 'Update', exact: true }).dblclick({ delay: 100 })
   await expect(box()).toContainText('has input that was not sent. A restart clears it.')
   await expect(box().getByRole('button', { name: 'Restart anyway' })).toBeVisible()
   await page.keyboard.press('Escape')

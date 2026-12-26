@@ -81,6 +81,18 @@ test('a shortcut and ⌘↵ at the same moment never send the order in the ticke
   await at(undefined, [ENTER])
   expect(await sent(), 'Reopen Last Closed').toBe(0)
 
+  // the system can say that no window is in front, while this one still gets the keys
+  await inTicket()
+  await a.app.evaluate(({ BrowserWindow }) => {
+    const real = BrowserWindow.getFocusedWindow
+    BrowserWindow.getFocusedWindow = () => null
+    setTimeout(() => (BrowserWindow.getFocusedWindow = real), 500)
+  })
+  await at('New Window', [ENTER])
+  expect(await sent(), 'New Window with none in front').toBe(0)
+  await settled()
+  await (await a.app.browserWindow(a.page)).evaluate((w) => w.focus())
+
   // the order was there to be sent all along: gone back to, it goes out once
   await inTicket()
   await at(undefined, [ENTER])

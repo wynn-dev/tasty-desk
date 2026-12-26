@@ -396,7 +396,8 @@ export class WindowManager {
   /** Another window comes to the front: until it has the keyboard, no key does anything in this one. */
   private leaveFront(to?: BrowserWindow) {
     const front = BrowserWindow.getFocusedWindow()
-    if (front && front !== to) this.moveKeys(front, EVT.desk, { do: 'leave' } satisfies DeskCommand)
+    // with none known to be in front, it can be any of them
+    for (const w of front ? [front] : this.all()) if (w !== to) this.moveKeys(w, EVT.desk, { do: 'leave' } satisfies DeskCommand)
   }
 
   newWindow() {

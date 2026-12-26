@@ -383,9 +383,10 @@ export class WindowManager {
 
   /** Sends a window something that moves its keyboard: no key gets in before that is done. */
   moveKeys(w: BrowserWindow, channel: string, payload?: unknown) {
-    w.webContents.send(channel, payload)
     const m = this.byWebContents.get(w.webContents.id)
-    if (m) w.webContents.send(EVT.keysMoved, this.holdKeys(m))
+    const move = m && this.holdKeys(m)
+    w.webContents.send(channel, channel === EVT.desk ? { ...(payload as DeskCommand), move } : payload)
+    if (m) w.webContents.send(EVT.keysMoved, move)
   }
 
   sendToFocused(channel: string, payload: unknown) {
@@ -467,7 +468,9 @@ export class WindowManager {
     this.moveKeys(m.win, EVT.desk, command)
   }
 
-  askOther(webContentsId: number, kind: PanelKind, command: DeskCommand): boolean {
+  askOther(webContentsId: number, kind: PanelKind, command: DeskCommand & { move?: number }): boolean {
+    // the keyboard was sent somewhere else since: nothing more is to be done for this one
+    if (command.move !== this.byWebContents.get(webContentsId)?.move) return true
     const m = [...this.byWebContents].find(([id, o]) => id !== webContentsId && o.ready && Object.values(panelsIn(o.record.layout)).some((p) => p.contentComponent === kind))?.[1]
     if (m) this.show(m, command)
     return !!m

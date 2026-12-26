@@ -142,14 +142,18 @@ function takeQuantity(ticket: Panel, tries = 20) {
   box.select()
 }
 
+/** counts what the menu asked: an answer that comes after the next shortcut is too late to move the keys */
+let asked = 0
+
 /** Does what the menu asks. `add` puts a new panel of a kind on the desk. */
 export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'shortcuts' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
+  const mine = ++asked
   if (c.do === 'leave') return leave()
   if (covered()) return
   /** Another window is asked for what this one does not have. However long that takes, no key goes to what had them here. */
-  const elsewhere = (kind: PanelKind) => {
+  const elsewhere = async (kind: PanelKind) => {
     leave()
-    return tasty.askOtherWindow(kind, c)
+    return (await tasty.askOtherWindow(kind, c)) || mine !== asked
   }
   if (c.do === 'closeTab') {
     const panel = api.activePanel ?? api.groups[0]?.activePanel

@@ -15,12 +15,12 @@ const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
 /** the panels that are not on a new desk, by the names of their menu items: ⌘3, ⌘8 and ⌘9 */
 const NEW = ['Option Chain', 'Time && Sales', 'Vol Surface']
 
-/** One moment in the main process: a menu item chosen (none: undefined), then keys, each so many ms later. */
-const at = async (item: string | undefined, keys: { keyCode: string; modifiers: string[]; after?: number }[] = [], page = a.page) =>
+/** One moment in the main process: menu items chosen (none: undefined), then keys, each so many ms later. */
+const at = async (item: string | string[] | undefined, keys: { keyCode: string; modifiers: string[]; after?: number }[] = [], page = a.page) =>
   (await a.app.browserWindow(page)).evaluate(
     async (window, { item, keys }) => {
       const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
-      if (item) Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === item).click({}, window, window.webContents)
+      for (const label of [item ?? []].flat()) Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === label).click({}, window, window.webContents)
       for (const { after, ...key } of keys) {
         if (after) await new Promise((done) => setTimeout(done, after))
         for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, ...key } as any)
@@ -45,6 +45,18 @@ async function inTicket() {
   await expect.poll(() => body(a.page).evaluate((el) => el.contains(document.activeElement))).toBe(true)
   await expect(panel(a.page, 'ticket').getByRole('button', { name: /^Send/ })).toBeEnabled()
 }
+
+/** The other windows are asked for a panel, and that takes 80 ms. */
+const slowToAnswer = () =>
+  a.app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: any[]) => any>
+    const real = handlers.get('win:askOther')!
+    ipcMain.removeHandler('win:askOther')
+    ipcMain.handle('win:askOther', async (...args) => {
+      await new Promise((done) => setTimeout(done, 80))
+      return real(...args)
+    })
+  })
 
 /** One share of MSFT far below the market, reviewed. */
 async function reviewed() {
@@ -110,15 +122,7 @@ test('the keys themselves, pressed without a pause, never send it either', async
 
 test('⌘↵ while the other windows are still being asked for the panel sends nothing', async () => {
   await reviewed()
-  await a.app.evaluate(({ ipcMain }) => {
-    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: any[]) => any>
-    const real = handlers.get('win:askOther')!
-    ipcMain.removeHandler('win:askOther')
-    ipcMain.handle('win:askOther', async (...args) => {
-      await new Promise((done) => setTimeout(done, 80))
-      return real(...args)
-    })
-  })
+  await slowToAnswer()
   // letters neither: they would start another symbol in the ticket, once it is no longer under review
   const keys = [{ ...ENTER, after: 35 }, { keyCode: 'n', modifiers: [] }, { ...ENTER, after: 10 }]
   // no other window has it, and it opens here
@@ -144,6 +148,59 @@ test('⌘↵ while the other windows are still being asked for the panel sends n
     expect(await sent(), `${item} in another window`).toBe(0)
   }
   await expect(panel(a.page, 'ticket').locator('.symbol-input input')).toHaveValue('MSFT')
+})
+
+test('a panel that opens for the first time does not take the keys back from the ticket gone to after it', async () => {
+  await reviewed()
+  for (const item of NEW) {
+    await at([item, 'Order Ticket'])
+    await settled()
+    await a.page.waitForTimeout(300)
+    await expect.poll(() => body(a.page).evaluate((el) => el.contains(document.activeElement)), item).toBe(true)
+  }
+  await at(undefined, [ENTER])
+  expect(await sent()).toBe(1)
+})
+
+test('a window with the ticket does not come up for ⌘4 once ⌘3 was pressed after it', async () => {
+  await reviewed()
+  const { page } = a
+  // the chain in a window of its own, without a ticket
+  const group = page.locator('.dv-groupview').filter({ has: panel(page, 'chain') })
+  await at('Option Chain')
+  await settled()
+  const [other] = await Promise.all([a.app.waitForEvent('window'), group.getByRole('button', { name: 'Move to a new window' }).click()])
+  await expect(panel(other, 'chain')).toBeVisible()
+  await other.waitForTimeout(500) // its layout is kept
+  await inTicket()
+  // which window is in front, whatever other apps are on this screen
+  await (await a.app.browserWindow(other)).evaluate((w) => {
+    const { BrowserWindow } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+    let front = w
+    BrowserWindow.getFocusedWindow = () => front
+    for (const one of BrowserWindow.getAllWindows()) {
+      const show = one.show
+      one.show = () => {
+        front = one
+        show.call(one)
+      }
+    }
+  })
+  await slowToAnswer()
+  await at('Order Ticket', [], other)
+  await other.waitForTimeout(20)
+  await at('Option Chain', [], other)
+  await other.waitForTimeout(150)
+  await a.app.evaluate(({ BrowserWindow }, key) => BrowserWindow.getFocusedWindow()!.webContents.sendInputEvent({ type: 'keyDown', ...key } as any), ENTER)
+  expect(await sent()).toBe(0)
+  await expect(panel(other, 'chain')).toBeVisible()
+
+  // ⌘4 alone still brings it up
+  await at('Order Ticket', [], other)
+  await other.waitForTimeout(150)
+  await settled()
+  await a.app.evaluate(({ BrowserWindow }, key) => BrowserWindow.getFocusedWindow()!.webContents.sendInputEvent({ type: 'keyDown', ...key } as any), ENTER)
+  expect(await sent()).toBe(1)
 })
 
 test('letters after a shortcut never get into the ticket that was left', async () => {

@@ -502,7 +502,8 @@ test('New order says whether the order before it was sent: sent, not sent, or no
 })
 
 test('with 300 working orders from this desktop, Review and Send, and quick send, still send', async () => {
-  test.setTimeout(120_000)
+  // Previewing and submitting 300 orders takes most of the run. Macs can take 114s overall, so allow twice that on slow runners.
+  test.setTimeout(240_000)
   const server = await startSimServer()
   try {
     // only to fill the book quickly

@@ -212,7 +212,7 @@ export function SymbolInput({
   initial?: string
   /** what else the panel follows, when `initial` alone does not show that it changed */
   selection?: string
-  /** adds to a list: every Enter counts, whatever comes after it */
+  /** adds to a list: every Enter counts, whatever comes after it, and the box is empty for the next one */
   keepAll?: boolean
   autoFocus?: boolean
 }) {
@@ -323,7 +323,7 @@ export function SymbolInput({
       const inst = await tasty.resolve(v)
       if (dropped()) return failed?.(newest() ? 'something newer was typed' : undefined)
       shown.current = inst.symbol
-      setText((t) => (t === said ? nameOfSymbol(inst.symbol) : t))
+      setText((t) => (t === said ? (keepAll ? '' : nameOfSymbol(inst.symbol)) : t))
       onResolve(inst)
       endTyping(box.current)
     } catch (e) {

@@ -71,7 +71,7 @@ const edit = (what: 'Undo' | 'Redo') =>
   }, what)
 
 async function open(...lists: ReturnType<typeof list>[]) {
-  a = await launch()
+  a = await launch({ server })
   phone = await pairPhone(a.server)
   await expectConnected(a.page)
   await expect.poll(onServer).toHaveLength(1)
@@ -100,6 +100,9 @@ test('a symbol added to a long list is shown where it is, also when it was there
   await pickSymbol(wl(page), 'GLD')
   await expect.poll(() => inView('GLD')).toBe(true)
   expect(await marked('GLD')).toBe(true)
+  // the box is empty for the next one
+  await expect(wl(page).getByPlaceholder('Add symbol')).toHaveValue('')
+  await expect(wl(page).getByPlaceholder('Add symbol')).toBeFocused()
   await expect.poll(() => marked('GLD')).toBe(false)
 
   await pickSymbol(wl(page), 'NVDA')
@@ -160,6 +163,51 @@ test('a click on a heading sorts, each list keeps its own sort, and rows never m
   await click(a.page, { head: 'last' })
   await at(a.page, FIVE)
   expect(await onServer()).toEqual([`Core: ${FIVE.join(' ')}`, 'Tech: NVDA AMD TSLA'])
+})
+
+test('a click does not stop the sorting; under the pointer the rows stay and the heading says that they are not in its order', async () => {
+  server = await startSimServer({ env: { TASTY_MOCK_RATE: '20' } })
+  const page = await open(list('Main', ...FIVE))
+  // turned, the dearest is the cheapest
+  await a!.app.evaluate(() => {
+    const g = globalThis as Any
+    const c = g.__tastyTest.client()
+    const emit = c.emit.bind(c)
+    c.emit = (name: string, b: Any) => {
+      if (name === 'quotes' && g.__turn) {
+        const bits = (n: number) => n.toString(2).replaceAll('0', '').length
+        // [id, mask, a value for each bit of it]; bit 4 is the last price
+        for (let i = 0; i < b.data.length; i += 2 + bits(b.data[i + 1])) if (b.data[i + 1] & 16) b.data[i + 2 + bits(b.data[i + 1] & 15)] = 2000 - b.data[i + 2 + bits(b.data[i + 1] & 15)]
+      }
+      return emit(name, b)
+    }
+  })
+  const turn = (on: boolean) => a!.app.evaluate((_e, on) => void ((globalThis as Any).__turn = on), on)
+  await click(page, { head: 'last' })
+  const first = await shown(page)
+  await click(page, { row: 1 })
+  await expect.poll(() => picked(page)).toBe(first[1])
+  await expect(box(page)).toBeFocused()
+  const heading = wl(page).getByRole('button', { name: 'Sort by Last price, largest first' })
+  await expect(heading).not.toHaveAttribute('title')
+  /** what is drawn of its heading */
+  const drawn = async () => {
+    const { x, w } = await canvas(page).evaluate((el: Any) => el.__grid.columns().find((c: Any) => c.id === 'last'))
+    return canvas(page).evaluate((el: Any, [x, w]) => el.getContext('2d').getImageData(x * devicePixelRatio, 0, w * devicePixelRatio, 16 * devicePixelRatio).data.join(), [x, w])
+  }
+  const filled = await drawn()
+  await turn(true)
+  await expect(heading).toHaveAttribute('title', /^Not in this order right now/)
+  await expect.poll(drawn).not.toBe(filled)
+  expect(await shown(page)).toEqual(first)
+  // the pointer goes, the keyboard rests there: sorted again, and the picked one is still the picked one
+  await page.mouse.move(5, 5)
+  await expect.poll(async () => (await shown(page)).join(' '), { timeout: 10_000 }).toBe([...first].reverse().join(' '))
+  await expect(heading).not.toHaveAttribute('title')
+  await expect.poll(drawn).toBe(filled)
+  await expect(box(page)).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(() => picked(page)).toBe([...first].reverse()[4])
 })
 
 test('a row dragged to another place stays there on every device, and a drag is never a click', async () => {
@@ -432,6 +480,8 @@ test('a list renamed here has its new name in every window and on the phone, and
   await field.fill('Chips')
   await field.press('Enter')
   await expect(pick).toHaveValue('Chips')
+  // the keyboard is back in the list
+  await expect(box(page)).toBeFocused()
   await expect(wl(two).locator('select[aria-label="Watchlist"]')).toHaveValue('Chips')
   await expect(two.locator('.dv-tab')).toHaveText('Watchlist · Chips')
   await expect.poll(onServer).toEqual([`Main: ${FIVE.join(' ')}`, 'Chips: NVDA AMD'])

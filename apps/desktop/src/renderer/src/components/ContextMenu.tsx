@@ -51,6 +51,8 @@ interface Open {
   field: boolean
   /** the row it is about, marked while it is open */
   row?: Element
+  /** what was right-clicked */
+  from?: EventTarget | null
   openedAt: number
 }
 
@@ -67,13 +69,13 @@ let lastPointer: Point = { x: 0, y: 0 }
 const FIELD = 'textarea, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button])'
 const fieldOf = (t: EventTarget | null) => (t instanceof Element ? t.closest<HTMLInputElement | HTMLTextAreaElement>(FIELD) : null)
 
-function show(at: Point, build: BuildMenu, opts: { keys?: boolean; field?: boolean; back?: HTMLElement | null; row?: Element } = {}) {
+function show(at: Point, build: BuildMenu, opts: { keys?: boolean; field?: boolean; back?: HTMLElement | null; row?: Element; from?: EventTarget | null } = {}) {
   const first = build(opts.row)
   noticeBox.set(null)
   if (typeof first === 'string') return notice(first, at)
   mark(opts.row)
   const focused = document.activeElement === document.body ? null : (document.activeElement as HTMLElement | null)
-  menuBox.set({ id: ++seq, at, build, first, keys: !!opts.keys, field: !!opts.field, back: opts.field ? null : (opts.back ?? focused), openedAt: performance.now(), row: opts.row })
+  menuBox.set({ id: ++seq, at, build, first, keys: !!opts.keys, field: !!opts.field, back: opts.field ? null : (opts.back ?? focused), openedAt: performance.now(), row: opts.row, from: opts.from })
 }
 
 let marked: Element | undefined
@@ -94,7 +96,7 @@ export function openMenu(e: MouseEvent | ReactMouseEvent, build: BuildMenu) {
   handled = native
   native.preventDefault()
   const row = 'nativeEvent' in e && e.currentTarget instanceof Element && e.currentTarget.matches('tr') ? e.currentTarget : undefined
-  show({ x: native.clientX, y: native.clientY }, build, { keys: byKeys, row })
+  show({ x: native.clientX, y: native.clientY }, build, { keys: byKeys, row, from: native.target })
 }
 
 /** The menu of a row React draws, for its `onContextMenu`: it reads the row as last drawn, and one no longer drawn is gone. */
@@ -115,7 +117,7 @@ export function takeMenu(e: MouseEvent) {
 
 /** Another menu in place of the one an item was pressed in. */
 export function openNext(build: BuildMenu) {
-  if (last) show(last.at, build, { keys: last.keys, back: last.back, row: last.row })
+  if (last) show(last.at, build, { keys: last.keys, back: last.back, row: last.row, from: last.from })
 }
 /** the menu whose item is being done */
 let last: Open | null = null
@@ -124,6 +126,9 @@ let last: Open | null = null
 export function notice(text: string | null, at: Point = last?.at ?? lastPointer, ok = false) {
   noticeBox.set(text ? { text, at, ok } : null)
 }
+
+/** The open menu is about something in `box`. */
+export const menuIn = (box: Element) => box.contains((menuBox.get()?.from as Node | undefined) ?? null)
 
 /** For what closes with a press outside it: one in the menu, or beside it while it is open, is the menu's. */
 export const inMenu = (at: EventTarget | null) => at instanceof Element && !!at.closest('.ctx-menu, .menu-shade')

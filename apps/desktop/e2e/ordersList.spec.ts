@@ -108,18 +108,131 @@ test('Orders: a header sorts, and no row moves under the pointer or the keyboard
   await expect(dialog).not.toContainText(new RegExp([aapl, nvda, spy, tsla].map((id) => `#${id}`).join('|')))
   await dialog.getByRole('button', { name: 'Keep' }).click()
 
-  // the keyboard in the list holds it too
+  // a key in the list holds it too
   await page.mouse.move(5, 5)
   await cancel.focus()
+  await page.keyboard.press('Shift')
   const held = await keys(orders)
   await churn((orders) => orders.map((o) => ({ ...o, price: 100 - o.price })))
   await page.waitForTimeout(1000)
   expect(await keys(orders)).toEqual(held)
   await expect(cancel).toBeFocused()
-  // and once neither is there it sorts by itself
-  await cancel.blur()
+  // and soon after it the list sorts by itself
   await expect.poll(() => keys(orders)).toEqual([aapl, msft, nvda, tsla, spy])
   expect(await sent(page)).toEqual([])
+})
+
+/** Turned, every other order costs 100 less what it does: the dearest is the cheapest. */
+const turning = (keep: string) => a.app.evaluate((_e, id) => void ((globalThis as any).__keep = id), keep).then(() => churn((orders) => orders.map((o) => ((globalThis as any).__turn && o.id !== (globalThis as any).__keep ? { ...o, price: 100 - o.price } : o))))
+const turn = (on: boolean) => a.app.evaluate((_e, on) => void ((globalThis as any).__turn = on), on)
+/** Whether the arrow of the sorted heading says that the rows are in its order. */
+const sign = (orders: Locator) => orders.locator('th[aria-sort]').evaluate((th) => (th.querySelector('.sort-arrow path')!.getAttribute('fill') !== 'none' ? 'filled' : `hollow: ${th.querySelector('button')!.title}`))
+
+test('Orders: a click does not stop the sorting; the mark and the keyboard stay with their order, and Cancel asks about that one', async () => {
+  const { page, orders } = await open()
+  const [aapl, msft, nvda, spy] = await place(page, [buy('AAPL', 10), buy('MSFT', 20), buy('NVDA', 30), buy('SPY', 40)])
+  // newest first, as it is by itself: a new one is the first soon after a click, wherever the keyboard rests
+  await row(orders, nvda!).locator('td.status').click()
+  await page.mouse.move(5, 5)
+  const tsla = await phonePlaces(buy('TSLA', 45))
+  await expect.poll(() => keys(orders), { timeout: 8000 }).toEqual([tsla, spy, nvda, msft, aapl])
+  await expect(orders.locator('.orders-list')).toBeFocused()
+
+  await orders.locator('th.price button').click()
+  await turning(msft!)
+  await row(orders, msft!).locator('td.status').click()
+  // under the pointer nothing moves, and the heading says so
+  const at = await row(orders, msft!).boundingBox()
+  await turn(true)
+  await expect.poll(() => sign(orders)).toMatch(/^hollow: Not in this order right now/)
+  expect(await keys(orders)).toEqual([tsla, spy, nvda, msft, aapl])
+  expect(await row(orders, msft!).boundingBox()).toEqual(at)
+  await page.mouse.move(5, 5)
+  await expect.poll(() => keys(orders), { timeout: 8000 }).toEqual([aapl, nvda, spy, tsla, msft])
+  expect(await sign(orders)).toBe('filled')
+  await expect(orders.locator('tr.current')).toContainText(`#${msft}`)
+
+  const cancel = row(orders, msft!).getByRole('button', { name: 'Cancel', exact: true })
+  await cancel.focus()
+  await turn(false)
+  await expect.poll(() => keys(orders), { timeout: 8000 }).toEqual([tsla, spy, nvda, msft, aapl])
+  await expect(cancel).toBeFocused()
+  await page.keyboard.press('Enter')
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog.locator('.cancel-list')).toContainText(`#${msft}`)
+  await expect(dialog.locator('.cancel-list')).not.toContainText(new RegExp([aapl, nvda, spy, tsla].map((id) => `#${id}`).join('|')))
+  await page.keyboard.press('Escape')
+  await expect(cancel).toBeFocused()
+  expect(await sent(page)).toEqual([])
+})
+
+test('Orders: a price is changed by keyboard alone: Escape discards its review, Send is for that order, and the arrows go on from it', async () => {
+  const { page, orders } = await open()
+  const [aapl, msft, nvda, spy] = await place(page, [buy('AAPL', 10), buy('MSFT', 20), buy('NVDA', 30), buy('SPY', 40)])
+  await orders.locator('th.price button').click()
+  await turning(msft!)
+  await page.mouse.move(5, 5)
+  const list = orders.locator('.orders-list')
+  const current = orders.locator('tr.current')
+  const review = orders.locator('.frozen-change')
+  const change = async () => {
+    await page.keyboard.press('Shift+F10')
+    await page.getByRole('menuitem', { name: 'Change the limit price…' }).click()
+    await page.mouse.move(5, 5)
+    await expect(orders.getByRole('textbox', { name: 'New limit price' })).toBeFocused()
+    await page.keyboard.type('21')
+    await page.keyboard.press('Enter')
+    await expect(review).toContainText(`Change #${msft} to 21.00`)
+    await expect(review).toBeFocused()
+  }
+  await list.focus()
+  for (let n = 0; n < 3; n++) await page.keyboard.press('ArrowDown')
+  await expect(current).toContainText(`#${msft}`)
+  await change()
+  // it holds the list for as long as it is open
+  await turn(true)
+  await expect.poll(() => sign(orders)).toMatch(/^hollow/)
+  await page.waitForTimeout(4500)
+  expect(await keys(orders)).toEqual([spy, nvda, msft, aapl])
+  await page.keyboard.press('Escape')
+  await expect(review).toHaveCount(0)
+  await expect(list).toBeFocused()
+  await expect(current).toContainText(`#${msft}`)
+  await expect.poll(() => keys(orders), { timeout: 8000 }).toEqual([aapl, nvda, spy, msft])
+  expect(await sent(page)).toEqual([])
+  await page.keyboard.press('ArrowUp')
+  await expect(current).toContainText(`#${spy}`)
+
+  // from the button too
+  await page.keyboard.press('ArrowDown')
+  await change()
+  await page.keyboard.press('Tab')
+  await expect(orders.getByRole('button', { name: 'Send change' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(review).toHaveCount(0)
+  await change()
+  await orders.getByRole('button', { name: 'Discard' }).click()
+  await page.mouse.move(5, 5)
+  await expect(list).toBeFocused()
+  await expect(current).toContainText(`#${msft}`)
+  expect(await sent(page)).toEqual([])
+
+  // sent while the others change places, it is that change and no other; the order in its place has the mark
+  await change()
+  await page.keyboard.press('Tab')
+  await turn(false)
+  await expect.poll(() => sign(orders)).toMatch(/^hollow/)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => sent(page)).toEqual([`replace ${msft}`])
+  await expect(row(orders, msft!)).toHaveCount(0)
+  await expect.poll(async () => (await keys(orders)).length).toBe(4)
+  const now = (await keys(orders)).find((id) => ![aapl, nvda, spy].includes(id))!
+  await expect(current).toContainText(`#${now}`)
+  await expect(list).toBeFocused()
+  await expect.poll(() => keys(orders), { timeout: 8000 }).toEqual([spy, nvda, now, aapl])
+  await page.keyboard.press('ArrowDown')
+  await expect(current).toContainText(`#${aapl}`)
+  expect(await sent(page)).toEqual([`replace ${msft}`])
 })
 
 test('Orders: the scrollbar of a list that gets longer moves no row under the pointer', async () => {
@@ -189,9 +302,8 @@ test('Orders: an order that ends keeps its row until the list is left, and no ot
   await page.mouse.click(now.x + now.width / 2, now.y + now.height / 2)
   await page.waitForTimeout(300)
   await expect(dialog).toHaveCount(0)
-  // once the hand is gone, so are they; the click left the list with the keyboard too
+  // once the hand is gone, so are they
   await page.mouse.move(5, 5)
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
   await expect.poll(() => keys(orders)).toEqual(newest.filter((id) => ![last, mine, above, newest[0], filled, ids[4]].includes(id)))
   expect(await sent(page)).toEqual([])
 })
@@ -300,7 +412,6 @@ test('Orders: an order that is no longer found while the list is in use can stil
   await expect(dialog.locator('.cancel-list')).toContainText(`#${aapl}`)
   await dialog.getByRole('button', { name: 'Keep' }).click()
   await page.mouse.move(5, 5)
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
   await expect.poll(() => keys(orders)).toEqual([agilent])
   expect(await sent(page)).toEqual([])
 })

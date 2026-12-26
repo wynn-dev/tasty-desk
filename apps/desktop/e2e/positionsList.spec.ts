@@ -225,6 +225,35 @@ test('Positions: whatever is closed and opened, no row moves until the list is l
   expect(await intents()).toBe(0)
 })
 
+test('Positions: a row that is no longer found while the list is in use stays the open position it is, until the list is left', async () => {
+  const page = await open()
+  await find().fill('a')
+  const close = row('AAPL').getByRole('button', { name: 'Close' })
+  await close.hover()
+  const at = (await close.boundingBox())!
+  // a buy of A fills: "a" now names exactly that one. Some AAPL is sold, and AMD is really closed.
+  await churn((positions) => {
+    const stock = positions.find((p) => p.symbol === 'AAPL')!
+    const a = { ...stock, key: 'new-A', symbol: 'A', underlying: 'A', streamerSymbol: undefined, quantity: 7 }
+    return [a, ...positions.filter((p) => p.symbol !== 'AMD').map((p) => (p === stock ? { ...p, quantity: 250 } : p))]
+  })
+  await expect(row('A')).toBeVisible()
+  await expect(list().locator('.found')).toHaveText('1 of 18')
+  await expect(row('AMD')).toContainText('Closed')
+  await expect(row('AMD').getByRole('button')).toHaveCount(0)
+  await expect(row('AAPL')).not.toHaveClass(/dim/)
+  await expect(row('AAPL')).not.toContainText('Closed')
+  await expect(row('AAPL').locator('td').nth(1)).toHaveText('250')
+  await expect(box().locator('tr.dim')).toHaveCount(1)
+  expect(await close.boundingBox()).toEqual(at)
+  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
+  await expectStaged(page, { name: 'AAPL', quantity: 250 })
+  await away()
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await expect.poll(names).toEqual(['A'])
+  expect(await intents()).toBe(0)
+})
+
 test('Positions: no notice, longer sum or wider number moves a row while the pointer is in the list', async () => {
   const page = await open()
   await resize(960, 640)

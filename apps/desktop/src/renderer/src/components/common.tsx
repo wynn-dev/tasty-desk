@@ -188,6 +188,7 @@ function endTyping(box: HTMLInputElement | null) {
 export function SymbolInput({
   onResolve,
   onLookup,
+  onText,
   placeholder = 'Symbol',
   initial,
   selection,
@@ -200,6 +201,12 @@ export function SymbolInput({
    * not follow: with the reason, or without one after a newer pick in the link group.
    */
   onLookup?: (symbol: string) => (why?: string) => void
+  /**
+   * For a form that also takes text left without Enter: what the box says and
+   * `onResolve` has not told, undefined once it was given up and the box names
+   * `initial` again. Such text stays in the box when it is left.
+   */
+  onText?: (text: string | undefined) => void
   placeholder?: string
   /** the panel's symbol, for a picker that sets it (and with it the link group's) */
   initial?: string
@@ -254,6 +261,11 @@ export function SymbolInput({
     show(entered.current ?? initial ?? '')
   }
 
+  const giveUp = () => {
+    onText?.(undefined)
+    showPanelSymbol()
+  }
+
   useEffect(() => {
     entered.current = undefined
     if (typing.current) missed.current = true
@@ -269,6 +281,7 @@ export function SymbolInput({
   const type = (value: string) => {
     typing.current = value !== ''
     setText(value)
+    onText?.(value)
     supersede()
     const q = value.trim()
     if (!q || q.includes(' ')) return
@@ -286,6 +299,7 @@ export function SymbolInput({
     if (!said) return
     const v = said === nameOfSymbol(shown.current) ? shown.current : said
     typing.current = missed.current = false
+    onText?.(v)
     const my = ++submitSeq.current
     const newest = startPick(link)
     const failed = onLookup?.(v)
@@ -296,7 +310,7 @@ export function SymbolInput({
       if (newest()) return false
       // Another panel picked after this Enter: show the panel's symbol again.
       entered.current = undefined
-      showPanelSymbol()
+      giveUp()
       return true
     }
     closeHits()
@@ -315,7 +329,7 @@ export function SymbolInput({
     } catch (e) {
       if (!dropped()) {
         // the box was left meanwhile: it names what the panel shows, and the message what did not load
-        if (!keepAll && !box.current?.matches(':focus')) showPanelSymbol()
+        if (!keepAll && !onText && !box.current?.matches(':focus')) showPanelSymbol()
         setErr(cleanError(e))
       }
       failed?.(newest() ? cleanError(e) : undefined)
@@ -346,7 +360,8 @@ export function SymbolInput({
         onBlur={() => {
           closeHits()
           // an Enter being looked up goes on, and names the panel once it is known
-          if (!busy && initial !== undefined && (typing.current || !text || err || missed.current)) showPanelSymbol()
+          if (onText) setErr(null)
+          else if (!busy && initial !== undefined && (typing.current || !text || err || missed.current)) showPanelSymbol()
           typing.current = false
         }}
         onKeyDown={(e) => {
@@ -360,7 +375,7 @@ export function SymbolInput({
           else if (e.key === 'Escape') {
             // what an Enter put in the ticket is its symbol already, and goes on being looked up
             if (busy && entered.current !== undefined) closeHits()
-            else showPanelSymbol()
+            else giveUp()
             endTyping(e.currentTarget)
           }
         }}

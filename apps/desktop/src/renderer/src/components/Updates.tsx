@@ -1,20 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverWords, toUpdate, updateWords, type RestartHold } from '@shared/update'
 import { tasty } from '../api'
-import { useLock, useUpdates } from '../store/app'
-import { Box } from '../store/box'
+import { updateOpenBox, useLock, useUpdates } from '../store/app'
 import { place } from './Alerts'
 import { cleanError, Icon } from './common'
 
-const openBox = new Box(false)
-
 /** In the status bar, only while there is something newer: an app that can be installed, or a server. */
 export function UpdateButton() {
-  const open = openBox.use()
+  const open = updateOpenBox.use()
   const u = useUpdates()
   if (!u || !(anyNewer(u) || u.server?.busy)) return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title="A newer version is ready" onClick={() => openBox.set(!open)}>
+    <button className="update-btn" data-updates aria-expanded={open} title="A newer version is ready" onClick={() => updateOpenBox.set(!open)}>
       Update
     </button>
   )
@@ -22,12 +19,11 @@ export function UpdateButton() {
 
 /** What there is to update, opened from the status bar or with Check for Updates… */
 export function Updates() {
-  const open = openBox.use()
+  const open = updateOpenBox.use()
   const locked = useLock()?.locked
-  useEffect(() => tasty.on('showUpdate', () => openBox.set(true)), [])
-  useEffect(() => {
-    if (locked) openBox.set(false)
-  }, [locked])
+  useEffect(() => tasty.on('showUpdate', () => updateOpenBox.set(true)), [])
+  // locking closes it; what is to be said at the start waits for the unlock
+  useEffect(() => (locked ? undefined : () => updateOpenBox.set(false)), [locked])
   return open && !locked ? <UpdateBox /> : null
 }
 
@@ -68,7 +64,7 @@ function UpdateBox() {
   /** what a restart would cut into, once it was asked for */
   const [holds, setHolds] = useState<RestartHold[]>([])
   const [err, setErr] = useState<string | null>(null)
-  const close = () => openBox.set(false)
+  const close = () => updateOpenBox.set(false)
 
   useLayoutEffect(() => {
     const back = document.activeElement as HTMLElement | null

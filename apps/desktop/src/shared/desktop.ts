@@ -74,6 +74,8 @@ export interface BootState {
   /** an order action could not be written to disk, and still is not */
   unsaved: boolean
   updates: Updates
+  /** a restart did not bring the new version: say so once */
+  showUpdate: boolean
   /** e2e only: expose test handles in the renderer */
   testHooks: boolean
 }

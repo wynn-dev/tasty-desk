@@ -82,6 +82,8 @@ describe('which release counts', () => {
     const uploading = release('0.2.7')
     uploading.assets[0].state = 'starter'
     expect(pick('0.2.6', uploading)).toBeUndefined()
+    // published in steps: the list or its signature is not there yet
+    expect(pick('0.2.6', release('0.2.7'), release('0.2.8', { signature: () => null }))).toBe('0.2.7')
   })
 
   it('knows the newest finished server, for one that cannot look itself', () => {
@@ -100,12 +102,13 @@ describe('the updater', () => {
   let states: UpdateState[]
   let blocked: UpdateFail | undefined
   let stageFails: Error | undefined
-  const make = (over: { version?: string; auto?: boolean; source?: null; fetch?: UpdaterDeps['fetch'] } = {}) =>
+  const make = (over: { version?: string; auto?: boolean; kept?: string; source?: null; fetch?: UpdaterDeps['fetch'] } = {}) =>
     new Updater({
       version: over.version ?? '0.2.6',
       arch: 'arm64',
       source: over.source === null ? undefined : { releases: `${base}/releases`, key: KEY },
       auto: over.auto ?? true,
+      kept: over.kept,
       changed: (s) => states.push(s),
       fetch: over.fetch ?? ((url, init) => fetch(url, init)),
       obstacle: () => blocked,
@@ -158,7 +161,6 @@ describe('the updater', () => {
     ['an older build under a newer name', () => release('0.2.7', { zips: { [zipName('0.2.7')]: 'app 0.2.5' }, listed: { [zipName('0.2.5')]: 'app 0.2.5' } })],
     ['the signed list of an older release', () => release('0.2.7', { listed: { [zipName('0.2.5')]: 'app 0.2.5' } })],
     ['changed bytes', () => release('0.2.7', { zips: { [zipName('0.2.7')]: 'something else' }, listed: { [zipName('0.2.7')]: 'app 0.2.7' } })],
-    ['no signature', () => release('0.2.7', { signature: () => null })],
     ['an empty signature', () => release('0.2.7', { signature: () => Buffer.from('\n') })],
     ['a signature by another key', () => release('0.2.7', { signature: (l) => Buffer.from(sign(null, l, generateKeyPairSync('ed25519').privateKey).toString('base64')) })],
     ['a signature of another list', () => release('0.2.7', { signature: (l) => signed(Buffer.concat([l, Buffer.from('\n')])) })]
@@ -181,6 +183,17 @@ describe('the updater', () => {
     expect(u.state).toMatchObject({ step: 'failed', fail: 'refused' })
     await u.check(true)
     expect(downloads()).toBe(2)
+  })
+
+  it('takes nothing that is not signed, and takes it once it is', async () => {
+    offer(release('0.2.7', { signature: () => null }))
+    const u = make()
+    await u.check()
+    expect(u.state.step).toBe('current')
+    expect(downloads()).toBe(0)
+    offer(release('0.2.7'))
+    await u.check()
+    expect(u.state).toMatchObject({ step: 'ready', next: '0.2.7' })
   })
 
   it('does not call a signature refused that could not be fetched', async () => {
@@ -261,6 +274,15 @@ describe('the updater', () => {
       expect(looks).toBeGreaterThanOrEqual(3)
     })
 
+    it('leaves on show that a restart did not bring the new version, until asked or hours later', async () => {
+      const u = start(nothingNew, { kept: '0.2.7' })
+      await vi.advanceTimersByTimeAsync(60 * MIN)
+      expect(looks).toBe(0)
+      expect(u.state).toMatchObject({ step: 'failed', fail: 'kept', next: '0.2.7' })
+      await u.check(true)
+      expect(u.state.step).toBe('current')
+    })
+
     it('does not look when that is turned off; asking still works', async () => {
       const u = start(nothingNew, { auto: false })
       await vi.advanceTimersByTimeAsync(24 * 60 * MIN)
@@ -309,5 +331,6 @@ it('has plain words for every state', () => {
   expect(say({ step: 'failed', fail: 'space' })).toMatch(/^Not enough free disk space\. Free up about 1 GB/)
   expect(say({ step: 'failed', fail: 'place' })).toMatch(/drag Tasty Desk to the Applications folder/)
   expect(say({ step: 'failed', fail: 'rights' })).toMatch(/^Your Mac account may not replace Tasty Desk\./)
+  expect(say({ step: 'failed', fail: 'kept', next: '0.2.7' })).toMatch(/^macOS did not install the new version\. The old one runs.* Try again, or install the new version by hand/)
   expect(say({ step: 'failed', fail: 'install' })).toMatch(/by hand from its release page/)
 })

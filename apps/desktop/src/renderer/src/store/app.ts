@@ -25,6 +25,7 @@ export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
 export const unsavedBox = new Box(false)
 export const updatesBox = new Box<Updates | null>(null)
+export const updateOpenBox = new Box(false)
 export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
 /** price alerts, kept and watched by the server */
 export const alertsBox = new Box<AlertsView>({ alerts: [] })
@@ -187,6 +188,8 @@ export async function initAppStores() {
   tasty.on('watchlists', afterSnapshot(putWatchlists))
   tasty.on('alerts', afterSnapshot((v) => alertsBox.set(v)))
 
+  // before a reload it may have held some
+  tasty.setDraft(false)
   const init = await tasty.init()
   const { boot } = init
   const { status } = boot
@@ -204,6 +207,7 @@ export async function initAppStores() {
   newsBox.set(boot.news)
   unsavedBox.set(boot.unsaved)
   updatesBox.set(boot.updates)
+  updateOpenBox.set(boot.showUpdate)
   watchlistsBox.set(boot.watchlists)
   alertsBox.set(boot.alerts)
   if (boot.agent) showAgent(boot.agent)
@@ -259,7 +263,7 @@ export function useHold(ids: string[]) {
 }
 
 let drafts = 0
-/** While `held`, a restart for an update asks first: order input that was not sent would be gone. */
+/** While `held` anywhere, a restart for an update asks first: order input that was not sent would be gone. */
 export function useDraft(held: boolean) {
   useEffect(() => {
     if (!held) return

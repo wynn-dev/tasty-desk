@@ -370,6 +370,18 @@ test('Orders: the mid beside each order, and a click on bid, mid or ask only fil
 
 test('Orders: the first quotes beside the price box do not move Review from under the pointer', async () => {
   const { page, orders } = await open()
+  // the order's own row asks for its quotes: none comes before the box is open, however long the click takes
+  await a.app.evaluate(() => {
+    const g = globalThis as any
+    const c = g.__tastyTest.client()
+    const emit = c.emit.bind(c)
+    const held: any[] = []
+    c.emit = (name: string, data: any) => (name === 'quotes' ? held.push(data) : emit(name, data))
+    g.__quotesGo = () => {
+      c.emit = emit
+      for (const b of held) emit('quotes', b)
+    }
+  })
   const [id] = await place(page, [buy('AMD', 1)])
   // each place Review and Discard are painted at, from the moment the box opens
   await page.evaluate(() => {
@@ -383,8 +395,10 @@ test('Orders: the first quotes beside the price box do not move Review from unde
     look()
   })
   await row(orders, id).getByText('1.00 db').click()
-  await expect(orders.locator('.market-prices')).toHaveText(/^Bid \d+\.\d\d ?Mid \d+\.\d+ ?Ask \d+\.\d\d$/)
   const places = () => page.evaluate(() => [...((window as any).__seen as Set<string>)])
+  await expect.poll(places).toHaveLength(1)
+  await a.app.evaluate(() => (globalThis as any).__quotesGo())
+  await expect(orders.locator('.market-prices')).toHaveText(/^Bid \d+\.\d\d ?Mid \d+\.\d+ ?Ask \d+\.\d\d$/)
   await expect.poll(async () => (await places()).map((s) => s.replace(/ [\d,]+$/, ''))).toEqual(['no quote', 'quotes'])
   const seen = await places()
   expect(new Set(seen.map((s) => s.split(' ').at(-1))).size).toBe(1)

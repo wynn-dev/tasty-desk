@@ -1,18 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
-import { HOLD_WORDS, releasePage, updateWords, type RestartHold } from '@shared/update'
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverUnsure, serverWords, stuck, toUpdate, updateWords, type RestartHold, type UpdateHalf } from '@shared/update'
 import { tasty } from '../api'
-import { updateOpenBox, useLock, useUpdate } from '../store/app'
+import { updateOpenBox, useLock, useUpdates } from '../store/app'
 import { place } from './Alerts'
 import { cleanError, Icon } from './common'
 
-/** In the status bar, only once a newer version can be installed, or was not when it should have been. */
+/** In the status bar, only while there is something newer: an app that can be installed or takes a hand, or a server. */
 export function UpdateButton() {
   const open = updateOpenBox.use()
-  const s = useUpdate()
-  const kept = s?.fail === 'kept'
-  if (s?.step !== 'ready' && !kept) return null
+  const u = useUpdates()
+  if (!u || !(anyNewer(u) || u.both || u.server?.busy)) return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title={kept ? 'The new version was not installed' : 'A newer version is ready'} onClick={() => updateOpenBox.set(!open)}>
+    <button className="update-btn" data-updates aria-expanded={open} title={stuck(u) ? 'A newer version could not be installed' : 'A newer version is ready'} onClick={() => (open || tasty.checkUpdate(true), updateOpenBox.set(!open))}>
       Update
     </button>
   )
@@ -28,12 +27,44 @@ export function Updates() {
   return open && !locked ? <UpdateBox /> : null
 }
 
+/** One line: what runs, what comes, and how it stands. */
+function Half({ name, version, next, children }: { name: string; version?: string; next?: string; children: ReactNode }) {
+  return (
+    <section className="update-half" aria-label={name}>
+      <b>{name}</b>
+      <span className="update-versions">
+        {version}
+        {next && (
+          <>
+            {' → '}
+            <b>{next}</b>
+          </>
+        )}
+      </span>
+      <div role="status">{children}</div>
+    </section>
+  )
+}
+
+function Command({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="update-command">
+      <code>{text}</code>
+      <button className="small" onClick={() => (tasty.copyText(text), setCopied(true))}>
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  )
+}
+
 function UpdateBox() {
-  const s = useUpdate()
+  const u = useUpdates()
   const box = useRef<HTMLDivElement>(null)
   /** what a restart would cut into, once it was asked for */
   const [holds, setHolds] = useState<RestartHold[]>([])
-  const [restarting, setRestarting] = useState(false)
+  /** what was pressed last: going on is with that */
+  const [pressed, setPressed] = useState<UpdateHalf>()
   const [err, setErr] = useState<string | null>(null)
   const close = () => updateOpenBox.set(false)
 
@@ -53,25 +84,34 @@ function UpdateBox() {
     window.addEventListener('resize', close)
     return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', esc), window.removeEventListener('resize', close))
   }, [])
-  if (!s) return null
+  if (!u) return null
 
-  const update = async (e: MouseEvent) => {
+  const { app, server } = u
+  const update = async (e: MouseEvent, only?: UpdateHalf) => {
     // a double-click must not answer the question that takes this button's place
     if (e.detail > 1) return
-    setRestarting(true)
     setErr(null)
+    setPressed(only)
     try {
-      const open = await tasty.restartToUpdate(holds)
-      if (!open.length) return
+      const open = await tasty.updateNow(holds, only)
       // all that is said now is accepted with the next press
-      setHolds((had) => [...new Set([...had, ...open])])
+      setHolds((had) => (open.length ? [...new Set([...had, ...open])] : []))
     } catch (e) {
       setErr(cleanError(e))
     }
-    setRestarting(false)
   }
-  const [is, next] = updateWords(s)
-  const busy = s.step === 'checking' || s.step === 'downloading'
+  const [is, next] = u.both && app.step === 'ready' ? ['Ready.', 'It is installed once the server is done.'] : updateWords(app)
+  const words = server && serverWords(u)
+  const can = toUpdate(u)
+  const updating = u.both || !!server?.busy || !!server?.restarting
+  const looking = app.step === 'checking' || app.step === 'downloading'
+  const unsure = serverUnsure(server)
+  /** the server was tried: the app need not wait for it */
+  const alone = can.app && !!words?.failed && (can.server || unsure)
+  /** automatic updates are off, and the app was not asked for: nor need the server bring it */
+  const apart = can.app && app.step === 'idle' && (can.server || alone)
+  /** a press looks first, and that decides */
+  const depends = alone || apart || (can.server ? app.step === 'checking' || (app.step === 'failed' && !stuck(u)) : unsure)
   return (
     <div ref={box} className="alert-list update-box" role="dialog" aria-label="Updates" tabIndex={-1} style={place(document.querySelector('.update-btn'), 340)}>
       <h2>
@@ -80,30 +120,29 @@ function UpdateBox() {
           <Icon name="close" />
         </button>
       </h2>
-      <div className="update-half">
-        <b>Mac app</b>
-        <span className="update-versions">
-          {s.version}
-          {s.next && (
-            <>
-              {' → '}
-              <b>{s.next}</b>
-            </>
+      <Half name="Mac app" version={app.version} next={app.next}>
+        <span className={app.step === 'failed' ? 'update-failed' : 'update-is'}>{is}</span> {next}
+        {app.next && <WhatsNew version={app.next} />}
+        {app.step !== 'never' && (
+          <label className="check">
+            <input type="checkbox" checked={app.auto} onChange={(e) => tasty.setAutoUpdate(e.target.checked)} />
+            Update automatically
+          </label>
+        )}
+      </Half>
+      {words && (
+        <Half name="Server" version={server.version} next={serverNext(u)}>
+          <span className={words.failed ? 'update-failed' : 'update-is'}>{words.is}</span> {words.next}
+          {serverNext(u) && serverNext(u) !== app.next && <WhatsNew version={serverNext(u)!} />}
+          {words.command && <Command key={words.command} text={words.command} />}
+          {words.command === SERVER_BY_HAND && (
+            <a href="https://github.com/wynn-dev/tasty-desk#3-run-it" target="_blank" rel="noreferrer">
+              If it runs system-wide
+            </a>
           )}
-        </span>
-        <p role="status">
-          <span className={s.step === 'failed' ? 'update-failed' : 'update-is'}>{is}</span> {next}
-          {s.next && (
-            <>
-              {' '}
-              <a href={releasePage(s.next)} target="_blank" rel="noreferrer">
-                What’s new
-              </a>
-            </>
-          )}
-        </p>
-      </div>
-      {s.step === 'ready' && holds.map((h) => (
+        </Half>
+      )}
+      {!updating && holds.map((h) => (
         <p key={h} className="warn-box" role="alert">
           {HOLD_WORDS[h]}
         </p>
@@ -113,23 +152,48 @@ function UpdateBox() {
           {err}
         </div>
       )}
-      {s.step !== 'never' && (
-        <div className="update-foot">
-          <label className="check">
-            <input type="checkbox" checked={s.auto} onChange={(e) => tasty.setAutoUpdate(e.target.checked)} />
-            Update automatically
-          </label>
-          {s.step === 'ready' ? (
-            <button className="primary" disabled={restarting} onClick={(e) => void update(e)}>
-              {restarting ? 'Restarting…' : holds.length ? 'Restart anyway' : 'Update'}
-            </button>
-          ) : (
-            <button disabled={busy} onClick={() => tasty.checkUpdate()}>
-              {s.step === 'failed' ? 'Try again' : 'Check now'}
-            </button>
-          )}
-        </div>
+      {!updating && !holds.length && (can.server || (can.app && !looking)) && (
+        <p className="update-note">
+          {depends ? 'What is updated restarts for a moment.' : !can.server ? 'Tasty Desk restarts for a moment.' : can.app ? 'Server and app restart for a moment.' : 'The server restarts for a moment.'}
+          {(can.server || unsure) && ' An order that is reviewed but not sent has to be reviewed again.'}
+        </p>
       )}
+      <div className="update-foot">
+        {updating ? (
+          <button disabled>Updating…</button>
+        ) : holds.length ? (
+          <button className="primary" onClick={(e) => void update(e, pressed)}>
+            Restart anyway
+          </button>
+        ) : alone || apart ? (
+          <>
+            {alone && <button onClick={(e) => void update(e)}>Try both again</button>}
+            {apart && <button onClick={(e) => void update(e, 'server')}>{alone ? 'Server only' : 'Update the server'}</button>}
+            <button className="primary" onClick={(e) => void update(e, alone ? 'app' : undefined)}>
+              {!alone ? 'Update both' : apart ? 'App only' : 'Update the app'}
+            </button>
+          </>
+        ) : can.server || (can.app && !looking) ? (
+          <button className="primary" onClick={(e) => void update(e)}>
+            {can.server && can.app ? 'Update both' : 'Update'}
+          </button>
+        ) : (
+          <button disabled={looking} onClick={() => tasty.checkUpdate()}>
+            {app.step === 'failed' ? 'Try again' : 'Check now'}
+          </button>
+        )}
+      </div>
     </div>
+  )
+}
+
+function WhatsNew({ version }: { version: string }) {
+  return (
+    <>
+      {' '}
+      <a href={releasePage(version)} target="_blank" rel="noreferrer">
+        What’s new
+      </a>
+    </>
   )
 }

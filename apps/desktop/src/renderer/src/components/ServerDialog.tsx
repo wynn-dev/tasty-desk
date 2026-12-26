@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { LockSettings } from '@shared/desktop'
 import type { ConnState, Env, ServerLinkStatus } from '@shared/types'
 import { tasty } from '../api'
-import { lockBox, settingsBox, useLock, useSettings, useStatus } from '../store/app'
+import { lockBox, settingsBox, useLock, useSettings, useStatus, useUpdates } from '../store/app'
 import { cleanError } from './common'
 import { Modal } from './Modal'
 
@@ -75,10 +75,12 @@ function AppLockSettings({ onError }: { onError: (e: string | null) => void }) {
 /** Server settings: pairing, connection and device status, read-only, app lock. */
 export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose: () => void }) {
   const status = useStatus()
+  const updates = useUpdates()
   const settings = useSettings()
   const server: ServerLinkStatus = status?.server ?? { state: 'unpaired', permissions: [] }
   const paired = server.state !== 'unpaired'
   const connected = server.state === 'connected'
+  const updating = !!updates?.server?.restarting && !connected
   const [pairing, setPairing] = useState(!paired)
   const [linkOrCode, setLinkOrCode] = useState('')
   const [url, setUrl] = useState(server.url ?? '')
@@ -158,7 +160,8 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
             )}
           </dl>
         )}
-        {paired && server.error && server.state !== 'connected' && server.error !== err && <p className="error-box">{server.error}</p>}
+        {updating && <p className="muted">The server is updating. It restarts and comes back by itself.</p>}
+        {paired && !updating && server.error && !connected && server.error !== err && <p className="error-box">{server.error}</p>}
         {connected && !canReview && !pairing && (
           <p className="muted">
             This device cannot review orders, and an order is sent only after a review. To allow reviews, on the server run <code>{grant} preview</code>.

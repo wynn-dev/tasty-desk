@@ -7,7 +7,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import { app, autoUpdater, net } from 'electron'
-import type { UpdateFail, UpdateState } from '@shared/update'
+import { isNewer, type UpdateFail, type UpdateState } from '@shared/update'
 import { testHooksEnabled } from './lock'
 
 /**
@@ -46,16 +46,6 @@ export function updateSource(): UpdateSource | undefined {
   return JSON.parse(readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8')).updates
 }
 
-/** 1.2.3 as numbers. Anything else, such as `edge` or 1.2.3-rc.1, is no finished version. */
-const numbers = (version: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number)
-
-export function isNewer(a: string, b: string): boolean {
-  const [x, y] = [numbers(a), numbers(b)]
-  if (!x || !y) return false
-  const at = x.findIndex((n, i) => n !== y[i])
-  return at >= 0 && x[at] > y[at]
-}
-
 export interface Release {
   version: string
   /** the ZIP's name, as the signed list has it */
@@ -66,13 +56,20 @@ export interface Release {
   signature: string
 }
 
+/** The finished ones: no draft, no pre-release, no `edge`. */
+function finished(releases: unknown) {
+  if (!Array.isArray(releases)) throw new UpdateError('github', 'no list of releases')
+  return releases.filter((r) => r?.draft === false && r.prerelease === false && /^v\d/.test(r.tag_name)).map((r) => ({ version: r.tag_name.slice(1) as string, r }))
+}
+
+/** The highest finished release that has a server. */
+export const newestServer = (releases: unknown): string | undefined =>
+  finished(releases).filter(({ r }) => r.assets?.some((a: { name?: string }) => a.name?.startsWith('tdsrv-'))).reduce<string | undefined>((best, { version }) => (isNewer(version, best ?? '0.0.0') ? version : best), undefined)
+
 /** The highest finished release above `current` that has a Mac app for `arch`. One without (server only), or without its signed list, is nothing new. */
 export function pickRelease(releases: unknown, current: string, arch: string): Release | undefined {
-  if (!Array.isArray(releases)) throw new UpdateError('github', 'no list of releases')
   let best: Release | undefined
-  for (const r of releases) {
-    if (r?.draft !== false || r.prerelease !== false || !/^v\d/.test(r.tag_name)) continue
-    const version: string = r.tag_name.slice(1)
+  for (const { version, r } of finished(releases)) {
     if (!isNewer(version, best?.version ?? current)) continue
     const name = `Tasty-Desk-${version}-${arch}.zip`
     const asset = (n: string) => r.assets?.find((a: { name?: string; state?: string }) => a.name === n && a.state === 'uploaded')
@@ -173,7 +170,7 @@ export class Updater {
     if (this.state.auto && Date.now() >= this.nextAt) void this.check()
   }
 
-  /** Never rejects: what came of it is in the state. One that is ready stays the one: a newer still is found after the restart. */
+  /** Turned off and not asked, it only looks. Never rejects: what came of it is in the state. One that is ready stays the one: a newer still is found after the restart. */
   async check(asked = false): Promise<void> {
     if (!this.d.source || this.state.step === 'ready') return
     this.asked ||= asked
@@ -196,7 +193,9 @@ export class Updater {
       this.set({ step: 'checking', next: undefined, fail: undefined, detail: undefined })
       const list = await this.get(releases, LIST_TIMEOUT_MS, (r) => r.json())
       found = pickRelease(list, this.d.version, this.d.arch)
+      this.state = { ...this.state, server: newestServer(list) }
       if (!found) return this.set({ step: 'current' })
+      if (!this.state.auto && !this.asked) return this.set({ step: 'idle', next: found.version })
       if (!this.asked && this.refused.has(found.version)) throw new UpdateError('refused')
       const why = this.d.obstacle(found.size)
       if (why) throw new UpdateError(why)

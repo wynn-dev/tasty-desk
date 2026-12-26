@@ -2,14 +2,21 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions } from './app'
+import { startSimServer } from '../scripts/sim-server.mjs'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions } from './app'
+import { updateProxy } from './updateProxy'
 
 // Updating the app from a release page of the test's own, up to what macOS would be given. Which release counts, and what is refused: tests/updates.test.ts.
 
 let a: Launched
 let github: Server | undefined
+let proxy: Awaited<ReturnType<typeof updateProxy>> | undefined
 test.afterEach(async () => {
   await a?.close()
+  if (proxy) await Promise.all([proxy.stop(), a.server.stop()])
+  proxy = undefined
+  changed = false
+  zipHeld = undefined
   github?.close()
   github = undefined
 })
@@ -17,7 +24,12 @@ test.afterEach(async () => {
 /** The answer to the list of releases: a version to find, none, or an error. */
 let newest: string | null | number
 let source = ''
+/** The file is not the one the signed list names. */
+let changed = false
+/** The file does not come before this is over. */
+let zipHeld: Promise<void> | undefined
 async function release() {
+  github?.close()
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   let base = ''
   github = createServer((q, r) => {
@@ -27,8 +39,8 @@ async function release() {
     const name = `Tasty-Desk-${newest}-${process.arch}.zip`
     const zip = `Tasty Desk ${newest}`
     const list = Buffer.from(`# Tasty Desk ${newest}\n${createHash('sha256').update(zip).digest('hex')}  ${name}\n`)
-    const files: Record<string, string | Buffer> = { [name]: zip, SHA256SUMS: list, 'SHA256SUMS.sig': sign(null, list, privateKey).toString('base64') }
-    if (q.url !== '/releases') return void r.end(files[q.url!.slice(1)])
+    const files: Record<string, string | Buffer> = { [name]: changed ? `${zip}!` : zip, SHA256SUMS: list, 'SHA256SUMS.sig': sign(null, list, privateKey).toString('base64') }
+    if (q.url !== '/releases') return void Promise.resolve(q.url!.endsWith('.zip') && zipHeld).then(() => r.end(files[q.url!.slice(1)]))
     r.end(JSON.stringify(newest ? [{ tag_name: `v${newest}`, draft: false, prerelease: false, assets: Object.keys(files).map((name) => ({ name, state: 'uploaded', size: 20, browser_download_url: `${base}/${name}` })) }] : []))
   })
   await new Promise<void>((done) => github!.listen(0, '127.0.0.1', done))
@@ -79,7 +91,7 @@ test('found by itself: one quiet item, its box, and a restart that keeps the des
   await reopen()
   await expect.poll(() => a.app.windows().length).toBe(2)
   // in whichever window: nothing is said of a failed install
-  expect((await a.page.evaluate(() => window.tasty.init())).boot.update).toMatchObject({ version: '99.0.1', step: 'idle' })
+  expect((await a.page.evaluate(() => window.tasty.init())).boot.updates.app).toMatchObject({ version: '99.0.1', step: 'idle' })
   for (const w of a.app.windows()) await expect(w.getByRole('dialog', { name: 'Updates' })).toHaveCount(0)
 })
 
@@ -135,9 +147,22 @@ test('a failed look by itself says nothing', async () => {
   await release()
   await open()
   await a.page.waitForTimeout(17_000)
-  expect(await a.page.evaluate(async () => (await window.tasty.init()).boot.update.step)).toBe('failed')
+  expect(await a.page.evaluate(async () => (await window.tasty.init()).boot.updates.app.step)).toBe('failed')
   await expect(item()).toHaveCount(0)
   await expect(box()).toHaveCount(0)
+})
+
+test('a newer version that is refused: nothing opens, and the quiet item says why and what to do', async () => {
+  newest = '99.0.1'
+  changed = true
+  await release()
+  await open()
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await expect(box()).toHaveCount(0)
+  await item().click()
+  await expect(box()).toContainText('The new version was refused. It is not exactly what was released for Tasty Desk. Nothing was installed.')
+  await expect(box().getByRole('button', { name: 'Try again' })).toBeVisible()
+  expect(await staged()).toEqual([])
 })
 
 test('unsent input in a ticket or in Orders is asked about first, and nothing is sent', async () => {
@@ -223,7 +248,7 @@ test('input that only one window holds counts in every window', async () => {
   await choose()
   await expect(box()).toContainText('Ready.')
   await page.keyboard.press('Escape')
-  const asks = async (from: Page) => expect(await from.evaluate(() => window.tasty.restartToUpdate([]))).toEqual(['draft'])
+  const asks = async (from: Page) => expect(await from.evaluate(() => window.tasty.updateNow([], 'app'))).toEqual(['draft'])
   const opened = a.app.waitForEvent('window')
   await page.evaluate(() => window.tasty.popout({ component: 'orders', params: { link: 'none' } }, 200, 200))
   const other = await opened
@@ -266,16 +291,26 @@ test('input that only one window holds counts in every window', async () => {
   await expect(ticket.getByRole('button', { name: 'Link group none' })).toBeVisible()
   await pickSymbol(ticket, 'AAPL')
   await asks(other)
+
+  // an order that was refused before it went out: what was typed is still there
+  await a.app.evaluate(async () => {
+    const c = (globalThis as any).__tastyTest.client()
+    const call = c.call.bind(c)
+    const RpcError = await call('no.such.method', {}).catch((e: Error) => e.constructor)
+    c.call = async (method: string, ...rest: unknown[]) => {
+      if (method === 'orders.preview') throw new RpcError('invalid', 'Refused')
+      return call(method, ...rest)
+    }
+  })
+  await page.evaluate(() => window.tasty.updateSettings({ confirmOrders: false }))
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket.getByRole('button', { name: /^New order/ })).toHaveAttribute('title', /^This order was not sent\./)
+  await asks(other)
 })
 
-test('an order that waits for the server is not sent once the restart began, even if the server is back', async () => {
-  newest = '99.0.1'
-  await release()
-  await open()
+/** An order on its way while the server is not connected to tastytrade: it is tried again and again. */
+async function keepTrying() {
   const { page } = a
-  await choose()
-  await expect(box()).toContainText('Ready.')
-  // the server is not connected to tastytrade: the send is tried again and again
   await a.app.evaluate(async () => {
     const t = (globalThis as any).__tastyTest
     const c = t.client()
@@ -298,6 +333,17 @@ test('an order that waits for the server is not sent once the restart began, eve
   })
   const count = (what: 'tried' | 'out') => a.app.evaluate((_e, w) => (globalThis as any).__tastyTest[w] as number, what)
   await expect.poll(() => count('tried')).toBeGreaterThan(1)
+  return count
+}
+
+test('an order that waits for the server is not sent once the restart began, even if the server is back', async () => {
+  newest = '99.0.1'
+  await release()
+  await open()
+  const { page } = a
+  await choose()
+  await expect(box()).toContainText('Ready.')
+  const count = await keepTrying()
   await box().getByRole('button', { name: 'Update', exact: true }).click()
   await expect(box()).toContainText('An order, change or cancel is being sent. What has not gone out yet will not be sent')
   // a window slow to close, and the connection comes back meanwhile
@@ -313,4 +359,437 @@ test('an order that waits for the server is not sent once the restart began, eve
   await gone(() => a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()))
   await reopen()
   expect(await a.page.evaluate(async () => JSON.stringify((await window.tasty.init()).boot.account.orders))).not.toContain('AAPL')
+})
+
+// The server's half, from a stand-in that says what a server with this version would.
+
+const env = () => a.page.locator('.statusbar .env')
+const half = (name: string) => box().getByRole('region', { name })
+const button = (name: string) => box().getByRole('button', { name, exact: true })
+async function openWith(...[version, state, permissions]: [string, Parameters<typeof updateProxy>[2], string?]) {
+  await release()
+  const server = await startSimServer()
+  proxy = await updateProxy(server, version, state)
+  await open({ server, env: proxy.env(permissions) })
+  return proxy
+}
+
+test('one button updates the server, waits until it is back, then the app', async () => {
+  newest = '99.0.1'
+  // the server has it ready and keeps it for the weekend
+  const server = await openWith('99.0.0', { state: 'waiting', latest: '99.0.1', reason: 'It installs by itself this weekend.' })
+  await expect(item()).toBeVisible()
+  await choose()
+  await expect(half('Server')).toContainText('Ready. It installs by itself this weekend. The button below installs it now.')
+  await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('99.0.0 → 99.0.1')
+  await expect(box()).toContainText('Server and app restart for a moment.')
+  server.onPress(() => server.set({ state: 'waiting', requested: true, reason: 'An order is being sent.' }))
+  await button('Update both').click()
+  await expect(half('Server')).toContainText('An order is being sent.')
+  await expect(half('Mac app')).toContainText('It is installed once the server is done.')
+  await expect(button('Updating…')).toBeDisabled()
+
+  server.set({ state: 'installing', reason: undefined })
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  await expect(half('Server')).toContainText('It restarts and comes back by itself')
+  await a.page.waitForTimeout(1200)
+  await expect(a.page.getByRole('button', { name: 'Reconnect' })).toHaveCount(0)
+  expect(server.asked.filter((m) => m === 'server.update')).toHaveLength(1)
+  await gone(async () => server.back('99.0.1', { state: 'current', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } }))
+})
+
+test('what is typed while the server updates is asked about before the app restarts', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const { page } = a
+  const popTicket = async (symbol: string) => {
+    const opened = a.app.waitForEvent('window')
+    await page.evaluate(() => window.tasty.popout({ component: 'ticket', params: { link: 'none' } }, 200, 200))
+    const ticket = panel(await opened, 'ticket')
+    await pickSymbol(ticket, symbol)
+    return ticket
+  }
+  await popTicket('MSFT')
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'waiting', requested: true, reason: 'An order is being sent.' }))
+  // the server's restart clears no ticket, so there is nothing to ask yet
+  await button('Update both').click()
+  await expect(button('Updating…')).toBeDisabled()
+  const later = await popTicket('AMD')
+  server.set({ state: 'installing', reason: undefined })
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.1', { state: 'current', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } })
+  await expect(box()).toContainText('has input that was not sent. A restart clears it.', { timeout: 40_000 })
+  await expect(half('Server')).toContainText('Up to date.')
+  await expect(later).toContainText('AMD')
+  await gone(() => button('Restart anyway').click())
+})
+
+test('an OK given before the server updates does not count after it', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const { page } = a
+  await choose()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await page.keyboard.press('Escape')
+  server.onPress(() => server.set({ state: 'waiting', requested: true }))
+  const said = page.evaluate(() => window.tasty.updateNow(['draft', 'unsaved', 'sending']))
+  said.catch(() => {}) // the app is gone
+  await expect.poll(() => server.asked).toContain('server.update')
+  const ticket = panel(page, 'ticket')
+  await ticket.getByRole('button', { name: /^Link group/ }).click()
+  await ticket.getByRole('button', { name: 'none', exact: true }).click()
+  await pickSymbol(ticket, 'AMD')
+  server.set({ state: 'current', requested: false, last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } })
+  expect(await said).toEqual(['draft'])
+  await expect(ticket).toContainText('AMD')
+  await expect(item()).toBeVisible()
+})
+
+/** Close in Positions, on the server's stand-in. */
+async function stageClose(symbol: RegExp) {
+  await showTab(a.page, 'Positions')
+  await panel(a.page, 'positions').locator('tbody tr', { hasText: symbol }).first().getByRole('button', { name: 'Close' }).click()
+  return panel(a.page, 'ticket')
+}
+const updated = { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } as const
+
+test('a close that was not sent is kept through the update of the server, and asked about before the app restarts', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const ticket = await stageClose(/^AAPL/)
+  const quantity = ticket.getByRole('textbox', { name: /^Quantity/ })
+  await quantity.fill('37')
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update both').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  await expect(ticket).toContainText('The server is updating')
+  await expect(quantity).toHaveValue('37')
+  server.back('99.0.1', { state: 'current', last: updated })
+  await expect(box()).toContainText('has input that was not sent. A restart clears it.', { timeout: 40_000 })
+  await expect(quantity).toHaveValue('37')
+  await gone(() => button('Restart anyway').click())
+})
+
+test('a close is cleared after the update of the server if its position changed meanwhile', async () => {
+  newest = null
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const phone = await pairPhone(a.server, 'all')
+  const ticket = await stageClose(/^AAPL/)
+  await expect(ticket.locator('.legs')).toContainText('AAPL')
+  await item().click()
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  const accountNumber = '5WT00001'
+  const i = await phone.preview({ accountNumber, order: { orderType: 'Market', timeInForce: 'Day', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Sell to Close', quantity: 1 }] } })
+  expect((await phone.submitIntent({ accountNumber, intentId: i.id })).outcome).toBe('accepted')
+  await expect(ticket.locator('.legs')).toContainText('AAPL')
+  server.back('99.0.1', { state: 'current', last: updated })
+  await expect(ticket).toContainText('The position changed since Close was clicked', { timeout: 40_000 })
+})
+
+test('an order that is tried again is asked about before the server is updated, and then not sent, however long that waits', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await choose()
+  await expect(half('Mac app')).toContainText('Ready.')
+  const count = await keepTrying()
+  server.onPress(() => server.set({ state: 'waiting', requested: true, reason: 'Pressed.' }))
+  await button('Update both').click()
+  await expect(box()).toContainText('An order, change or cancel is being sent.')
+  expect(server.asked).not.toContain('server.update')
+  const before = await count('tried')
+  await expect.poll(() => count('tried')).toBeGreaterThan(before)
+  await button('Restart anyway').click()
+  await expect(half('Server')).toContainText('Pressed.')
+  // tastytrade is back while the server still waits
+  await a.app.evaluate(() => void ((globalThis as any).__tastyTest.down = false))
+  await a.page.waitForTimeout(3000)
+  expect(await count('out')).toBe(0)
+  // an order of after that is sent as ever
+  await placeOrder(a.page, { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ symbol: 'MSFT', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] })
+  const orders = () => a.page.evaluate(async () => JSON.stringify((await window.tasty.init()).boot.account.orders))
+  await expect.poll(orders).toContain('MSFT')
+  expect(await orders()).not.toContain('AAPL')
+})
+
+test('the server waits for the app’s download, which stays in sight', async () => {
+  newest = '99.0.1'
+  let come = () => {}
+  zipHeld = new Promise((done) => (come = done))
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update both').click()
+  await expect(button('Updating…')).toBeDisabled()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  await expect(half('Server')).toContainText('It follows once the Mac app is downloaded.')
+  await expect(item()).toBeVisible()
+  expect(server.asked).not.toContain('server.update')
+  come()
+  await expect(half('Mac app')).toContainText('It is installed once the server is done.')
+  server.go()
+  await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
+})
+
+test('the app alone, pressed while it is still downloading, restarts once it can', async () => {
+  newest = '99.0.1'
+  let come = () => {}
+  zipHeld = new Promise((done) => (come = done))
+  const server = await openWith('99.0.0', { state: 'failed', latest: '99.0.1', reason: 'No space.' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  await button('Update the app').click()
+  await expect(button('Updating…')).toBeDisabled()
+  await gone(async () => come())
+  expect(server.asked).not.toContain('server.update')
+})
+
+for (const what of ['paired with another server', 'without its server'])
+  test(`${what} by the time the app is downloaded: nothing is updated`, async () => {
+    newest = '99.0.1'
+    let come = () => {}
+    zipHeld = new Promise((done) => (come = done))
+    const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+    await item().click()
+    await expect(half('Mac app')).toContainText('Downloading…')
+    await button('Update both').click()
+    await expect(half('Server')).toContainText('It follows once the Mac app is downloaded.')
+    if (what === 'without its server') {
+      server.go()
+      await expect(half('Server')).toContainText('Not connected.')
+      come()
+      await expect(box()).toContainText('Nothing was updated or restarted.')
+      // now it is about the app alone
+      return gone(() => button('Update').click())
+    }
+    const sim = await startSimServer()
+    const other = await updateProxy(sim, '99.0.0', { state: 'available', latest: '99.0.1' })
+    try {
+      // the window loads anew once it is paired, and the box closes with it
+      await a.page.evaluate((link) => window.tasty.pairServer({ link }), other.env().TASTY_DESK_PAIR).catch(() => {})
+      await expect.poll(() => other.asked).toContain('server.updateStatus')
+      come()
+      await item().click()
+      await expect(half('Mac app')).toContainText('Ready.')
+      await expect(button('Update both')).toBeVisible()
+      await a.page.waitForTimeout(1000)
+      expect([...server.asked, ...other.asked]).not.toContain('server.update')
+    } finally {
+      await other.stop()
+      await sim.stop()
+    }
+  })
+
+test('no longer allowed to trade by the time the app is downloaded: that is said, not a lost connection, and nothing is updated', async () => {
+  newest = '99.0.1'
+  let come = () => {}
+  zipHeld = new Promise((done) => (come = done))
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Downloading…')
+  await button('Update both').click()
+  await expect(half('Server')).toContainText('It follows once the Mac app is downloaded.')
+  const [device] = JSON.parse(a.server.cli(['devices', 'list', '--json']))
+  a.server.cli(['devices', 'deny', device.id, 'trade'])
+  await expect(half('Server')).toContainText('This device may only look.')
+  come()
+  // the button is back, for the app alone, so the press is over
+  await expect(button('Update')).toBeVisible()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('This device may only look.')
+  await expect(box().locator('.error-box')).toHaveCount(0)
+  expect(server.asked).not.toContain('server.update')
+})
+
+test('why the server was not updated is still said when the item is opened again', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  // a look clears it on the server
+  server.onCheck(() => server.set({ state: 'available', reason: undefined, fix: undefined }))
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'downloading', requested: true }))
+  await button('Update both').click()
+  await expect.poll(() => server.asked).toContain('server.update')
+  await item().click()
+  await expect(box()).toHaveCount(0)
+  server.set({ state: 'failed', requested: false, reason: 'The disk is too full.', fix: 'Free some space.' })
+  await item().click()
+  await a.page.waitForTimeout(1500)
+  await expect(half('Server')).toContainText('The disk is too full. Free some space.')
+  await expect(button('Update the app')).toBeVisible()
+})
+
+test('what only one half has found yet, the other looks for when the item is opened', async () => {
+  // the app was first
+  newest = '99.0.1'
+  let server = await openWith('99.0.0', { state: 'current' })
+  server.onCheck(() => server.set({ state: 'available', latest: '99.0.1' }))
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await item().click()
+  await expect(half('Server')).toContainText('99.0.0 → 99.0.1')
+  await expect(button('Update both')).toBeVisible()
+  await a.close()
+  await server.stop()
+  await a.server.stop()
+
+  // the server was first
+  newest = null
+  server = await openWith('99.0.0', { state: 'current' })
+  await expect.poll(() => a.page.evaluate(async () => (await window.tasty.init()).boot.updates.app.step), { timeout: 30_000 }).toBe('current')
+  newest = '99.0.1'
+  server.set({ state: 'available', latest: '99.0.1' })
+  await item().click()
+  await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
+  await expect(button('Update both')).toBeVisible()
+})
+
+test('a press looks again before it decides what to update', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'current' })
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect.poll(() => server.asked).toContain('server.checkUpdate')
+  server.onCheck(() => server.set({ state: 'available', latest: '99.0.1' }))
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update').click()
+  await expect.poll(() => server.asked).toContain('server.update')
+  server.go()
+  await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
+})
+
+test('with automatic updates off, opening the item downloads nothing, and the server can go alone', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'waiting', latest: '99.0.1', reason: 'It installs by itself this weekend.' })
+  await a.page.evaluate(() => window.tasty.setAutoUpdate(false))
+  await item().click()
+  await expect(half('Mac app')).toContainText('1.0.0 → 99.0.1')
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  await expect(button('Update both')).toBeVisible()
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update the server').click()
+  await expect.poll(() => server.asked).toContain('server.update')
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.1', { state: 'current', last: updated })
+  await expect(half('Server')).toContainText('Up to date.', { timeout: 40_000 })
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  expect(await staged()).toEqual([])
+  // now the app, as it is asked for
+  await gone(() => button('Update').click())
+})
+
+test('a server that could not look says so, and the app goes alone only when told to', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'unknown' })
+  server.onCheck(() => 'The server did not answer in time.')
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  // pressed before anything is known of the server
+  expect(await a.page.evaluate(() => window.tasty.updateNow([]))).toEqual([])
+  await item().click()
+  await expect(half('Server')).toContainText('Could not find out whether there is a newer version. The server did not answer in time. Try again.')
+  await button('Try both again').click()
+  await expect(button('Try both again')).toBeVisible()
+  await a.page.waitForTimeout(1000)
+  await expect(half('Mac app')).toContainText('Ready.')
+  expect(server.asked).not.toContain('server.update')
+  await gone(() => button('Update the app').click())
+})
+
+test('a server that was up to date and then could not look, or was lost, keeps the app from going alone too', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'current' })
+  await expect(item()).toBeVisible({ timeout: 25_000 })
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('Up to date.')
+  await expect.poll(() => server.asked).toContain('server.checkUpdate')
+  server.onCheck(() => 'The server did not answer in time.')
+  await button('Update').click()
+  await expect(half('Server')).toContainText('Could not find out whether there is a newer version.')
+  await expect(button('Update the app')).toBeVisible()
+  // found by the next look, but the connection goes before that is said
+  server.onCheck(() => {
+    server.go()
+  })
+  await button('Try both again').click()
+  await expect(box().locator('.error-box')).toContainText('The connection to the server was lost before its update began. Nothing was updated or restarted.')
+  expect(server.asked).not.toContain('server.update')
+})
+
+test('with automatic updates off, a server whose update failed can be tried again with the app, alone, or be left out', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'failed', latest: '99.0.1', reason: 'The disk is too full.', fix: 'Free some space.' })
+  await a.page.evaluate(() => window.tasty.setAutoUpdate(false))
+  await item().click()
+  await expect(half('Mac app')).toContainText('Available. Not downloaded yet.')
+  await expect(box().locator('.update-foot button')).toHaveText(['Try both again', 'Server only', 'App only'])
+  server.onPress(() => server.set({ state: 'installing', requested: true, reason: undefined, fix: undefined }))
+  await button('Try both again').click()
+  await expect.poll(() => server.asked, { timeout: 30_000 }).toContain('server.update')
+  server.go()
+  await gone(async () => server.back('99.0.1', { state: 'current', last: updated }))
+})
+
+test('a server that went back leaves the app as it is, and the app can go alone', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await choose()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update both').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.0', { state: 'available', latest: '99.0.1', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'went_back', reason: 'It did not answer within a minute.' } })
+  await expect(half('Server')).toContainText('99.0.1 did not start, so 99.0.0 runs again. It did not answer within a minute.', { timeout: 40_000 })
+  await expect(env()).toHaveText('SIMULATOR')
+  await expect(button('Try both again')).toBeVisible()
+  await gone(() => button('Update the app').click())
+})
+
+test('only the server has something newer: it is updated, and the app stays open', async () => {
+  newest = null
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  await expect(item()).toBeVisible()
+  await item().click()
+  server.onPress(() => server.set({ state: 'installing', requested: true }))
+  await button('Update').click()
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.1', { state: 'current', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } })
+  await expect(half('Server')).toContainText('Up to date.', { timeout: 40_000 })
+  await expect(item()).toHaveCount(0)
+  await expect(env()).toHaveText('SIMULATOR')
+})
+
+test('an older server has a command to copy, and a device that may only look no button', async () => {
+  newest = null
+  let server = await openWith('0.2.6', null)
+  await choose()
+  await expect(half('Server')).toContainText('0.2.6')
+  expect(server.asked).toEqual([])
+  await a.close()
+  await server.stop()
+  await a.server.stop()
+
+  server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' }, 'read')
+  await expect(item()).toBeVisible()
+  await choose()
+  await expect(half('Server')).toContainText('This device may only look.')
+  await expect(button('Update')).toHaveCount(0)
+  await expect(button('Check now')).toBeVisible()
+  expect(server.asked).toContain('server.checkUpdate')
 })

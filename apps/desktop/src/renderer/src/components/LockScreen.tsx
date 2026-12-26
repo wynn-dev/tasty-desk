@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { tasty } from '../api'
 import { fmtTimeET } from '../format'
-import { useLock, useStatus } from '../store/app'
+import { useLock, useStatus, useUpdates } from '../store/app'
 import { Layer } from './Modal'
 
 const REASON: Record<string, string> = {
@@ -19,6 +19,7 @@ const REASON: Record<string, string> = {
 export function LockScreen() {
   const lock = useLock()
   const status = useStatus()
+  const updating = useUpdates()?.server?.restarting
   const locked = !!lock?.locked
   const [now, setNow] = useState(Date.now())
 
@@ -67,7 +68,7 @@ export function LockScreen() {
       <div className="lock-foot">
         <span className={`conn conn-${up ? 'connected' : server?.state === 'connecting' ? 'connecting' : 'disconnected'}`}>
           <i />
-          {up ? 'Server connected' : server?.state === 'unpaired' ? 'Not paired' : 'Server offline'}
+          {up ? 'Server connected' : updating ? 'Server is updating' : server?.state === 'unpaired' ? 'Not paired' : 'Server offline'}
         </span>
         <span className="clock">{fmtTimeET(now)} ET</span>
       </div>

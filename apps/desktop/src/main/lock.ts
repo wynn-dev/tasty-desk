@@ -24,7 +24,7 @@ export interface OrderGrant {
 export type Press = { epoch: number | undefined }
 
 const LOCKED = 'Tasty Desk is locked. Unlock it first.'
-const VOIDED = 'Tasty Desk was locked, or its lock settings changed, after this was requested. Try again.'
+const VOIDED = 'Tasty Desk was locked, its lock settings changed, or an update was started, after this was requested. Try again.'
 
 /**
  * macOS user presence through Touch ID. Electron's promptTouchID asks for
@@ -59,7 +59,7 @@ export class AppLock {
   /** when a check last SUCCEEDED since the last lock (never set by a fallback); 0 = none */
   private lastAuthAt = 0
   private idleTimer: NodeJS.Timeout | null = null
-  /** bumps on every lock and policy change: requests and grants from before are dead */
+  /** bumps on every lock, policy change and `revoke`: requests and grants from before are dead */
   private epoch = 0
   /** order prompts run one after another, never shared between actions */
   private chain: Promise<unknown> = Promise.resolve()
@@ -123,6 +123,11 @@ export class AppLock {
     this.epoch++
     this.prompt = null
     this.lastAuthAt = 0
+  }
+
+  /** Ends what was asked for and has not gone out yet, without locking. */
+  revoke() {
+    this.epoch++
   }
 
   lockNow(reason = 'manual') {

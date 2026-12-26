@@ -8,6 +8,7 @@ import { DB_FILE, RUNTIME_FILE } from './paths'
 import { checkOwnerOnly, loadMasterKey, masterKeyPath } from './secrets'
 import { CREDENTIALS_SECRET, loadCredentials, unreadableLogin } from './session'
 import { describeTls, loadTls } from './tls'
+import { updateReport } from './update/command'
 
 export type CheckLevel = 'ok' | 'warn' | 'fail' | 'skip'
 export interface Check {
@@ -30,9 +31,10 @@ export async function runDoctor(configDir: string, opts: { network?: boolean; si
   const out: Check[] = []
   let cfg: ServerConfig
   let dataDir: string
+  let autoUpdate: boolean
   try {
     const configured = loadConfig(configDir)
-    dataDir = configured.dataDir
+    ;({ dataDir, autoUpdate } = configured)
     cfg = serverFor(configured, opts.simulator)
     out.push({ level: 'ok', name: 'config', detail: `${configPath(configDir)} (env ${cfg.env}${cfg.readOnly ? ', read-only' : ''})` })
   } catch (e) {
@@ -51,6 +53,9 @@ export async function runDoctor(configDir: string, opts: { network?: boolean; si
   } catch {
     out.push({ level: 'fail', name: 'data dir', detail: `${cfg.dataDir} is not writable` })
   }
+
+  const updates = updateReport(configDir, dataDir, autoUpdate)
+  out.push({ level: updates.ok ? 'ok' : 'warn', name: 'updates', detail: updates.text })
 
   let box: ReturnType<typeof loadMasterKey>['box'] | null = null
   let keySource = ''

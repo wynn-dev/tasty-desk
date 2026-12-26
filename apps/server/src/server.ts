@@ -1,5 +1,5 @@
 import type { Server, ServerWebSocket } from 'bun'
-import { rmSync } from 'node:fs'
+import { rmSync, statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { blankSecrets, type MarketSink } from '@tasty-desk/core'
@@ -81,6 +81,7 @@ import { isDiskFull } from './reserve'
 import type { SecretBox } from './secrets'
 import { CREDENTIALS_SECRET, ServerSession } from './session'
 import { loadTls, type TlsInfo } from './tls'
+import { Updater, type UpdaterOptions } from './update/updater'
 import { VERSION } from './version'
 
 const AUTH_TIMEOUT_MS = 15_000
@@ -110,7 +111,7 @@ const LEGACY_ORDER_METHODS = new Set(['orders.dryRun', 'orders.dryRunBracket', '
  * backpressure, keyed by what they describe (one slot per account, per
  * intent), never by event name alone.
  */
-const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device', 'intent', 'metrics', 'surface', 'alerts'])
+const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device', 'intent', 'metrics', 'surface', 'alerts', 'serverUpdate'])
 
 function holdKey(name: EventName, data: unknown): string {
   const d = data as { accountNumber?: string; id?: string; symbol?: string }
@@ -140,6 +141,12 @@ export interface DeskServerOptions {
   devicePollMs?: number
   /** volatility-surface sampler tuning (tests) */
   surface?: SurfaceOptions
+  /** how this server updates itself; without it, it says that it can't and never looks */
+  update?: Omit<UpdaterOptions, 'version' | 'quiet' | 'install' | 'databaseBytes' | 'changed' | 'log'> & {
+    version?: string
+    /** the server has stopped: put the new version in place and end this process */
+    replace(v: { from: string; to: string }): void
+  }
 }
 
 interface SockData {
@@ -383,6 +390,7 @@ export class DeskServer {
   readonly metrics: MetricsService
   readonly surfaces: SurfaceService
   readonly alerts: AlertService
+  readonly updates: Updater
   tls: TlsInfo | null = null
   listen!: ListenDecision
   url = ''
@@ -467,6 +475,24 @@ export class DeskServer {
       load: () => opts.store.getKv<PriceAlerts>(alertsKey),
       save: (l) => opts.store.setKv(alertsKey, l),
       changed: (l) => this.broadcast('alerts', l),
+      log: (l) => this.log(l)
+    })
+    const { update } = opts
+    this.updates = new Updater({
+      version: VERSION,
+      ...(update ?? { cannot: { why: 'This server does not run as a service.' }, automatic: false, api: '', key: '' }),
+      quiet: {
+        sending: () => this.engine.sending(),
+        lost: () => this.engine.lost(),
+        open: () => {
+          if (this.approvals.size) return 'An agent waits for the owner to approve an order.'
+          if (this.engine.intents.unsent(this.session.env).length) return 'An order review is open.'
+          return this.jobs.size ? 'A calculation is running.' : null
+        }
+      },
+      install: (v) => this.installUpdate(v),
+      databaseBytes: () => statSync(opts.store.db.filename).size,
+      changed: (u) => this.broadcast('serverUpdate', u),
       log: (l) => this.log(l)
     })
     this.session.on({
@@ -632,11 +658,18 @@ export class DeskServer {
 
   // ------------------------------------------------------------ lifecycle
 
-  async start() {
+  /**
+   * `trial`: a new version shows first that it works. It listens and has its
+   * database open, but answers nobody except its own health check, talks to
+   * nobody and changes nothing outside the database until `open`: it may still
+   * be undone, database included.
+   */
+  async start(o: { trial?: boolean } = {}) {
     // First of all: a start that finds another server here must change nothing.
     this.unlock = lockDataDir(this.opts.store.dataDir)
     try {
-      this.run()
+      this.bind()
+      if (!o.trial) this.open()
     } catch (e) {
       await this.stop()
       throw e
@@ -644,8 +677,9 @@ export class DeskServer {
   }
 
   private unlock: (() => void) | null = null
+  private opened = false
 
-  private run() {
+  private bind() {
     const cfg = this.opts.config
     const host = this.opts.host ?? cfg.listen.host
     const port = this.opts.port ?? cfg.listen.port
@@ -693,14 +727,19 @@ export class DeskServer {
     })
     this.url = this.publicUrl()
     for (const w of this.listen.warnings) this.log(`WARNING: ${w}`)
+  }
 
+  /**
+   * Begin to work: everything that acts, and everybody who connects. `works`
+   * is called when all that can fail here is done, and before anything goes
+   * out or anybody is let in: until it returns, a trial can still be undone.
+   */
+  open(works?: () => void) {
     this.checkDisk()
     this.timers.push(setInterval(() => this.checkDisk(), 30_000))
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
-    this.startedAt = new Date().toISOString()
-    this.writeRuntime()
     // Before anything of an earlier run is taken up again, or can be sent.
     if (this.session.env === 'mock') this.engine.intents.forgetSimulator()
     this.engine.start()
@@ -715,7 +754,43 @@ export class DeskServer {
       }, 3600_000)
     )
     this.alerts.start()
+    works?.()
+    this.opened = true
+    this.startedAt = new Date().toISOString()
+    this.writeRuntime()
     void this.session.start().catch(() => {})
+    this.updates.start()
+  }
+
+  /** Answers why not now, or stops everything and has the new version put in place. */
+  private async installUpdate(v: { from: string; to: string }): Promise<string | null> {
+    // From this check to the first `await` nothing else runs, and after it nothing can be sent any more.
+    let busy: string | null
+    try {
+      busy = this.engine.sending()
+      // Closing comes last: it can't be taken back.
+      if (!busy) {
+        this.opts.store.audit({ actor: 'server', action: 'server.update', args: `${v.from} to ${v.to}`, outcome: 'ok' })
+        busy = this.engine.close('The server is being updated; nothing was sent. Review the order again once it is back.')
+      }
+    } catch (e) {
+      busy = `The server can't write to its database: ${(e as Error).message}.`
+    }
+    if (busy) return busy
+    // The apps hear why the connection ends, and which reviews ended with it.
+    await Bun.sleep(100)
+    // Whatever stopping does: nothing works here any more, so it goes on to the restart.
+    await Promise.race([this.stop({ keepLock: true }), Bun.sleep(5000)]).catch((e) => this.log(`Update: ${(e as Error).message}`))
+    this.opts.update!.replace(v)
+    return null
+  }
+
+  /** The address to reach this listener at from this computer. */
+  get listenUrl(): string {
+    const listener = new URL(this.server!.url)
+    if (listener.hostname === '0.0.0.0') listener.hostname = '127.0.0.1'
+    if (listener.hostname === '[::]') listener.hostname = '[::1]'
+    return listener.href
   }
 
   private startedAt = ''
@@ -725,22 +800,21 @@ export class DeskServer {
   private writeRuntime() {
     const mode = { env: this.session.env, readOnly: this.session.readOnly, readOnlyLocked: this.session.readOnlyLocked }
     this.runtimeMode = mode
-    const listener = new URL(this.server!.url)
-    if (listener.hostname === '0.0.0.0') listener.hostname = '127.0.0.1'
-    if (listener.hostname === '[::]') listener.hostname = '[::1]'
     try {
       writeSecretFile(
         join(this.opts.config.dataDir, RUNTIME_FILE),
-        JSON.stringify({ pid: process.pid, locks: true, url: this.url, listenUrl: listener.href, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
+        JSON.stringify({ pid: process.pid, locks: true, url: this.url, listenUrl: this.listenUrl, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
       )
     } catch (e) {
       this.log(`could not write the runtime file: ${(e as Error).message}`)
     }
   }
 
-  async stop() {
+  /** `keepLock`: this process ends right after, and until then no other server may start on this data. */
+  async stop(o: { keepLock?: boolean } = {}) {
     for (const t of this.timers) clearInterval(t)
     this.timers = []
+    this.updates.stop()
     this.approvals.rejectAll()
     this.engine.stop()
     this.metrics.stop()
@@ -754,6 +828,7 @@ export class DeskServer {
     // Without the lock, the runtime file is another server's.
     if (!this.unlock) return
     rmSync(join(this.opts.config.dataDir, RUNTIME_FILE), { force: true })
+    if (o.keepLock) return
     this.unlock()
     this.unlock = null
   }
@@ -772,6 +847,7 @@ export class DeskServer {
     const ip = clientIp(peer, req.headers.get('x-forwarded-for'), cfg.proxy.trustForwarded, cfg.proxy.trustedProxies)
     const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
     if (!checkHost(req.headers.get('host'), this.allowedHosts())) return new Response('Forbidden host', { status: 403, headers })
+    if (!this.opened && url.pathname !== '/healthz') return new Response('The server is starting', { status: 503, headers })
     switch (url.pathname) {
       case WS_PATH: {
         const origin = req.headers.get('origin')
@@ -1373,6 +1449,14 @@ export class DeskServer {
       }
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'server.setReadOnly', args: String(p.readOnly), outcome: 'ok' })
       return this.session.status
+    },
+    'server.updateStatus': () => this.updates.view,
+    'server.checkUpdate': () => this.updates.check(),
+    'server.update': (c) => {
+      const { canUpdate, cannot, fix } = this.updates.view
+      if (!canUpdate) throw new RpcError(ERR.badRequest, `${cannot}${fix ? ` To update: ${fix}` : ''}`)
+      this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'server.update', permission: 'trade', outcome: 'ok', detail: 'asked for the newest release' })
+      return this.updates.request()
     },
     'devices.list': () => {
       const online = new Set([...this.conns.values()].map((c) => c.device?.id).filter(Boolean))

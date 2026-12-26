@@ -46,6 +46,8 @@ export interface ServerConfig {
   }
   /** pairing code lifetime */
   pairingTtlMinutes: number
+  /** as a service: install new releases by itself, while markets are closed (default true) */
+  autoUpdate: boolean
 }
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
@@ -82,6 +84,7 @@ export function defaultConfig(configDir: string, patch: Partial<ServerConfig> = 
     flushIntervalMs: 33,
     limits: { authPerMinute: 20, orderActionsPerMinute: 30, cancelsPerMinute: 120 },
     pairingTtlMinutes: 10,
+    autoUpdate: true,
     ...patch
   }
 }
@@ -114,6 +117,8 @@ export function validateConfig(c: ServerConfig): string[] {
   if (!Number.isInteger(c.listen?.port) || c.listen.port < 0 || c.listen.port > 65535) errs.push('listen.port must be 0-65535')
   if (c.tls && (typeof c.tls.cert !== 'string' || !c.tls.cert || typeof c.tls.key !== 'string' || !c.tls.key)) errs.push('tls needs both cert and key paths')
   if (typeof c.dataDir !== 'string' || !c.dataDir) errs.push('dataDir must be a non-empty path')
+  // "false" as text would count as on.
+  if (typeof c.autoUpdate !== 'boolean') errs.push(`autoUpdate must be true or false (got ${JSON.stringify(c.autoUpdate)})`)
   if (c.publicUrl && !/^https?:\/\//.test(c.publicUrl)) errs.push('publicUrl must start with http:// or https://')
   // A limit of 0 refuses everything it counts (every cancel, every sign-in). Text, or a number
   // too large for JSON, never compares as reached: that switches the limit off.

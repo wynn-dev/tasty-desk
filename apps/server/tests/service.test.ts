@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { installService, planService, readManifest, renderLaunchdPlist, renderSystemdUnit, uninstallService, type ServiceSpec } from '../src/service'
+import { changeProgram, installService, moveService, planService, readManifest, renderLaunchdPlist, renderSystemdUnit, uninstallService, type ServiceSpec } from '../src/service'
 
 const golden = (name: string) => readFileSync(join(import.meta.dir, 'golden', name), 'utf8')
 const UPDATE = process.env.UPDATE_GOLDEN === '1'
@@ -110,6 +110,73 @@ describe('install and uninstall', () => {
       expect(readFileSync(plan.unitPath, 'utf8')).toBe('mine')
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a service that updates itself', () => {
+  const setup = (platform: 'linux' | 'darwin') => {
+    const root = mkdtempSync(join(tmpdir(), 'tdsrv-svc-'))
+    const [home, configDir, dataDir, program] = ['home', 'cfg', 'data dir', 'downloaded'].map((d) => join(root, d))
+    for (const d of [home, configDir, dataDir]) mkdirSync(d)
+    writeFileSync(program, 'the new program', { mode: 0o755 })
+    const old: ServiceSpec = { platform, scope: 'user', command: ['/usr/local/bin/tdsrv'], configDir, dataDir, home, startArgs: ['--read-only', '--port', '9000'] }
+    const dir = join(dataDir, 'bin')
+    const own: ServiceSpec & { own: NonNullable<ServiceSpec['own']> } = { ...old, startArgs: ['--read-only'], command: [join(dir, 'run')], own: { dir, program } }
+    const ran: string[][] = []
+    return { root, configDir, dir, old, own, ran, run: (cmd: string[]) => (ran.push(cmd), { code: 0, output: '' }) }
+  }
+
+  for (const platform of ['linux', 'darwin'] as const) {
+    it(`${platform}: a new one runs from a folder of its own; uninstall leaves the program there`, () => {
+      const t = setup(platform)
+      const plan = planService(t.own, 501)
+      installService(t.own, plan, t.run)
+      expect(readFileSync(join(t.dir, 'tdsrv'), 'utf8')).toBe('the new program')
+      expect(readFileSync(plan.unitPath, 'utf8')).toContain(join(t.dir, 'run'))
+      expect(readManifest(t.configDir)).toMatchObject({ programDir: t.dir })
+      uninstallService(t.configDir, t.run)
+      expect([existsSync(join(t.dir, 'run')), existsSync(join(t.dir, 'tdsrv')), existsSync(plan.unitPath)]).toEqual([false, true, false])
+      rmSync(t.root, { recursive: true })
+    })
+
+    it(`${platform}: one of an earlier version is moved there, with its start flags and what its owner wrote into it`, () => {
+      const t = setup(platform)
+      const plan = planService(t.old, 501)
+      installService(t.old, plan, t.run)
+      const mark = platform === 'linux' ? 'UMask=0077' : '<key>Umask</key>'
+      writeFileSync(plan.unitPath, readFileSync(plan.unitPath, 'utf8').replace(mark, `Environment=TASTY_FORCE_READONLY=1\n${mark}`))
+      t.ran.length = 0
+      // Twice: the first may have been cut off.
+      for (let i = 0; i < 2; i++) moveService(t.own, readManifest(t.configDir)!, planService(t.own, 501), t.run)
+      const unit = readFileSync(plan.unitPath, 'utf8')
+      const same = planService({ ...t.own, startArgs: t.old.startArgs }, 501).unitContent.replace(mark, `Environment=TASTY_FORCE_READONLY=1\n${mark}`)
+      const lines = (s: string) => s.split('\n').sort()
+      expect(lines(unit)).toEqual(lines(same))
+      expect(t.ran.slice(0, 2)).toEqual(plan.reload)
+      expect(readManifest(t.configDir)).toMatchObject({ programDir: t.dir, files: [plan.unitPath, join(t.dir, 'run')], uninstall: plan.uninstall })
+      rmSync(t.root, { recursive: true })
+    })
+  }
+
+  it('leaves a unit alone that it does not know', () => {
+    expect(changeProgram('[Service]\nExecStart=/usr/bin/docker run tdsrv\n', 'linux', '/x')).toBeNull()
+    expect(changeProgram('<plist></plist>', 'darwin', '/x')).toBeNull()
+  })
+
+  it('says why a service cannot update itself, and the command that helps', async () => {
+    const { serviceCannot } = await import('../src/update/command')
+    const run = Object.getOwnPropertyDescriptor(process, 'execPath')!
+    Object.defineProperty(process, 'execPath', { value: '/usr/local/bin/tdsrv', configurable: true })
+    try {
+      const m = { version: 1 as const, platform: 'linux' as const, scope: 'user' as const, files: [], dirs: [], uninstall: [], installedAt: '' }
+      expect(serviceCannot(null, '/data')?.fix).toBe('tdsrv update')
+      expect(serviceCannot({ ...m, scope: 'system' }, '/data')?.fix).toBe('sudo tdsrv update && sudo tdsrv service restart')
+      expect(serviceCannot(m, '/data')?.fix).toBe('tdsrv service install')
+      expect(serviceCannot({ ...m, programDir: '/other/bin' }, '/data')?.fix).toBe('tdsrv service install')
+      expect(serviceCannot({ ...m, programDir: '/data/bin' }, '/data')).toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'execPath', run)
     }
   })
 })

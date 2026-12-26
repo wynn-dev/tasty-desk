@@ -4,12 +4,13 @@ Description=Tasty Desk server (tdsrv)
 Documentation=https://github.com/wynn-dev/tasty-desk
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
 ExecStart=/usr/local/bin/tdsrv start --config /etc/tdsrv --allow-private-http
 Restart=on-failure
-RestartSec=5
+RestartSec=2
 UMask=0077
 NoNewPrivileges=yes
 User=tdsrv

@@ -294,6 +294,63 @@ test('"all you hold" is true or not said, and a change of what is held is said b
   await expect(notice).toHaveCount(0)
 })
 
+test('an edit of the ticket is not said to be a change of the position, and a notice names no quantity that is gone', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  const notice = t.ticket.locator('.ticket-notice')
+  const sells = (quantity: number) => placeOrder(page, { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action: 'Sell to Close' }] })
+  const review = async () => {
+    await t.price.fill('900')
+    await t.review.click()
+    await expect(t.send).toBeVisible()
+  }
+  /** the review is gone, and nothing is said of a position */
+  const quietly = async () => {
+    await expect(t.send).toHaveCount(0)
+    await page.waitForTimeout(200)
+    await expect(notice).toHaveCount(0)
+  }
+  await pick(t, 'MSFT')
+  await send(t, '250', '2')
+
+  // the size follows what is held; another side, or a typed size, is another quantity than the notice names
+  await pick(t, 'AAPL') // 100 held
+  await t.side('Sell').click()
+  await sells(40)
+  await expect(notice).toContainText('the quantity is now 60.')
+  await t.side('Buy').click()
+  await expect(t.qty).toHaveValue('250')
+  await expect(notice).toHaveCount(0)
+  await t.side('Sell').click()
+  await sells(10)
+  await expect(notice).toContainText('the quantity is now 50.')
+  await t.qty.fill('31')
+  await expect(notice).toHaveCount(0)
+
+  // a review ends with an edit of side, action or symbol, while the same is held
+  await review()
+  await t.side('Buy').click()
+  await quietly()
+  await t.side('Sell').click()
+  await review()
+  await t.ticket.locator('label', { hasText: 'Action' }).locator('select').selectOption('Sell to Open')
+  await quietly()
+  await t.side('Sell').click()
+  await review()
+  await pick(t, 'MSFT')
+  await quietly()
+
+  // the side it has already changes nothing: a fill after that is still said
+  await pick(t, 'AAPL')
+  await t.side('Sell').click()
+  await review()
+  await t.side('Sell').click()
+  await expect(t.send).toBeVisible()
+  await sells(5)
+  await expect(notice).toContainText('Your AAPL position changed: check the quantity and review again.')
+  await expect(t.send).toHaveCount(0)
+})
+
 test('another account holds something else: the size follows it, and says so', async () => {
   const page = await open()
   const t = ticketOf(page)

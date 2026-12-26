@@ -345,6 +345,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** What it was, in front of a notice that it is another now. */
   const holdingChanged = (was: typeof holding) =>
     was.acct !== acct ? 'The account changed' : `Your ${legs.filter((_, i) => was.closing[i] !== closing[i] || (closing[i] > 0 && closingOld)).map((l) => nameOfSymbol(l.instrument.symbol)).join(', ')} position changed`
+  /** the notice that says a quantity, and that quantity */
+  const saidSize = useRef<{ text: string; qty: string } | null>(null)
   /** what the suggested size was last worked out from */
   const sized = useRef<{ legs: TicketLeg[]; usual: UsualSizes; holding: typeof holding } | null>(null)
   // Follows the draft's own legs and sides, and what this account holds of them; never another ticket's order.
@@ -357,11 +359,21 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     // What the symbol is, and so its size, is not known before the answer.
     if (lookup && Object.keys(usual).length) return (setQtyText(''), setSizeFrom(undefined))
     const { size, from } = startSize(legs.map((l, i) => ({ symbol: l.instrument.symbol, instrumentType: l.instrument.instrumentType, ratio: l.ratio, held: closing[i] })), usual)
-    if (was && plainText(size) !== qtyText) setNotice(`${holdingChanged(was)}: the quantity is now ${plainText(size)}.`)
+    if (was && plainText(size) !== qtyText) {
+      saidSize.current = { text: `${holdingChanged(was)}: the quantity is now ${plainText(size)}.`, qty: plainText(size) }
+      setNotice(saidSize.current.text)
+    }
     setQtyText(plainText(size))
     setSizeFrom(from)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [legs, usual, holdingKey, dataLive])
+  // Another quantity since, by an edit or another side: that notice is no longer true.
+  useEffect(() => {
+    const said = saidSize.current
+    if (!said || said.qty === qtyText) return
+    saidSize.current = null
+    setNotice((n) => (n === said.text ? null : n))
+  }, [qtyText])
   const staged = legs[0]?.instrument
   // Panels like Positions/Watchlist stage bare instruments; fetch the full one
   // (tick table, multiplier) so prices snap to valid increments.
@@ -454,17 +466,21 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }, [closeSrc, account.positions, dataLive, phase])
 
   // Nor is a review of an order that closes anything: it was made on what was held then. The quantity stays what the trader reviewed.
-  const reviewedOn = useRef(holding)
+  const reviewedOn = useRef({ ...holding, legs })
   useEffect(() => {
-    if (closeSrc || goingOut || (phase.kind !== 'reviewing' && phase.kind !== 'reviewed')) return
     const was = reviewedOn.current
-    if (was.acct === acct && was.closing.join() === closing.join() && (was.old || !closingOld)) return
+    if (was.acct === acct && was.closing.join() === closing.join() && (was.old || !closingOld)) {
+      was.legs = legs
+      return
+    }
+    if (closeSrc || goingOut || (phase.kind !== 'reviewing' && phase.kind !== 'reviewed')) return
     reviewSeq.current++
     reviewLock.current = false
     setPhase({ kind: 'editing' })
-    setNotice(`${holdingChanged(was)}: check the quantity and review again.`)
+    // Other legs or sides close something else, with the same held: the trader's own edit is no news.
+    if (was.legs === legs) setNotice(`${holdingChanged(was)}: check the quantity and review again.`)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [holdingKey, phase])
+  }, [holdingKey, phase, legs])
 
   const legSyms = useMemo(() => legs.map((l) => quoted(l).instrument.streamerSymbol), [legs, full, lookup])
   useThrottledQuotes(legSyms, 150)
@@ -657,7 +673,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     // From here on this is an order, not a suggestion, and what became of the one before it is no news.
     setUsual(null)
     setNotice(null)
-    reviewedOn.current = holding
+    reviewedOn.current = { ...holding, legs }
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
     if (priced && typedPrice === undefined && px !== undefined) setPrice(priceText(px))

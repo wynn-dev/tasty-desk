@@ -90,6 +90,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       ['end', 'Back to the latest bar'],
       [keyText(MENU_KEYS.undo), 'Take back a drawing'],
       [keyText(MENU_KEYS.redo), 'Redo it'],
+      ['⌥A', 'Price alert at the crosshair'],
       ['⌥H', 'Horizontal line at the crosshair'],
       ['⌥J', 'Horizontal ray at the crosshair'],
       ['⌥V', 'Vertical line at the crosshair'],

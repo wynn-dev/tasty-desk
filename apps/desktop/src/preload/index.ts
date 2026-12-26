@@ -54,6 +54,7 @@ const events: Record<string, string> = {
   lock: EVT.lock,
   userState: EVT.userState,
   watchlists: EVT.watchlists,
+  alerts: EVT.alerts,
   freshness: EVT.freshness,
   unsaved: EVT.unsaved,
   intent: EVT.intent,
@@ -61,6 +62,7 @@ const events: Record<string, string> = {
   news: EVT.news,
   newsSound: EVT.newsSound,
   showOrders: EVT.showOrders,
+  showAlerts: EVT.showAlerts,
   waiting: EVT.waiting,
   alarm: EVT.alarm,
   metrics: EVT.metrics,
@@ -120,6 +122,9 @@ const api: TastyApi = {
 
   remoteWatchlists: () => invoke(IPC.remoteWatchlists),
   editWatchlists: (e) => invoke(IPC.editWatchlists, e),
+  addAlert: (on) => invoke(IPC.addAlert, on),
+  moveAlert: (id, price) => invoke(IPC.moveAlert, id, price),
+  removeAlerts: (ids) => invoke(IPC.removeAlerts, ids),
 
   linkState: () => invoke(IPC.linkGet),
   setLink: (color, inst) => ipcRenderer.send(SEND.linkSet, color, inst),

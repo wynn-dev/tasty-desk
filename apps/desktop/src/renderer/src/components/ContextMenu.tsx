@@ -123,6 +123,9 @@ export function notice(text: string | null, at: Point = last?.at ?? lastPointer,
   noticeBox.set(text ? { text, at, ok } : null)
 }
 
+/** For what closes with a press outside it: one in the menu, or beside it while it is open, is the menu's. */
+export const inMenu = (at: EventTarget | null) => at instanceof Element && !!at.closest('.ctx-menu, .menu-shade')
+
 export function closeMenu() {
   const m = menuBox.get()
   if (!m) return

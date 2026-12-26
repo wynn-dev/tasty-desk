@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { listIndicators, type ChartEngine, type DrawingType, type IndicatorConfig, type ParamSpec } from '@tasty-desk/charts'
 import { plainNumber, plainText } from '@tasty-desk/core/typed'
 import { Icon } from '../../components/common'
+import { inMenu } from '../../components/ContextMenu'
 import { NumberField } from '../../components/NumberField'
 
 interface Tool {
@@ -197,7 +198,7 @@ export function IndicatorMenu({ engine, indicators, edit, onClose }: { engine: C
   const [editing, setEditing] = useState<string | null>(edit ?? null)
   const defs = listIndicators()
   useEffect(() => {
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest?.('.ind-btn') && onClose()
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest?.('.ind-btn') && !inMenu(e.target) && onClose()
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('mousedown', close)
     window.addEventListener('keydown', esc)

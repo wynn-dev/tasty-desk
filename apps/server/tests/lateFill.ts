@@ -7,7 +7,7 @@
 // `moveEntry` that the working one was changed there, `retype Stop` or `retype
 // Market` that it was changed to that type there, `refuse` that a change made there
 // was rejected (`refuse gone`: and the order it was for ended too), `nextDay` that more than 24
-// hours went by, `plain` that no cancel fills anything first any more,
+// hours went by, `trade MSFT 5000` that MSFT traded at that price, `plain` that no cancel fills anything first any more,
 // `lose` that the next order (`lose cancel`, `lose replace`: the next cancel or change) gets no answer and
 // only `arrive` has it reach the broker.
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
@@ -24,7 +24,7 @@ try {
   const link = () => formatPairingLink({ url: h.url, code: createPairingCode(h.store, { ttlMs: 600_000, permissions: ['read', 'preview', 'trade', 'modify'] }) })
   console.log(JSON.stringify({ link: link(), again: link() }))
   for await (const chunk of Bun.stdin.stream()) {
-    const [command, type] = new TextDecoder().decode(chunk).trim().split(' ')
+    const [command, type, price] = new TextDecoder().decode(chunk).trim().split(' ')
     if (command === 'lose' || command === 'arrive') {
       if (command === 'lose') sim.faults.unshift({ on: type === 'cancel' || type === 'replace' ? type : 'submit', kind: 'fail-before' })
       else {
@@ -37,6 +37,11 @@ try {
     if (command === 'nextDay') {
       const now = Date.now
       Date.now = () => now() + 25 * 3600_000
+      console.log(JSON.stringify(command))
+      continue
+    }
+    if (command === 'trade') {
+      sim.server!.pushTrade({ eventSymbol: type!, price: Number(price), time: Date.now() })
       console.log(JSON.stringify(command))
       continue
     }

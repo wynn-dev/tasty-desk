@@ -16,6 +16,6 @@ export { Brokerage, classifyAck, dryRunError, mapDryRun, type BrokerageOptions, 
 export { EVENT_FIELDS, FieldIndex, num, walkCompact, walkFull, type RowHandler } from './stream/compact'
 export { DxLinkClient, subKey, type DxSub, type QuoteTokenInfo } from './stream/dxlink'
 export { AccountStreamer, type AccountMessage, type AccountStreamerOptions } from './stream/accountStreamer'
-export { DEFAULT_QUOTE_MAX_AGE_MS, MarketDataHub, type ExecutableQuote, type MarketSink, type MarketDataHooks } from './stream/marketData'
+export { DEFAULT_QUOTE_MAX_AGE_MS, MarketDataHub, type ExecutableQuote, type LiveTrade, type MarketSink, type MarketDataHooks } from './stream/marketData'
 export { QuoteFanout, type QuoteSink, type InterestChange } from './stream/fanout'
 export { messageText, type Timer } from './stream/socket'

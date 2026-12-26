@@ -67,7 +67,7 @@ A pairing link bundles everything: `tastydesk://pair?url=<server url>&code=<code
 {"t":"ready","protocol":2,"paired":false,"heartbeatMs":15000,
  "device":{"id":"dev_…","name":"…","permissions":["read","preview"],"createdAt":"…","connected":true},
  "status":{ConnectionStatus},
- "features":["tradeConfirm","watchlists","chain.enriched","market.metrics","analytics.surface"]}
+ "features":["tradeConfirm","watchlists","chain.enriched","market.metrics","analytics.surface","state.parts","alerts"]}
 ```
 
 `features` (v2.1) lists additive capabilities. Older servers omit it; clients must not call a feature's methods when it is missing.
@@ -131,12 +131,26 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `devices.clearTradeKey` | `{deviceId}`; a device cannot clear its own | admin |
 | `watchlists.get` | – → `{lists, rev}` | read |
 | `watchlists.set` | `{lists, baseRev}` → `{lists, rev}`; `conflict` unless `baseRev` is current | read |
+| `alerts.list` | – → `{alerts: PriceAlert[]}` (feature `alerts`) | read |
+| `alerts.add` | `{symbol, instrumentType, streamerSymbol, price}` → `PriceAlert`: see [Price alerts](#price-alerts) | read |
+| `alerts.move` | `{id, price}` → `PriceAlert` | read |
+| `alerts.remove` | `{ids: string[]}` | read |
 | `market.metrics` | `{symbols: string[]}` (≤ 100) → `MarketMetrics[]` (v2.1) | read |
 | `market.metrics.sub` / `.unsub` | `{symbols}` → current `MarketMetrics[]`; then `metrics` events (v2.1) | read |
 | `analytics.surface.subscribe` | `{symbol}` → current `VolSurface`; then `surface` events (v2.1) | read |
 | `analytics.surface.unsubscribe` | `{symbol}` (v2.1) | read |
 
 Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are in `packages/core/src/types.ts`; params in `packages/protocol/src/wire.ts`. Placements and changes are rate limited per device; cancels have their own, larger budget so getting out is never starved. Every dispatch is audited with the device id.
+
+### Price alerts
+
+`alerts.*` (feature `alerts`): "say so when this trades at that price". The server watches them with or without an app connected and keeps them across restarts. An alert is not an order and can never become one, so `read` is enough, also while the server is read-only.
+
+- **The price is the last trade** of the instrument (dxFeed `Trade`), for stocks, options and futures alike. A bid or an ask never reaches an alert. For stocks and options that is the last trade of regular hours: before the open and after the close nothing reaches one.
+- **Above or below** is worked out from the last trade when the alert is set or moved, and stays. Without a live, real-time last trade to compare with, or at exactly the last trade, the call is refused with the reason.
+- **Reached** is the first trade at the price or beyond it, so a jump across counts. Only trades of the live connection count, none from before the alert was set. After the server or its stream was away, the first trade it hears counts too.
+- **Once.** `reached: {price, at}` is saved before it is told, `at` being the exchange's time of that trade. The alert then stays in the list as reached (the last 50) until removed. Up to 100 can wait. One at the same price as one that waits is that one.
+- A price that was touched and left again within the feed's aggregation period (0.1 s), or while the server was away, can be missed.
 
 ### User state
 
@@ -381,6 +395,7 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | `job` | `JobUpdate` (`running` with `progress`, then `done`/`error`/`cancelled`) | the device that started it |
 | `userState` | `UserStateEntry` | every connection except the one that wrote it |
 | `watchlists` | `{lists, rev}` | every other device, after a `watchlists.set` |
+| `alerts` | `{alerts}`: the whole list, whenever one is set, moved, removed or reached | everyone |
 | `metrics` | `MarketMetrics` of one symbol (v2.1) | connections subscribed to that symbol |
 | `surface` | `VolSurface` (v2.1) | connections subscribed to that surface |
 

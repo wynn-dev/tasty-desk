@@ -1,6 +1,7 @@
 // Types only the desktop app uses (main <-> renderer). Shared brokerage and
 // protocol types live in @tasty-desk/core and @tasty-desk/protocol.
 import type { UserStateEntry } from '@tasty-desk/protocol'
+import type { AlertsView } from './alerts'
 import type { Look } from './looks'
 import type { NewsItem } from './orderNews'
 import type { OrderResult } from './results'
@@ -39,7 +40,7 @@ export interface Freshness {
   asOf?: number
 }
 
-/** Fills, rejections and ends told and not clicked yet, and whether they are told without a sound. */
+/** Fills, rejections, ends and reached alerts told and not clicked yet, and whether they are told without a sound. */
 export interface NewsState {
   items: NewsItem[]
   muted: boolean
@@ -63,6 +64,7 @@ export interface BootState {
   quotes: [string, Quote][]
   userState: UserStateEntry[]
   watchlists: WatchlistsView
+  alerts: AlertsView
   freshness: Freshness
   lock: LockState
   /** what came of the orders, changes and cancels sent from this app */

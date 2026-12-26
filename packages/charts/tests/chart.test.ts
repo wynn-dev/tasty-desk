@@ -306,6 +306,25 @@ describe('interaction', () => {
     expect(newPrice).toBeGreaterThan(price)
     expect(Math.abs(newPrice / 0.05 - Math.round(newPrice / 0.05))).toBeLessThan(1e-9)
   })
+  it('a dragged alert waits where it was dropped until the app says where it is', () => {
+    const onAlertDrag = vi.fn()
+    const { chart, p } = makeChart({ onAlertDrag })
+    const price = Number((chart.series.close[499]! - 1).toFixed(2))
+    chart.setAlerts([{ id: 'a', price }])
+    chart.render(p)
+    const y = chart.mainScale.toY(price)
+    chart.handleGesture(down(300, y))
+    chart.handleGesture(move(300, y - 60))
+    // news of another alert does not take it out of the hand
+    chart.setAlerts([{ id: 'a', price }, { id: 'b', price: price * 3 }])
+    chart.handleGesture(up(300, y - 60))
+    const [id, dropped] = onAlertDrag.mock.calls[0]!
+    expect([onAlertDrag.mock.calls.length, id, dropped > price]).toEqual([1, 'a', true])
+    expect(chart.hitTest(300, y - 60).kind).toBe('alert')
+    // refused: the app gives the price back
+    chart.setAlerts([{ id: 'a', price }])
+    expect([chart.hitTest(300, y - 60).kind === 'alert', chart.hitTest(300, y).kind]).toEqual([false, 'alert'])
+  })
   /** Drag a line and compare what is drawn on the way, and after the drop, with what is reported. */
   function dragTo(chart: ChartEngine, p: ReturnType<typeof makeChart>['p'], from: number, to: number) {
     const onOrderDrag = vi.fn()

@@ -1,18 +1,21 @@
-// What to say when an order fills, is rejected or ends: which reports are
-// news, once each, and their words. Pure, except for the book it writes in.
+// What to say when an order fills, is rejected or ends, or a price alert is
+// reached: which reports are news, once each, and their words. Pure, except for the book it writes in.
 import { QTY_EPS, executedLeg, executedOf, fillPrice, filledNothing, isDone, isUnconfirmed, namedLeg, orderStatus, quantityText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { contractOf, orderPrices, plainWords, priceText, spreadEffect, spreadOf, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { isBuy, isOpening, orderRole } from '@tasty-desk/core/orders'
 import { replacements } from '@tasty-desk/core/replaced'
-import type { AccountSnapshot, Order, OrderIntent } from './types'
+import { alertName } from './alerts'
+import { fmtAsOf } from './time'
+import type { AccountSnapshot, Order, OrderIntent, PriceAlert } from './types'
 
-/** One order's news, as the status bar has it until it is clicked. */
+/** One order's or alert's news, as the status bar has it until it is clicked. */
 export interface NewsItem {
-  /** `<account>:<order>`: later news of an order takes the place of its earlier */
+  /** `<account>:<order>`, or `alert:<id>`: later news of an order takes the place of its earlier */
   id: string
+  /** both empty for an alert */
   accountNumber: string
   orderId: string
-  kind: 'fill' | 'rejected' | 'ended'
+  kind: 'fill' | 'rejected' | 'ended' | 'alert'
   /** "Sold 100 MSFT", " at 492.10", " · stop": what gives way first comes last */
   words: string
   price?: string
@@ -43,6 +46,8 @@ export interface NewsBook {
   /** per account: since when it is followed. What happened before that is not news. */
   since: Record<string, number>
   orders: Record<string, Told>
+  /** the reached alerts that were told, or were reached when the list was first read; undefined before that */
+  alerts?: string[]
   /** what is still to be clicked, newest first */
   line: NewsItem[]
 }
@@ -52,7 +57,7 @@ export const newBook = (serverId?: string): NewsBook => ({ serverId, since: {}, 
 export function readBook(raw: unknown): NewsBook | undefined {
   const b = raw as NewsBook | undefined
   const map = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v)
-  return b && map(b) && map(b.since) && map(b.orders) && Array.isArray(b.line) && b.line.every((x) => typeof x?.id === 'string' && typeof x.words === 'string') ? b : undefined
+  return b && map(b) && map(b.since) && map(b.orders) && (b.alerts === undefined || Array.isArray(b.alerts)) && Array.isArray(b.line) && b.line.every((x) => typeof x?.id === 'string' && typeof x.words === 'string') ? b : undefined
 }
 
 const LINE_MAX = 100
@@ -262,11 +267,34 @@ export function lookForNews(book: NewsBook, seen: { accounts: readonly AccountSn
   return { calls, changed, wait }
 }
 
-const RANK = { rejected: 0, fill: 1, ended: 2 }
-/** What the one line says first: of what was told together, a rejection, then a fill, then what only ended. */
+/**
+ * The price alerts reached that `book` does not have yet, once each. `alerts`:
+ * the server's whole list. An alert taken off it, here or on another computer,
+ * leaves the line too.
+ */
+export function lookForAlerts(book: NewsBook, alerts: readonly PriceAlert[], now: number): Pick<News, 'calls' | 'changed'> {
+  const reached = alerts.filter((a) => a.reached)
+  const fresh = book.alerts ? reached.filter((a) => !book.alerts!.includes(a.id)) : []
+  const calls = fresh.map((a): NewsItem => {
+    const { price, at } = a.reached!
+    return { id: `alert:${a.id}`, accountNumber: '', orderId: '', kind: 'alert', words: `${alertName(a)} reached ${priceText(a.price)}`, rest: price === a.price ? undefined : ` · last ${priceText(price)}`, at, told: now }
+  })
+  const there = new Set(reached.map((a) => `alert:${a.id}`))
+  const line = book.line.filter((n) => n.kind !== 'alert' || there.has(n.id))
+  const told = reached.map((a) => a.id)
+  const changed = calls.length > 0 || line.length !== book.line.length || JSON.stringify(told) !== JSON.stringify(book.alerts)
+  if (changed) {
+    book.alerts = told
+    book.line = [...calls, ...line].slice(0, LINE_MAX)
+  }
+  return { calls, changed }
+}
+
+const RANK = { rejected: 0, fill: 1, alert: 2, ended: 3 }
+/** What the one line says first: of what was told together, a rejection, then a fill, an alert, then what only ended. */
 export const inOrder = (line: readonly NewsItem[]) => [...line].sort((a, b) => b.told - a.told || RANK[a.kind] - RANK[b.kind] || b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true }))
 
-/** What a click shows: the first of them, and the others of its account. */
+/** What a click shows: the first of them, and the others of its account. Alerts have none, so they are shown together, and never with orders. */
 export const ofFirst = (items: readonly NewsItem[]) => inOrder(items).filter((n, _, all) => n.accountNumber === all[0].accountNumber)
 
 export const fullText = (n: NewsItem) => [n.words, n.price, n.rest, n.why].join('')
@@ -276,7 +304,7 @@ export const isLate = (n: NewsItem) => n.told - n.at > 60_000
 
 /** For a screen anyone may see: no account, and not the reason either, as those are not our words. */
 export function noticeOf(items: readonly NewsItem[]): { title: string; body: string } {
-  const [first, ...more] = inOrder(items).map((n) => ({ title: `${n.words}${n.price ?? ''}`, rest: n.rest?.replace(/^ · /, '') ?? '' }))
+  const [first, ...more] = inOrder(items).map((n) => ({ title: `${n.words}${n.price ?? ''}`, rest: [n.rest?.replace(/^ · /, ''), n.kind === 'alert' && isLate(n) && fmtAsOf(n.at, n.told)].filter(Boolean).join(' · ') }))
   const lines = more.slice(0, 3).map((n) => [n.title, n.rest].filter(Boolean).join(' · '))
   return { title: first.title, body: [first.rest && first.rest[0].toUpperCase() + first.rest.slice(1), ...lines, more.length > 3 && `and ${more.length - 3} more`].filter(Boolean).join('\n') }
 }

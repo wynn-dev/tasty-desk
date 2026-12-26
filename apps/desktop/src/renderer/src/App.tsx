@@ -17,6 +17,7 @@ import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
+import { Alerts } from './components/Alerts'
 import { Icon, PanelId, PanelLink } from './components/common'
 import { ContextMenuHost, openNext, useMenuFallback, type BuildMenu } from './components/ContextMenu'
 import { LockScreen } from './components/LockScreen'
@@ -583,6 +584,7 @@ export function App({ init }: { init: DesktopInit }) {
           </div>
         </div>
         <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} onOpenLook={() => setShowLooks(true)} perf={!!init.perfHud} />
+        <Alerts />
         {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (
           <ServerDialog onPair={() => setConnectionDialog('manual')} onClose={() => setConnectionDialog('closed')} />
         )}

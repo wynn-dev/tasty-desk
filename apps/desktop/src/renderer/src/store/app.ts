@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import { workingOrders } from '@tasty-desk/core/replaced'
+import type { AlertsView } from '@shared/alerts'
 import type { Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { OrderResult } from '@shared/results'
@@ -22,6 +23,8 @@ export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
 export const unsavedBox = new Box(false)
 export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
+/** price alerts, kept and watched by the server */
+export const alertsBox = new Box<AlertsView>({ alerts: [] })
 /** order intents by id (this device's, other devices' and agents'), kept fresh by server events */
 export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
 /** what came of everything sent from this app (main keeps it) */
@@ -178,6 +181,7 @@ export async function initAppStores() {
   tasty.on('unsaved', afterSnapshot((u) => unsavedBox.set(u)))
   tasty.on('userState', afterSnapshot(applyUserState))
   tasty.on('watchlists', afterSnapshot(putWatchlists))
+  tasty.on('alerts', afterSnapshot((v) => alertsBox.set(v)))
 
   const init = await tasty.init()
   const { boot } = init
@@ -196,6 +200,7 @@ export async function initAppStores() {
   newsBox.set(boot.news)
   unsavedBox.set(boot.unsaved)
   watchlistsBox.set(boot.watchlists)
+  alertsBox.set(boot.alerts)
   if (boot.agent) showAgent(boot.agent)
   seedQuotes(boot.quotes)
   for (const entry of boot.userState) applyUserState(entry)
@@ -219,6 +224,7 @@ export const useLock = () => lockBox.use()
 export const useFreshness = () => freshnessBox.use()
 export const useUnsaved = () => unsavedBox.use()
 export const useWatchlists = () => watchlistsBox.use()
+export const useAlerts = () => alertsBox.use()
 export const useIntents = () => intentsBox.use()
 /** The account's orders that work: neither ended nor replaced. The same list until one of them changes. */
 export function useWorkingOrders(): Order[] {

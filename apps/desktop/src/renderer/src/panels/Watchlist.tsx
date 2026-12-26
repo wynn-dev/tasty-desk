@@ -19,6 +19,7 @@ import {
   type NumericAtlas
 } from '../components/canvasGrid'
 import { bindCanvasPress } from '../components/canvasPress'
+import { AlertOn } from '../components/Alerts'
 import { ColumnPicker } from '../components/ColumnPicker'
 import { atMenuPlace, menuPlace, openMenu } from '../components/ContextMenu'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
@@ -810,6 +811,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         <SymbolInput keepAll onResolve={add} placeholder="Add symbol" />
         <span className="spacer" />
         <span className="wl-lists">
+          <AlertOn on={linked && items.some((i) => i.symbol === linked.symbol) ? linked : undefined} />
           <ColumnPicker groups={COLUMN_GROUPS} chosen={columns} visible={items.length ? visible : columns} onChange={watchlistColumns.set} />
           <button disabled={importing || !!locked} onClick={() => void importRemote()} title={locked ?? 'Import your tastytrade watchlists'}>
             Import

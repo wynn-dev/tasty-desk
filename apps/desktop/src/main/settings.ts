@@ -61,6 +61,7 @@ interface StateFile {
   muted?: boolean
   /** does not look for updates by itself */
   updatesOff?: boolean
+  installing?: string
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -119,7 +120,8 @@ class Store {
       look: parsed.look && asLook(parsed.look),
       news: readBook(parsed.news),
       muted: parsed.muted === true,
-      updatesOff: parsed.updatesOff === true
+      updatesOff: parsed.updatesOff === true,
+      installing: typeof parsed.installing === 'string' ? parsed.installing : undefined
     }
   }
 
@@ -169,6 +171,17 @@ class Store {
   setAutoUpdate(on: boolean) {
     this.state.updatesOff = !on
     this.scheduleSave()
+  }
+
+  /** The version a restart was to bring. */
+  get installing(): string | undefined {
+    return this.state.installing
+  }
+
+  setInstalling(version: string | undefined) {
+    if (version === this.state.installing) return
+    this.state.installing = version
+    this.flush()
   }
 
   get ownLists(): Watchlist[] | undefined {

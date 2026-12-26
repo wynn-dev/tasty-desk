@@ -35,7 +35,7 @@ import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '
 import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
 import { lookBox, useLook } from '../look'
-import { putIntent, setLinked, testHooks, useAccount, useAlerts, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
+import { putIntent, setLinked, testHooks, useAccount, useAlerts, useDraft, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
 import { useInstruments } from '../store/instruments'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
@@ -144,6 +144,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const [indMenu, setIndMenu] = useState<boolean | string>(false)
   const [comparing, setComparing] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
+  useDraft(!!pending)
   /** several orders at one spot: which one to move to `price`, or to cancel */
   const [ask, setAsk] = useState<{ ids: string[]; price?: number } | null>(null)
   const [cancelling, setCancelling] = useState<CancelTarget[] | null>(null)

@@ -241,8 +241,16 @@ test('on the chart of a future from the watchlist an alert is set and dragged to
   await expect(chart.locator('.alert-at')).toHaveCount(0)
   expect(await prices()).toEqual([])
   await page.keyboard.press('Escape')
+  // a menu opened before the answer keeps the price it was opened at, so it sets none after it either
+  await page.mouse.click(x, box.y + plot.top + plot.h * 0.13, { button: 'right' })
+  const item = page.getByRole('menu').locator('.ctx-item').filter({ hasText: /^Alert at/ })
+  await expect(item).toHaveAttribute('title', /Looking up the prices/)
   await a.app.evaluate(() => (globalThis as any).__answers.forEach((f: () => void) => f()))
   await expect(chart.locator('.alert-at')).toHaveCount(1)
+  await expect(item).toHaveAttribute('title', /Open this menu again/)
+  await item.click({ force: true })
+  expect(await prices()).toEqual([])
+  await page.keyboard.press('Escape')
   await host.locator('.tdc-chart').focus()
 
   const seen: number[] = []

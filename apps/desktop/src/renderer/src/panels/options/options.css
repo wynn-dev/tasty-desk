@@ -440,8 +440,11 @@
 }
 /* The lowest panels have room for the strikes and nothing else; the date is in the toolbar. */
 @container (max-height: 190px) {
+  /* It scrolls sideways: not display: none, for the reason given at .exp-strip. */
   .chain-main > .opt-header {
-    display: none;
+    visibility: hidden;
+    height: 0;
+    border: 0;
   }
   .chain-body .grid-scroll {
     scrollbar-width: none;

@@ -31,6 +31,7 @@ import {
   GRID_FLASH_MS,
   headText,
   numericWidth,
+  onDensity,
   tryGetNumericAtlas,
   type NumericAtlas
 } from '../../components/canvasGrid'
@@ -1111,6 +1112,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const unbind = bindCanvasPress(canvas, pick, onLeave)
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
+    const offDensity = onDensity(resize)
     readLevels()
     relayout()
     keepPlace()
@@ -1134,6 +1136,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       canvas.removeEventListener('contextmenu', onContextMenu)
       unbind()
       ro.disconnect()
+      offDensity()
     }
   }, [strikes, expKey, spotSym, columns, decimals, look])
 

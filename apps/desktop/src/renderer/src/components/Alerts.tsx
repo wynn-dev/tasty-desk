@@ -10,16 +10,16 @@ import { useAlerts, useLock } from '../store/app'
 import { Box } from '../store/box'
 import { useQuote } from '../store/quotes'
 import { cleanError, Icon, SymbolInput } from './common'
-import { inMenu } from './ContextMenu'
+import { inMenu, type Point } from './ContextMenu'
 import { NumberField } from './NumberField'
 
 type On = Pick<Instrument, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'tickSize' | 'tickSizes'>
 
-/** The list is open: beside what was pressed, and for which symbol. */
-const openBox = new Box<{ by: Element | null; on?: On; reached?: boolean } | null>(null)
+/** The list is open: beside what was pressed, or where a menu was, and for which symbol. */
+const openBox = new Box<{ by: Element | Point | null; on?: On; reached?: boolean } | null>(null)
 
 /** Open the list beside `by`, ready for a price of `on`; pressed there again, it closes. */
-export function openAlerts(by: Element | null, on?: On) {
+export function openAlerts(by: Element | Point | null, on?: On) {
   openBox.set(openBox.get()?.by === by ? null : { by, on })
 }
 
@@ -63,8 +63,8 @@ const WIDTH = 372
 /** room for a new one and a few that wait */
 const ROOM = 240
 /** Under what was pressed, or over it in the lower half of the window; always whole within it, also where that fills the window. */
-function place(by: Element | null): CSSProperties {
-  const r = by?.isConnected ? by.getBoundingClientRect() : undefined
+function place(by: Element | Point | null): CSSProperties {
+  const r = by instanceof Element ? (by.isConnected ? by.getBoundingClientRect() : undefined) : by && new DOMRect(by.x, by.y, 1)
   // the status bar hides its button when it has more to say
   const at = r?.width ? r : { left: innerWidth, top: innerHeight - 26, bottom: innerHeight }
   const left = `clamp(8px, ${Math.round(at.left)}px, calc(100vw - ${WIDTH + 8}px))`

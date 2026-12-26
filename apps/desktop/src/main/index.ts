@@ -970,6 +970,7 @@ function registerIpc() {
       const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])), pressed)
       const sent = await send(c, known, grant)
       report(server, { id: sent.id, accountNumber: sent.accountNumber, intent: sent })
+      news.ask()
       return sent
     } catch (e) {
       report(server, { id: target.intentId, accountNumber: known?.accountNumber ?? target.accountNumber, intent: known, said, error: (e as Error).message })
@@ -1080,7 +1081,11 @@ function registerIpc() {
   ipcMain.on(SEND.newsMute, (_e, muted: boolean) => news.mute(muted === true))
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
   handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))
-  handle(IPC.addAlert, (_e, { symbol, instrumentType, streamerSymbol, price }: PriceAlert) => alerts.add({ symbol, instrumentType, streamerSymbol, price }))
+  handle(IPC.addAlert, async (_e, { symbol, instrumentType, streamerSymbol, price }: PriceAlert) => {
+    const set = await alerts.add({ symbol, instrumentType, streamerSymbol, price })
+    news.ask()
+    return set
+  })
   handle(IPC.moveAlert, (_e, id: string, price: number) => alerts.move(id, price))
   handle(IPC.removeAlerts, (_e, ids: string[]) => alerts.remove(ids))
 
@@ -1202,7 +1207,7 @@ function installTestHooks() {
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
     resume: () => powerMonitor.emit('resume'),
-    news: { log: news.log, click: () => news.openMissed() }
+    news: { log: news.log, asked: () => news.asked, click: () => news.openMissed() }
   }
   const auth: Authenticator = (reason) => {
     t.prompts.push(reason)

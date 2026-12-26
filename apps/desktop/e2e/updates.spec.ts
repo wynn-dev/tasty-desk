@@ -84,7 +84,9 @@ test('found by itself: one quiet item, its box, and a restart that keeps the des
   await gone(() => box().getByRole('button', { name: 'Update', exact: true }).click())
   await reopen()
   await expect.poll(() => a.app.windows().length).toBe(2)
-  await expect(box()).toHaveCount(0)
+  // in whichever window: nothing is said of a failed install
+  expect((await a.page.evaluate(() => window.tasty.init())).boot.updates.app).toMatchObject({ version: '99.0.1', step: 'idle' })
+  for (const w of a.app.windows()) await expect(w.getByRole('dialog', { name: 'Updates' })).toHaveCount(0)
 })
 
 test('a restart that did not bring the new version says so, once, with what to do', async () => {

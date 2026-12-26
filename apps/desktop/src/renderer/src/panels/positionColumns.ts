@@ -41,7 +41,10 @@ const whole = (v: number | undefined) => (v === undefined ? '—' : v.toFixed(0)
 const noOption = (p: Position) => !!p.instrumentType && !isOption(p.instrumentType)
 const iv = (f: PositionFigures) => (isOption(f.p.instrumentType) && f.q?.iv !== undefined && Number.isFinite(f.q.iv) ? f.q.iv : undefined)
 
-/** Every column that can be chosen, as they stand between the symbol and Close, which always stay. */
+/**
+ * Every column that can be chosen, as they stand between the symbol and Close, which always stay.
+ * What a position made comes before its prices: in a narrow panel the first ones are all there is to see.
+ */
 export const POSITION_COLUMNS: readonly PositionColumn[] = [
   { id: 'qty', head: 'Qty', name: 'Quantity', group: 'position', still: true, text: (f) => fmtQty(f.p.quantity), value: (f) => f.p.quantity, sign: (f) => f.p.quantity },
   {
@@ -54,6 +57,9 @@ export const POSITION_COLUMNS: readonly PositionColumn[] = [
     text: (f) => String(daysToExpiry(f.p, f.today) ?? '—'),
     value: (f) => daysToExpiry(f.p, f.today)
   },
+  { id: 'open', head: 'Open P/L', name: 'Open P/L', group: 'profit', text: (f) => fmtSigned(f.open), value: (f) => f.open, total: fmtSigned, sign: (f) => f.open },
+  { id: 'openPct', head: 'Open %', name: 'Open P/L %', title: 'Open P/L as a share of what the position was opened for', group: 'profit', text: (f) => fmtPct(f.openPct), value: (f) => f.openPct, sign: (f) => f.openPct },
+  { id: 'day', head: 'Day P/L', name: 'Day P/L', group: 'profit', text: (f) => fmtSigned(f.day), value: (f) => f.day, total: fmtSigned, sign: (f) => f.day },
   { id: 'avg', head: 'Avg', name: 'Average price', group: 'price', still: true, text: (f) => fmtPrice(f.p.averageOpenPrice, f.decimals), value: (f) => f.p.averageOpenPrice },
   { id: 'mark', head: 'Mark', name: 'Mark', group: 'price', text: (f) => fmtPrice(f.mark, f.decimals), value: (f) => f.mark },
   {
@@ -77,9 +83,6 @@ export const POSITION_COLUMNS: readonly PositionColumn[] = [
     total: two,
     without: (p) => p.instrumentType === 'Future'
   },
-  { id: 'day', head: 'Day P/L', name: 'Day P/L', group: 'profit', text: (f) => fmtSigned(f.day), value: (f) => f.day, total: fmtSigned, sign: (f) => f.day },
-  { id: 'open', head: 'Open P/L', name: 'Open P/L', group: 'profit', text: (f) => fmtSigned(f.open), value: (f) => f.open, total: fmtSigned, sign: (f) => f.open },
-  { id: 'openPct', head: 'Open %', name: 'Open P/L %', title: 'Open P/L as a share of what the position was opened for', group: 'profit', text: (f) => fmtPct(f.openPct), value: (f) => f.openPct, sign: (f) => f.openPct },
   { id: 'delta', head: 'Δ', name: 'Delta', title: 'Share-equivalent delta', group: 'greeks', muted: true, text: (f) => whole(f.delta), value: (f) => f.delta, total: whole },
   { id: 'gamma', head: 'Gamma', name: 'Gamma', title: 'How much the delta changes for each point the underlying moves', group: 'greeks', muted: true, text: (f) => two(f.gamma), value: (f) => f.gamma, total: two, without: noOption },
   { id: 'theta', head: 'Theta', name: 'Theta', title: 'Dollars the position makes or loses with each day that passes', group: 'greeks', muted: true, text: (f) => two(f.theta), value: (f) => f.theta, total: two, without: noOption },
@@ -108,7 +111,7 @@ const GROUPS: { id: PositionColumn['group']; label: string }[] = [
 /** As the picker lists them. */
 export const POSITION_GROUPS = GROUPS.map((g) => ({ label: g.label, columns: POSITION_COLUMNS.filter((c) => c.group === g.id) }))
 
-const DEFAULTS: readonly PositionColumnId[] = ['qty', 'avg', 'mark', 'day', 'open', 'delta']
+const DEFAULTS: readonly PositionColumnId[] = ['qty', 'open', 'day', 'avg', 'mark', 'delta']
 
 /** A stored choice in display order. Unknown ids are dropped; anything that is not a list is the default. */
 export function normalizePositionColumns(saved: unknown): PositionColumnId[] {

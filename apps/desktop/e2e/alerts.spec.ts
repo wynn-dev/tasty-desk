@@ -207,6 +207,46 @@ test('on the chart: set at the pointer by the bell and by keyboard, dragged, als
   await expect(list()).toContainText('MSFT last traded at')
 })
 
+test('on the chart of a future from the watchlist an alert is set and dragged to prices that trade', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  // as a row of the watchlist gives it: without the tick
+  const symbol = await page.evaluate(async () => {
+    const { symbol, instrumentType, streamerSymbol } = await window.tasty.resolve('/ES')
+    await window.tasty.setLink('red', { symbol, instrumentType, streamerSymbol })
+    return symbol
+  })
+  const chart = panel(page, 'chart')
+  await expect(chart.locator('.symbol-input input')).toHaveValue(symbol)
+  await expect(chart.locator('.overlay-note')).toHaveCount(0)
+  const host = chart.locator('.chart-canvas')
+  const engine = <T,>(fn: (e: any, x: any) => T, x?: unknown) => host.evaluate((el: any, [fn, x]) => (0, eval)(`(${fn})`)(el.__engine, x), [String(fn), x] as const) as Promise<T>
+  await expect.poll(() => engine((e, symbol) => (e.hitTest(0, 0), e.symbol === symbol && e.series.length > 50 && e.mainPane.height > 50), symbol)).toBe(true)
+  await host.locator('.tdc-chart').focus()
+  await page.waitForTimeout(500) // the tick has been looked up
+  const box = (await host.boundingBox())!
+  const plot = await engine((e) => ({ w: e.plotWidth, top: e.mainPane.top, h: e.mainPane.height }))
+  const x = box.x + plot.w / 3
+  const prices = async () => (await alerts(page)).map((x) => x.price)
+  const seen: number[] = []
+  // one place alone could be on the tick by chance
+  for (const part of [0.13, 0.17, 0.22]) {
+    await page.mouse.move(x, box.y + plot.top + plot.h * part, { steps: 3 })
+    await expect(chart.locator('.alert-at')).toBeVisible() // the chart knows where the pointer is
+    await page.keyboard.press('Alt+KeyA')
+    await expect.poll(async () => (await prices()).length).toBe(seen.length + 1)
+    seen.push((await prices()).find((p) => !seen.includes(p))!)
+  }
+  const y = box.y + (await engine((e, p) => e.mainScale.toY(p), seen[2]))
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y + plot.h * 0.071, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(prices).not.toContain(seen[2])
+  expect([...seen, ...(await prices())].filter((p) => p % 0.25 !== 0)).toEqual([])
+})
+
 test('a letter typed with the list open stays there', async () => {
   a = await launch()
   const { page } = a

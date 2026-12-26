@@ -358,6 +358,11 @@ test('Orders: the mid beside each order, and a click on bid, mid or ask only fil
   await expect(orders.locator('.frozen-change')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(box).toHaveCount(0)
+  // a price in the thousands is written as the order's own beside it
+  const es = await page.evaluate(async () => (await window.tasty.resolve('/ES')).symbol)
+  const [future] = await place(page, [{ orderType: 'Limit', timeInForce: 'Day', price: 5000, priceEffect: 'Debit', legs: [{ instrumentType: 'Future', symbol: es, quantity: 1, action: 'Buy to Open' }] }])
+  await expect(row(orders, future!).locator('.clickable')).toHaveText(/^5000\.00/)
+  await expect(row(orders, future!).locator('td.mid')).toHaveText(/^\d{4}\.\d\d$/)
   // without current quotes there is no mid
   await a.app.evaluate(async () => {
     const c = (globalThis as any).__tastyTest.client()

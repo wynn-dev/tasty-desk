@@ -176,7 +176,8 @@ export class Updater {
     if (this.save()) undone?.forget()
   }
 
-  private wentBack(v: { from: string; to: string }, reason: string) {
+  private wentBack(v: { from: string; to: string }, why: string) {
+    const reason = sentence(why)
     this.state.last = { from: v.from, to: v.to, at: this.now(), result: 'went_back', reason }
     this.state.failed = { version: v.to, reason }
     this.o.log(`Update: version ${v.to} was not installed: ${reason} Version ${v.from} runs, with everything as it was before. ${v.to} is not tried again by itself.`)
@@ -262,7 +263,7 @@ export class Updater {
     this.requestedAt = undefined
     // Being offline for a while is no news, unless somebody is waiting for the answer.
     if (e instanceof NetworkError && !asked) return this.o.log(`Update: ${e.message}`)
-    this.trouble = { reason: (e as Error).message, fix: e instanceof UpdateError ? e.fix : undefined }
+    this.trouble = { reason: sentence((e as Error).message), fix: e instanceof UpdateError ? e.fix : undefined }
     this.set({ state: 'failed', ...this.trouble })
   }
 
@@ -413,6 +414,9 @@ export class Updater {
   }
 }
 
+/** Reasons are shown as they are, also those that come from the system without a full stop. */
+const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`)
+
 /** One line for the log and the command line; empty when there is nothing to say. */
 export function describeState(u: ServerUpdate): string {
   const more = [u.reason, u.state === 'failed' || u.state === 'waiting' ? u.fix : undefined].filter(Boolean).join(' ')
@@ -434,5 +438,5 @@ export function describeState(u: ServerUpdate): string {
 
 export function describeLast(l: ServerUpdateResult | undefined): string {
   if (!l) return 'no update installed yet'
-  return l.result === 'updated' ? `updated from ${l.from} to ${l.to} on ${when(l.at)}` : `version ${l.to} was not installed on ${when(l.at)} (${l.reason ?? 'see the log'}), so ${l.from} still runs`
+  return l.result === 'updated' ? `updated from ${l.from} to ${l.to} on ${when(l.at)}` : `version ${l.to} was not installed on ${when(l.at)} (${l.reason?.replace(/\.$/, '') ?? 'see the log'}), so ${l.from} still runs`
 }

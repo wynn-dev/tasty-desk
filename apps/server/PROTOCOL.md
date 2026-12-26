@@ -164,10 +164,10 @@ Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are
 - **`state`**: `unknown` (has not looked yet), `current`, `available`, `downloading` (with `progress`, 0 to 1), `waiting` (downloaded and checked; `reason` says for what), `installing`, `failed` (`reason`, and `fix`: the exact next step).
 - **`canUpdate: false`** when this server can't replace itself (it does not run as a service, or its program belongs to someone else): `cannot` says why, `fix` what to do about it. Automatic updates being turned off (`automatic: false`) is no obstacle.
 - **`server.update` takes no parameters.** The server finds, checks and installs the newest finished release exactly as it does by itself, with the same signature check and the same way back. No version, address or file can be named.
-- **It does not wait for the markets to close**, but never interrupts an order: while a send, a change or a cancel is on its way or its outcome is unknown, the state is `waiting` with that reason. If that lasts 10 minutes, the request is dropped (`requested: false`) and `reason` says so.
+- **It does not wait for the markets to close**, but never interrupts an order: while a send, a change or a cancel is on its way or its outcome is unknown, the state is `waiting` with that reason. If that lasts 10 minutes, the request is dropped: `failed`, `requested: false`, and `reason` says what was in the way.
 - **Reviews end.** Orders that were reviewed and not sent are `expired` when the server restarts for an update. Sending one afterwards sends nothing; it needs a new review.
 - **Pressing twice**, or on two devices, is one update.
-- **The restart.** After `installing` the server closes with 4001 and refuses connections until the new version has shown that it works, or the old one is back: a minute or two at most, in which clients reconnect as always. Then `server.updateStatus` has a `last` with another `at` than before: `result` is `updated`, or `went_back` with the `reason`. `hello.server.version` is the version that runs.
+- **The restart.** After `installing` the server closes with 4001 and refuses connections until the new version has shown that it works, or the old one is back: a few seconds, and up to two minutes when a new version hangs and the old one is put back. Clients reconnect as always. Then `server.updateStatus` has a `last` with another `at` than before: `result` is `updated`, or `went_back` with the `reason`. `hello.server.version` is the version that runs.
 
 ### User state
 

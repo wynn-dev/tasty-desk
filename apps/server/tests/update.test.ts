@@ -387,7 +387,7 @@ describe('when a server updates itself', () => {
     writeFileSync(t.files.error, 'the database does not open')
     t.options.timing = { first: 0, tick: 5 }
     t.u = t.make()
-    expect(await reaches(t.u, 'failed')).toMatchObject({ reason: expect.stringMatching(/2\.0\.0 is not installed by itself, because it failed here before: the database does not open/), last: { from: '1.0.0', to: '2.0.0', result: 'went_back', reason: 'the database does not open' } })
+    expect(await reaches(t.u, 'failed')).toMatchObject({ reason: expect.stringMatching(/2\.0\.0 is not installed by itself, because it failed here before: the database does not open/), last: { from: '1.0.0', to: '2.0.0', result: 'went_back', reason: 'the database does not open.' } })
     expect(existsSync(t.files.failed)).toBe(false)
     // Not after a restart either.
     t.u.stop()

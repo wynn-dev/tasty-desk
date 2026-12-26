@@ -136,7 +136,7 @@ tdsrv service logs                   # follow logs; Ctrl-C to exit
 
 Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
 
-**Upgrade to 0.2.6.** With server 0.2.4 or 0.2.5, you can update the apps or the server first. The new Mac menus, columns, sorting and order notices work with either server. Price alerts need server 0.2.6 and real-time prices. [Download the Mac app](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6) and update the [iPhone app](https://github.com/wynn-dev/tasty-desk/tree/v0.2.6/apps/mobile#release-testflight) in TestFlight. No new pairing or login is needed. Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
+**Upgrade to 0.2.6.** With server 0.2.4 or 0.2.5, you can update the apps or the server first. The new Mac menus, columns, sorting and order notices work with either server. Price alerts need server 0.2.6 and real-time prices. [Download the Mac app](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6) and update the [iPhone app](https://github.com/wynn-dev/tasty-desk/tree/v0.2.6/apps/mobile#release-testflight) in TestFlight. No new pairing or login is needed. Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. If the server doesn't update itself yet, verify the new download, repeat the `sudo install` command above and restart as shown below.
 
 | Setup | Restart | Checks before and after |
 | --- | --- | --- |
@@ -150,7 +150,33 @@ Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus t
 
 From 0.2.2 or 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.6 server, nor a 0.2.6 app through a 0.2.0 server.
 
-`config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
+`config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`), `readOnly` and `autoUpdate`. Edit it and restart.
+
+**Updates.** A server that runs as a user service updates itself. It looks for a new [release](https://github.com/wynn-dev/tasty-desk/releases) every four hours, checks that it is signed with the project's key and downloads it. It installs it while US stock and futures markets are closed (Monday to Thursday 5:05–5:45 PM ET, and from Friday 8:05 PM to Sunday 5:45 PM ET) and no order, change, cancel or open review is in the way. The server is then away for a few seconds. Login, paired devices, permissions, settings, alerts and history stay. If the new version doesn't show within 90 seconds that it works, the old one and its database are put back, and that version isn't tried again by itself.
+
+- `tdsrv update` installs a new version now, also while markets are open. `tdsrv update --check` only looks. The desktop app has a button for it, for devices with the `trade` permission. Either way it waits for orders that are on their way. Orders that were reviewed and not sent need a new review afterwards.
+- An order whose answer was lost holds every update back until it is found, or for 24 hours at most.
+- `"autoUpdate": false` in `config.json` (then restart) turns the automatic part off.
+- `tdsrv version`, `tdsrv doctor` and the log say what the last update did, or why there can't be one and what to do.
+- A server in the foreground only says that there is a new version. A system-wide service belongs to root and doesn't update itself: `sudo tdsrv update && sudo tdsrv service restart`.
+
+**Once, for a user service from 0.2.6 or older.** Its program belongs to root, so it can't replace it. This moves the service to a program in your own data folder, with the settings and start flags it has, and makes `/usr/local/bin/tdsrv` a link to it. Run it as the user whose service it is, on Linux or a Mac, and not while an order is being sent:
+
+```bash
+(
+case "$(uname -sm)" in
+  Darwin*) f=tdsrv-darwin-arm64 p="$HOME/Library/Application Support/tdsrv/data/bin/tdsrv" ;;
+  *aarch64) f=tdsrv-linux-arm64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
+  *) f=tdsrv-linux-x64 p="$HOME/.local/share/tdsrv/bin/tdsrv" ;;
+esac
+u=https://github.com/wynn-dev/tasty-desk/releases/latest/download
+cd "$(mktemp -d)" && curl -fL -O $u/$f -O $u/SHA256SUMS &&
+grep " $f\$" SHA256SUMS | $(command -v shasum || echo sha256sum) -c - &&
+chmod +x $f && ./$f service install && test -x "$p" && sudo ln -sf "$p" /usr/local/bin/tdsrv
+)
+```
+
+With a config or data folder of your own, run `tdsrv service install --config <dir>` from the new download instead, and then the `ln` command it prints.
 
 **Optional: system-wide Linux service.** On a fresh host, use a dedicated account instead of the user setup. Root manages the unit and config; the service account owns the key and data. This example starts a loopback simulator; add your network options to `init` if needed.
 
@@ -214,6 +240,14 @@ New devices get `read` and `preview`. `admin` does not imply `trade`. Giving a d
 Download the signed and notarized `.dmg` from the [0.2.6 Mac release](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.6). Choose `arm64` for Apple silicon or `x64` for Intel.
 
 On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of a commit on `origin/main` whose GitHub checks are green. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them. [RELEASE_NOTES.md](RELEASE_NOTES.md) is the text of the next release.
+
+**Sign every release.** Servers and Mac apps install only what the project's key signed. Create the release as a draft. When all its files and their `SHA256SUMS` are in one folder, run this on your own computer (never in GitHub Actions), with the key in `TDSRV_RELEASE_KEY_B64`:
+
+```bash
+bun apps/server/scripts/sign-release.ts <folder> <version>    # puts the version into SHA256SUMS and writes SHA256SUMS.sig
+```
+
+Upload both with the other files, then publish. Changing a file afterwards means signing again.
 
 On first start it opens the **Server** dialog. It needs a server; there is no direct-to-tastytrade mode any more.
 
@@ -311,8 +345,8 @@ tdsrv pair        one-time pairing code, QR and link           --permissions --t
 tdsrv devices     list [--json] | grant ID PERM… | deny ID PERM… | revoke ID [--regenerate-agent-token]
 tdsrv status      what is running, where, with what           --json
 tdsrv doctor      config, file modes, TLS, tastytrade reachability, clock skew, login   --offline
-tdsrv update      prints where to download a new build (self-update is a stub for now)
-tdsrv version
+tdsrv update      install the newest release and restart the service   --check: only say whether there is one
+tdsrv version     the version, and what the last update did
 ```
 
 `pair`, `devices`, `status` and `doctor` act on the server in your config; with `--simulator`, on the simulator that `start --simulator` runs. A flag or word that a command doesn't take (`--readonly`, `read-only`) is refused before anything happens.
@@ -358,6 +392,6 @@ Neither can change your account. Both skip without the variables. Set `TASTY_LIV
 - No Level 2 / market depth: tastytrade's API does not provide it.
 - Before 9:30 ET, a stock's **Last** is the previous regular-session close. tastytrade's stream has no extended-hours trade event (`TradeETH`), but bid/ask and charts are live in extended hours.
 - Futures-option P&L uses the multiplier tastytrade reports on the position. That path was not checked against a real futures-option position yet.
-- `tdsrv update` does not update itself yet.
+- The server's updates know no holidays, and an ordinary weekday's daily futures break is also after-hours trading for stocks. A new version that starts well and only later turns out to be bad does not go back by itself.
 - The fields tastytrade's replace (`PUT /accounts/{a}/orders/{id}`) accepts were taken from its documentation (order type, time in force, price, price effect, stop trigger, GTD date, external identifier) and are exercised only in the simulator so far; verify against sandbox before relying on order changes in production.
 - Brackets are v1: single-leg opening entries only.

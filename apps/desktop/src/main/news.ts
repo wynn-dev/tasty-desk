@@ -1,6 +1,6 @@
 import { Notification } from 'electron'
 import type { NewsState } from '@shared/desktop'
-import { lookForAlerts, lookForNews, newBook, noticeOf, type NewsItem } from '@shared/orderNews'
+import { follow, lookForAlerts, lookForNews, newBook, noticeOf, type NewsItem } from '@shared/orderNews'
 import type { AccountSnapshot, Env, OrderIntent, PriceAlert } from '@shared/types'
 import { testHooksEnabled } from './lock'
 import { store } from './settings'
@@ -43,6 +43,17 @@ export class OrderNews {
     return { items: news && server?.serverId === news.serverId ? news.line : [], muted: store.muted }
   }
 
+  /** An account's complete report, at once: `look` waits for the actions too, and what happens until then is news. */
+  follow(s: AccountSnapshot) {
+    const serverId = store.server?.serverId
+    if (!serverId) return
+    const book = this.book(serverId)
+    if (follow(book, s, Date.now())) store.setNews(book, false)
+  }
+
+  /** a rejection that a result on screen says already: not in the line, not heard, no notification */
+  private untold = (n: NewsItem) => n.kind !== 'rejected' || !this.desk.reported(n)
+
   /** Once for all that came together. */
   look() {
     if (this.looking) return
@@ -55,12 +66,13 @@ export class OrderNews {
       if (!seen) return
       const book = this.book(serverId)
       const before = book.line
-      const { calls, changed, wait } = lookForNews(book, seen, this.held, Date.now())
-      if (book.line.some((n) => n.kind === 'rejected' && this.desk.reported(n))) book.line = book.line.filter((n) => n.kind !== 'rejected' || !this.desk.reported(n))
+      const { calls: all, changed, wait } = lookForNews(book, seen, this.held, Date.now())
+      const calls = all.filter(this.untold)
+      if (!book.line.every(this.untold)) book.line = book.line.filter(this.untold)
       if (wait) this.timer = setTimeout(() => this.look(), wait)
       if (!changed && book.line === before) return
       // on disk before it is told: a crash or a restart says nothing twice
-      store.setNews(book, calls.length > 0)
+      store.setNews(book, all.length > 0)
       if (book.line !== before) this.desk.changed(this.state())
       if (calls.length) this.call(calls)
     })
@@ -93,6 +105,7 @@ export class OrderNews {
     this.missed = [...items, ...this.missed.filter((n) => !items.some((x) => x.id === n.id))]
     this.noticeTimer ??= setTimeout(() => {
       this.noticeTimer = undefined
+      this.missed = this.missed.filter(this.untold)
       if (this.missed.length) this.notify()
     }, GATHER_MS)
   }

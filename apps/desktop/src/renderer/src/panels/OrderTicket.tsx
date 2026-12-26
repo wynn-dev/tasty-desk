@@ -332,22 +332,36 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const standIn = useRef<Instrument | null>(null)
   /** set while the draft has no instrument yet (or the lookup failed): no quote, no review */
   const lookup = asked && legs[0]?.instrument === asked.standIn ? asked : undefined
-  // Follows the draft's own legs and sides, never the account or another ticket's order.
+  const acct = account.accountNumber ?? account.selected
+  /** how much each leg would close of what this account holds now: 0 where it opens */
+  const closing = legs.map((l) => {
+    const [action, held] = [legAction(l, single), positionQty(l.instrument.symbol)]
+    return action.endsWith('to Open') ? 0 : Math.max(0, isBuy(action) ? -held : held)
+  })
+  /** an order filled in one of those: it is less, or more, any moment */
+  const closingOld = legs.some((l, i) => closing[i] > 0 && positionStale(l.instrument.symbol))
+  const holding = { acct, closing, old: closingOld }
+  const holdingKey = JSON.stringify(holding)
+  /** What it was, in front of a notice that it is another now. */
+  const holdingChanged = (was: typeof holding) =>
+    was.acct !== acct ? 'The account changed' : `Your ${legs.filter((_, i) => was.closing[i] !== closing[i] || (closing[i] > 0 && closingOld)).map((l) => nameOfSymbol(l.instrument.symbol)).join(', ')} position changed`
+  /** what the suggested size was last worked out from */
+  const sized = useRef<{ legs: TicketLeg[]; usual: UsualSizes; holding: typeof holding } | null>(null)
+  // Follows the draft's own legs and sides, and what this account holds of them; never another ticket's order.
   useLayoutEffect(() => {
     if (!usual || !legs.length) return
+    const was = sized.current?.legs === legs && sized.current.usual === usual ? sized.current.holding : undefined
+    // the same draft goes on with the old size until the new holding is known
+    if (was && (!dataLive || closingOld)) return
+    sized.current = { legs, usual, holding }
     // What the symbol is, and so its size, is not known before the answer.
     if (lookup && Object.keys(usual).length) return (setQtyText(''), setSizeFrom(undefined))
-    const { size, from } = startSize(
-      legs.map((l) => {
-        const [action, held] = [legAction(l, legs.length === 1), positionQty(l.instrument.symbol)]
-        return { symbol: l.instrument.symbol, instrumentType: l.instrument.instrumentType, ratio: l.ratio, held: action.endsWith('to Open') ? 0 : Math.max(0, isBuy(action) ? -held : held) }
-      }),
-      usual
-    )
+    const { size, from } = startSize(legs.map((l, i) => ({ symbol: l.instrument.symbol, instrumentType: l.instrument.instrumentType, ratio: l.ratio, held: closing[i] })), usual)
+    if (was && plainText(size) !== qtyText) setNotice(`${holdingChanged(was)}: the quantity is now ${plainText(size)}.`)
     setQtyText(plainText(size))
     setSizeFrom(from)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [legs, usual])
+  }, [legs, usual, holdingKey, dataLive])
   const staged = legs[0]?.instrument
   // Panels like Positions/Watchlist stage bare instruments; fetch the full one
   // (tick table, multiplier) so prices snap to valid increments.
@@ -439,6 +453,19 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     setNotice(dataLive ? 'The position changed since Close was clicked: the closing order was cleared. Close it again from Positions.' : 'Account data is not live: the staged closing order was cleared.')
   }, [closeSrc, account.positions, dataLive, phase])
 
+  // Nor is a review of an order that closes anything: it was made on what was held then. The quantity stays what the trader reviewed.
+  const reviewedOn = useRef(holding)
+  useEffect(() => {
+    if (closeSrc || goingOut || (phase.kind !== 'reviewing' && phase.kind !== 'reviewed')) return
+    const was = reviewedOn.current
+    if (was.acct === acct && was.closing.join() === closing.join() && (was.old || !closingOld)) return
+    reviewSeq.current++
+    reviewLock.current = false
+    setPhase({ kind: 'editing' })
+    setNotice(`${holdingChanged(was)}: check the quantity and review again.`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holdingKey, phase])
+
   const legSyms = useMemo(() => legs.map((l) => quoted(l).instrument.streamerSymbol), [legs, full, lookup])
   useThrottledQuotes(legSyms, 150)
   // Only live quotes price an order; startup-cache quotes are display only (H3).
@@ -506,7 +533,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     }))
   })
   const bracketReq = (px = limitPrice): BracketRequest => ({ entry: request(px), takeProfit: tpPrice, stopLoss: slPrice, exitTif: 'GTC' })
-  const acct = account.accountNumber ?? account.selected
   /** A staged Close is a close all the way out: the server sends it only while it closes. A future's "Sell" does not say so by itself. */
   const closesIf = (exits: boolean) => (!!closeSrc && single && !exits && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
   // Everything that defines the order, including the account it goes to.
@@ -631,6 +657,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     // From here on this is an order, not a suggestion, and what became of the one before it is no news.
     setUsual(null)
     setNotice(null)
+    reviewedOn.current = holding
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
     if (priced && typedPrice === undefined && px !== undefined) setPrice(priceText(px))
@@ -901,7 +928,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             )}
             <label>
               <span>
-                Quantity{usual && sizeFrom && <em className="faint"> {sizeFrom === 'held' ? 'all you hold' : 'as last sent'}</em>}
+                Quantity{usual && sizeFrom && (sizeFrom === 'last' || (dataLive && !closingOld)) && <em className="faint"> {sizeFrom === 'held' ? 'all you hold' : 'as last sent'}</em>}
               </span>
               <NumberField
                 aria-label="Quantity"

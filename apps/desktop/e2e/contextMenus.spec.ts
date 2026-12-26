@@ -390,6 +390,99 @@ test('keyboard, a click elsewhere, and copying as a spreadsheet takes it', async
   await expect(said(page)).toHaveCount(0)
 })
 
+test('no key sends an order from behind an open menu: it closes the menu, and does only that', async () => {
+  const page = await open()
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  const qty = ticket.getByLabel('Quantity')
+  await qty.fill('3')
+  await ticket.locator('.price-row input').fill('2')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await expect(send).toBeVisible()
+  const before = await intents(page)
+  const nothingSent = async () => {
+    await page.waitForTimeout(400)
+    await expect(send).toBeVisible()
+    expect(await intents(page)).toEqual(before)
+  }
+
+  // the text menu leaves the focus in the field, where these keys send
+  for (const key of ['Meta+Enter', 'Control+Enter', 'Meta+b']) {
+    await qty.click({ button: 'right' })
+    await expect(item(page, 'Paste')).toBeVisible()
+    await expect(qty).toBeFocused()
+    await page.keyboard.press(key)
+    await expect(menu(page)).toHaveCount(0)
+    await nothingSent()
+  }
+  // the shortcuts its items show still do what they say
+  await qty.selectText()
+  await qty.click({ button: 'right' })
+  await page.keyboard.press('Meta+c')
+  await expect.poll(copied).toBe('3')
+  await expect(menu(page)).toHaveCount(0)
+
+  // whatever else is open over a panel, with the focus gone back to the ticket
+  await chartReady(page, 'MSFT')
+  await expect(send).toBeVisible()
+  const chart = panel(page, 'chart')
+  for (const [button, list] of [
+    [chart.getByRole('button', { name: 'Indicators' }), chart.locator('.ind-menu')],
+    [panel(page, 'positions').getByRole('button', { name: 'Columns' }), page.locator('.col-menu')],
+    [page.locator('.statusbar').getByRole('button', { name: 'Price alerts' }), page.locator('.alert-list')],
+    [ticket.locator('.link-dot').first(), ticket.locator('.link-menu')]
+  ] as const)
+    for (const at of [qty, send]) {
+      await button.click()
+      await expect(list).toBeVisible()
+      await at.focus()
+      await page.keyboard.press(at === send ? 'Enter' : 'Meta+Enter')
+      await expect(list).toHaveCount(0)
+      await nothingSent()
+    }
+
+  // with nothing open the same key sends, as before
+  await qty.focus()
+  await page.keyboard.press('Meta+Enter')
+  await expect(ticket.getByRole('button', { name: 'New order' })).toBeVisible()
+  await expect.poll(async () => (await intents(page)).sent).toBe(before.sent + 1)
+})
+
+test('"Close position" does only what it said: not when the position turned round while the menu was open', async () => {
+  const page = await open()
+  const chart = await chartReady(page, 'AAPL')
+  const market = (action: string, quantity: number) => ({ orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action }] })
+  const close = item(page, 'Close position in ticket')
+  const qty = panel(page, 'ticket').getByLabel('Quantity')
+  await expect(qty).toHaveValue('1')
+
+  await chartMenu(page, chart, 0.06)
+  await expect(close).toContainText('sell 100')
+  const held = panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ })
+  await placeOrder(page, market('Sell to Close', 100))
+  await expect(held).toHaveCount(0)
+  await placeOrder(page, market('Sell to Open', 50))
+  await expect(held.first()).toContainText('-50')
+  // an open menu looks again four times a second
+  await page.waitForTimeout(600)
+  // it still says what it said, and is off
+  await expect(close).toContainText('sell 100')
+  await expect(close).toHaveAttribute('aria-disabled', 'true')
+  await expect(menu(page)).toContainText('This changed while the menu was open.')
+  await close.click({ force: true })
+  await page.waitForTimeout(400)
+  await expect(qty).toHaveValue('1')
+
+  // opened again it says what it does now, and does it
+  await page.keyboard.press('Escape')
+  await chartMenu(page, chart, 0.06)
+  await expect(close).toContainText('buy 50')
+  await close.click()
+  await expect(inTicket(page)).toContainText(/BUY TO CLOSE 50 AAPL/i)
+})
+
 test('what a tab menu moves out goes back from its menu there, and what it closes can be reopened', async () => {
   const page = await open()
   const tabs = () => page.locator('.dv-tab').allInnerTexts()

@@ -106,6 +106,12 @@ const linkName = (c: LinkColor) => (c === 'blue' ? 'white' : c)
 
 export function LinkPicker({ value, onChange }: { value: LinkColor; onChange: (c: LinkColor) => void }) {
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [open])
   return (
     <div className="link-picker" title="Link color: panels with the same color follow the same symbol">
       <button className={`link-dot link-${value}`} onClick={() => setOpen((o) => !o)} aria-label={`Link group ${linkName(value)}`} />

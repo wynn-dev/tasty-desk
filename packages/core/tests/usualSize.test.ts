@@ -70,7 +70,16 @@ describe('startSize', () => {
     expect(startSize([leg('Equity', 0.5)], usual)).toEqual({ size: 0.5, from: 'held' })
     expect(startSize([leg('Equity', 300)], usual)).toEqual({ size: 100, from: 'last' })
     // two contracts of the second leg a spread: seven held are three spreads
-    expect(startSize([leg('Equity Option'), leg('Equity Option', 7, 2)], usual)).toEqual({ size: 3, from: 'held' })
+    expect(startSize([leg('Equity Option'), leg('Equity Option', 7, 2)], usual)).toEqual({ size: 3 })
+  })
+  it('says that it is what is held only when all of it, and no more, is closed', () => {
+    const spread = (...legs: [number, number][]) => startSize(legs.map(([held, ratio]) => leg('Equity Option', held, ratio)), usual)
+    expect(spread([0, 1], [6, 2])).toEqual({ size: 3, from: 'held' })
+    expect(spread([4, 1], [4, 1])).toEqual({ size: 4, from: 'held' })
+    // one spread sells two, and one is held
+    expect(spread([0, 1], [1, 2])).toEqual({ size: 1 })
+    expect(spread([0, 1], [7, 2])).toEqual({ size: 3 })
+    expect(spread([4, 1], [3, 1])).toEqual({ size: 3 })
   })
 })
 

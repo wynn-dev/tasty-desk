@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
 import { EVT } from '@shared/ipc'
 import { LOOK_ARG, lookOf } from '@shared/looks'
-import { MOVING_KEYS } from '@shared/shortcuts'
+import { MENU_KEYS, MOVING_KEYS } from '@shared/shortcuts'
 import type { LinkColor, PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
 import { store, type Closed, type LayoutProfile, type WindowRecord } from './settings'
@@ -99,8 +99,6 @@ interface Managed {
   moving?: NodeJS.Timeout
   /** which move that is */
   move?: number
-  /** the shortcut pressed in it, while the menu has not done anything with it so far */
-  pressed?: string
   /** its last panel moved to another window: nothing to reopen */
   movedBack?: boolean
 }
@@ -113,6 +111,10 @@ export class WindowManager {
   private counter = 0
   /** counts the moves of the keyboard: only the answer to a window's last one counts */
   private moves = 0
+  /** the shortcuts pressed, oldest first, that the menu has not done anything with so far */
+  private presses: { m: Managed; shortcut: string; move: number }[] = []
+  /** the move of the last one it did something with, or of a later change of window: one from before that is too late */
+  private outdated = 0
   /** the window that had the focus last */
   private front?: Managed
   private saveTimer: NodeJS.Timeout | null = null
@@ -245,7 +247,7 @@ export class WindowManager {
     win.on('focus', syncVisibility)
     // Gone to by a click or by the system, another window outdates what was asked for before, as a shortcut does.
     win.on('focus', () => {
-      if (this.front !== m) this.moves++
+      if (this.front !== m) this.outdated = ++this.moves
       this.front = m
     })
     win.webContents.on('did-navigate', () => {
@@ -366,9 +368,9 @@ export class WindowManager {
    * up and one the shortcut did nothing in gives too, or with the page itself.
    */
   private holdKeys(m: Managed, pressed?: string): number {
-    this.releaseKeys(m)
-    m.pressed = pressed
+    clearInterval(m.moving)
     const move = (m.move = ++this.moves)
+    if (pressed) this.presses.push({ m, shortcut: pressed, move })
     m.moving = setInterval(() => m.win.webContents.send(EVT.keysMoved, move), ASK_KEYS_MS)
     return move
   }
@@ -376,12 +378,27 @@ export class WindowManager {
   private releaseKeys(m: Managed) {
     clearInterval(m.moving)
     m.moving = undefined
+    this.presses = this.presses.filter((p) => p.m !== m)
+  }
+
+  /**
+   * The menu acts on this shortcut. It can get a key late, from a window that was busy, but does not say which one:
+   * false when only one is left that something newer has outdated. Without any, it was chosen with the pointer.
+   */
+  private take(shortcut: string) {
+    const all = this.presses.filter((p) => p.shortcut === shortcut)
+    const press = all.find((p) => p.move > this.outdated) ?? all[0]
+    if (!press) return true
+    this.presses.splice(this.presses.indexOf(press), 1)
+    if (press.move < this.outdated) return false
+    this.outdated = press.move
+    return true
   }
 
   keysMoved(webContentsId: number, move: unknown) {
     const m = this.byWebContents.get(webContentsId)
     if (!m || m.move !== move) return
-    if (!m.pressed) return this.releaseKeys(m)
+    if (!this.presses.some((p) => p.m === m)) return this.releaseKeys(m)
     // The page gets the shortcut first and only then the menu, which can still be about to act on it.
     setTimeout(() => m.move === move && this.releaseKeys(m), ASK_KEYS_MS)
   }
@@ -411,6 +428,7 @@ export class WindowManager {
   }
 
   newWindow() {
+    if (!this.take(MENU_KEYS.newWindow)) return
     this.leaveFront()
     this.create(undefined, [{ component: 'watchlist' }])
   }
@@ -423,16 +441,13 @@ export class WindowManager {
     return (has(front) ? front : (all.find(has) ?? front))?.win
   }
 
-  command(command: DeskCommand, shortcut?: string) {
-    // The menu can get a key late, from a window that was busy and is no longer the one in front. It is not for this one.
-    const waiting = [...this.windows.values()].filter((m) => m.moving && m.pressed && m.pressed === shortcut)
-    if (waiting.length && !waiting.some((m) => m.win === BrowserWindow.getFocusedWindow())) return
-    this.sendToFocused(EVT.desk, command)
+  command(command: DeskCommand, shortcut: string) {
+    if (this.take(shortcut)) this.sendToFocused(EVT.desk, command)
   }
 
   /** Only in the window in front: with none there, nothing closes unseen. */
   closeTab(front: BaseWindow | undefined) {
-    if (front instanceof BrowserWindow) this.moveKeys(front, EVT.desk, { do: 'closeTab' } satisfies DeskCommand)
+    if (this.take(MENU_KEYS.closeTab) && front instanceof BrowserWindow) this.moveKeys(front, EVT.desk, { do: 'closeTab' } satisfies DeskCommand)
   }
 
   /** The window's desk has been drawn. */
@@ -501,6 +516,7 @@ export class WindowManager {
 
   /** The last closed tab or window again, with its settings. Asked again, the one before it. */
   reopen() {
+    if (!this.take(MENU_KEYS.reopen)) return
     const closed = [...store.closed]
     for (let c = closed.pop(); c; c = closed.pop()) {
       if ('record' in c) {

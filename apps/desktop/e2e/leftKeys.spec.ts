@@ -263,6 +263,54 @@ test('⌘4 in a window that was left does not bring the ticket back once the use
   expect(await sent()).toBe(1)
 })
 
+test('shortcuts of a window that was left, late from the menu, neither take nor undo a newer one', async () => {
+  await reviewed()
+  const { page } = a
+  await at('Option Chain')
+  await expect(panel(page, 'chain')).toBeVisible()
+  const [other] = await Promise.all([a.app.waitForEvent('window'), at('New Window')])
+  await expect(panel(other, 'watchlist')).toBeVisible()
+  await settled()
+  // the menu gets no key by itself here: the test says when, and in which order
+  for (const one of [page, other]) await one.evaluate(() => window.addEventListener('keydown', (e) => /\d/.test(e.key) && e.preventDefault(), true))
+  const busy = async (one: Page, ms: number) =>
+    (await a.app.browserWindow(one)).evaluate((w, ms) => void w.webContents.executeJavaScript(`for (const end = Date.now() + ${ms}; Date.now() < end; );`), ms)
+  const key = (keyCode: string) => ({ keyCode, modifiers: [MOD] })
+  const [TICKET, CHAIN] = ['Order Ticket', 'Option Chain']
+  for (const [there, here, menu] of [
+    // its ⌘3 is still waiting while ⌘4 and ⌘3 are pressed here, and comes last or first
+    ['3', '43', [TICKET, CHAIN, CHAIN]],
+    ['3', '43', [CHAIN, TICKET, CHAIN]],
+    // its ⌘4 comes after the ⌘3 pressed here
+    ['43', '3', [CHAIN, TICKET, CHAIN]],
+    ['43', '3', [TICKET, CHAIN, CHAIN]]
+  ] as const) {
+    const what = `${there} there, ${here} here, ${menu}`
+    await (await a.app.browserWindow(page)).evaluate((w) => w.show())
+    await inFront(page)
+    await inTicket()
+    await inFront(other)
+    await (await a.app.browserWindow(other)).evaluate((w) => w.show())
+    await busy(other, 1200)
+    await other.waitForTimeout(50)
+    await at(undefined, [...there].map(key), other)
+    await (await a.app.browserWindow(page)).evaluate((w) => w.show())
+    await page.waitForTimeout(50)
+    await busy(page, 300)
+    await page.waitForTimeout(50)
+    await at(undefined, [...here].map(key))
+    for (const item of menu) await at(item)
+    await page.waitForTimeout(700)
+    await enterInFront()
+    expect(await sent(), what).toBe(0)
+    await settled()
+    await expect.poll(() => panel(page, 'chain').evaluate((el) => el.contains(document.activeElement)), what).toBe(true)
+  }
+  await inTicket()
+  await enterInFront()
+  expect(await sent()).toBe(1)
+})
+
 test('letters after a shortcut never get into the ticket that was left', async () => {
   a = await launch()
   await expectConnected(a.page)

@@ -1479,7 +1479,7 @@ function buildMenu() {
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: MENU_KEYS.shortcuts, click: () => !lock.isLocked && windows.command({ do: 'shortcuts' }) }]
+      submenu: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: MENU_KEYS.shortcuts, click: () => !lock.isLocked && windows.command({ do: 'shortcuts' }, MENU_KEYS.shortcuts) }]
     }
   ]
   const menu = Menu.buildFromTemplate(template)

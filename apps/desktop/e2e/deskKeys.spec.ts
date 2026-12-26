@@ -28,6 +28,8 @@ const size = async (page: Page, kind: string) => {
   return r && [r.x, r.y, r.width, r.height].map(Math.round)
 }
 const quantity = (page: Page) => panel(page, 'ticket').locator('[data-quantity]')
+/** What of the dock is around a panel. */
+const around = (page: Page, kind: string) => page.locator('.dv-content-container').filter({ has: panel(page, kind) })
 /** The chart shows this symbol, and is the panel that gets the keys. */
 async function chartOf(symbol: string) {
   await expectConnected(a.page)
@@ -182,7 +184,8 @@ test('a panel shortcut gives that panel the keys, also the first time and before
   await menu('Vol Surface')
   await inside('surface', '.vs-canvas')
   await menu('Order Ticket')
-  await inside('ticket', '.ticket-body')
+  // but never the inside of a ticket, where ⌘↵ sends
+  await expect(around(page, 'ticket')).toBeFocused()
   // from there a letter starts a symbol, as in any panel, and nothing was ordered
   await page.keyboard.type('msft')
   await expect(box(page, 'ticket')).toHaveValue('MSFT')
@@ -261,6 +264,110 @@ test('a panel whose rows come late never takes the keys from where they went mea
   await expect(panel(page, 'chain').locator('.grid-scroll')).toBeVisible({ timeout: 15_000 })
   await page.waitForTimeout(300)
   await expect(box(page, 'watchlist')).toBeFocused()
+})
+
+const MOD = process.platform === 'darwin' ? 'meta' : 'control'
+const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
+/** A shortcut as the app gets it: the page has the key first, then the menu bar does what its item says. */
+const cut = (keyCode: string, label: string) => [{ keyCode, modifiers: [MOD] }, label]
+/** Keys, menu items by their names and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
+const press = async (...keys: (typeof ENTER | string | number)[]) =>
+  (await a.app.browserWindow(a.page)).evaluate(async (window, keys) => {
+    const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+    window.webContents.setIgnoreMenuShortcuts(true)
+    for (const one of keys) {
+      if (typeof one === 'number') await new Promise((done) => setTimeout(done, one))
+      else if (typeof one === 'string') Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === one).click({}, window, window.webContents)
+      else for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
+    }
+  }, keys)
+/** Orders that went to the simulator, once whatever was on its way has had its time. */
+async function sent() {
+  await a.page.waitForTimeout(500)
+  return a.page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'place' && i.dispatch !== undefined).length)
+}
+/** The other windows are asked for a panel: that takes `ms`, and they have it or not. */
+const others = (ms: number, have = false) =>
+  a.app.evaluate(({ ipcMain }, [ms, have]) => {
+    ipcMain.removeHandler('win:askOther')
+    ipcMain.handle('win:askOther', () => new Promise((done) => setTimeout(done, ms as number, have)))
+  }, [ms, have] as const)
+/** One share of MSFT far below the market is reviewed, and ⌘↵ sends it without asking. */
+async function reviewed() {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(() => window.tasty.updateLock({ orderAuth: 'unlock' }))
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await quantity(page).fill('1')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  return ticket
+}
+
+for (const [key, label, kind] of [['3', 'Option Chain', 'chain'], ['8', 'Time && Sales', 'timesales'], ['9', 'Vol Surface', 'surface']]) {
+  test(`⌘${key} for the first time and ⌘↵ at once never send the order in the ticket`, async () => {
+    const ticket = await reviewed()
+    const { page } = a
+    const from = {
+      '⌘4': async () => {
+        await menu('Chart')
+        await menu('Order Ticket')
+        await expect(selected(page)).toHaveText(/^Ticket/)
+      },
+      'a click': async () => {
+        await ticket.locator('.review-frozen').click()
+        await expect(ticket.locator(':focus')).toBeVisible()
+      }
+    }
+    const [pressed, item] = cut(key, label)
+    const ways: [string, number, Parameters<typeof press>][] = [
+      ['before and with the message of the menu', 0, [pressed, ENTER, item, ENTER, 35, ENTER]],
+      ['while the other windows are asked', 300, [pressed, item, ENTER, 100, ENTER]],
+      ['the same, chosen in the menu with the pointer', 300, [item, 100, ENTER]]
+    ]
+    for (const [way, late, keys] of ways)
+      for (const [start, go] of Object.entries(from)) {
+        await others(late)
+        await go()
+        await press(...keys)
+        await expect(panel(page, kind)).toBeVisible()
+        expect(await sent(), `from ${start}, ${way}`).toBe(0)
+        await expect(panel(page, kind).locator(':focus')).toBeVisible()
+        await menu('Close Tab')
+        await expect(panel(page, kind)).toHaveCount(0)
+      }
+    // the order was there to be sent all along
+    await from['a click']()
+    await press(ENTER)
+    expect(await sent()).toBe(1)
+  })
+}
+
+test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  await menu('Chart')
+  await press(...cut('4', 'Order Ticket'), ENTER, 35, ENTER)
+  expect(await sent()).toBe(0)
+  await expect(around(page, 'ticket')).toBeFocused()
+  // another window has the panel asked for: here the keyboard stays around the ticket
+  await ticket.locator('.review-frozen').click()
+  await others(0, true)
+  await press(...cut('3', 'Option Chain'), ENTER)
+  expect(await sent()).toBe(0)
+  await expect(around(page, 'ticket')).toBeFocused()
+
+  for (let i = 0; i < 12 && !(await quantity(page).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press('Tab')
+  await expect(quantity(page)).toBeFocused()
+  // ⌘4 in the ticket leaves the keyboard where it is
+  await press(...cut('4', 'Order Ticket'))
+  await page.waitForTimeout(200)
+  await expect(quantity(page)).toBeFocused()
+  await press(ENTER)
+  expect(await sent()).toBe(1)
 })
 
 test('a new chart is a copy of the one beside it', async () => {

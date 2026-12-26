@@ -1,5 +1,6 @@
 import type { DockviewApi } from 'dockview-react'
 import type { DeskCommand } from '@shared/desk'
+import { PANEL_KEYS } from '@shared/shortcuts'
 import type { PanelKind } from '@shared/types'
 import { tasty } from './api'
 import { typeInto } from './components/common'
@@ -29,6 +30,12 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
   api.onDidActivePanelChange(({ panel: p }) => {
     if (p && api.hasMaximizedGroup() && !p.group.api.isMaximized()) api.exitMaximizedGroup()
   })
+
+  // The page has a shortcut before the menu bar does, and the key after it maybe before the menu's message.
+  const leave = (e: KeyboardEvent) => {
+    const to = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && PANEL_KEYS[Number(e.key) - 1]?.[0]
+    if (to && to !== 'ticket') leaveTicket()
+  }
 
   // Before the box or button that has the focus: there Enter means something else.
   const fill = (e: KeyboardEvent) => {
@@ -66,6 +73,7 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
     if (clicked && clicked === tabAt(e)) toggleFill(api)
   }
 
+  window.addEventListener('keydown', leave, true)
   window.addEventListener('keydown', guard, true)
   window.addEventListener('keydown', fill, true)
   window.addEventListener('keydown', type)
@@ -73,10 +81,13 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
   dock.addEventListener('dblclick', doubleClick)
 }
 
-/** what of a panel takes the keys: its rows or drawing, and the ticket's body as after a click on it */
-const KEYS = '[tabindex="0"]:not(button, input, select, a), .ticket-body'
+/** what of a panel takes the keys: its rows or drawing */
+const KEYS = '[tabindex="0"]:not(button, input, select, a)'
 /** the panel gone to whose rows are not there yet */
 let coming: MutationObserver | undefined
+
+/** Out of a ticket, where ⌘↵ sends, the keys go to what is around it. */
+const leaveTicket = () => document.activeElement?.closest('[data-panel="ticket"]')?.closest<HTMLElement>('.dv-content-container')?.focus({ preventScroll: true })
 
 /** Selects a panel and gives it the keys. Its rows take them as soon as they are there, unless the keys went anywhere else by then. */
 function goTo(api: DockviewApi, panel: Panel) {
@@ -88,6 +99,8 @@ function goTo(api: DockviewApi, panel: Panel) {
   const empty = content.closest<HTMLElement>('.dv-content-container')
   ;(document.activeElement as HTMLElement | null)?.blur()
   empty?.focus({ preventScroll: true })
+  // Only a click or Tab goes into a ticket: ⌘↵ sends there.
+  if (kindOf(panel) === 'ticket') return
   const give = () => {
     const at = document.activeElement
     // a symbol entered in this panel meanwhile is what its rows wait for
@@ -145,6 +158,8 @@ export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do:
   // The next of its kind when one is selected already; else one that is in sight.
   const at = all.indexOf(api.activePanel!)
   const to = at >= 0 ? all[(at + 1) % all.length] : (all.find((p) => p.api.isVisible) ?? all[0])
+  // not once the other windows have answered: the next key can come before that
+  if (!to) leaveTicket()
   if (!to && (await tasty.askOtherWindow(c.kind, c))) return
   goTo(api, to ?? add(c.kind))
 }

@@ -392,6 +392,56 @@ test('one button updates the server, waits until it is back, then the app', asyn
   await gone(async () => server.back('99.0.1', { state: 'current', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } }))
 })
 
+test('what is typed while the server updates is asked about before the app restarts', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const { page } = a
+  const popTicket = async (symbol: string) => {
+    const opened = a.app.waitForEvent('window')
+    await page.evaluate(() => window.tasty.popout({ component: 'ticket', params: { link: 'none' } }, 200, 200))
+    const ticket = panel(await opened, 'ticket')
+    await pickSymbol(ticket, symbol)
+    return ticket
+  }
+  await popTicket('MSFT')
+  await item().click()
+  await expect(half('Mac app')).toContainText('Ready.')
+  server.onPress(() => server.set({ state: 'waiting', requested: true, reason: 'An order is being sent.' }))
+  // the server's restart clears no ticket, so there is nothing to ask yet
+  await button('Update both').click()
+  await expect(button('Updating…')).toBeDisabled()
+  const later = await popTicket('AMD')
+  server.set({ state: 'installing', reason: undefined })
+  server.go()
+  await expect(env()).toHaveText('SERVER IS UPDATING')
+  server.back('99.0.1', { state: 'current', last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } })
+  await expect(box()).toContainText('has input that was not sent. A restart clears it.', { timeout: 40_000 })
+  await expect(half('Server')).toContainText('Up to date.')
+  await expect(later).toContainText('AMD')
+  await gone(() => button('Restart anyway').click())
+})
+
+test('an OK given before the server updates does not count after it', async () => {
+  newest = '99.0.1'
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const { page } = a
+  await choose()
+  await expect(half('Mac app')).toContainText('Ready.')
+  await page.keyboard.press('Escape')
+  server.onPress(() => server.set({ state: 'waiting', requested: true }))
+  const said = page.evaluate(() => window.tasty.updateNow(['draft', 'unsaved', 'sending'], false))
+  said.catch(() => {}) // the app is gone
+  await expect.poll(() => server.asked).toContain('server.update')
+  const ticket = panel(page, 'ticket')
+  await ticket.getByRole('button', { name: /^Link group/ }).click()
+  await ticket.getByRole('button', { name: 'none', exact: true }).click()
+  await pickSymbol(ticket, 'AMD')
+  server.set({ state: 'current', requested: false, last: { from: '99.0.0', to: '99.0.1', at: 1, result: 'updated' } })
+  expect(await said).toEqual(['draft'])
+  await expect(ticket).toContainText('AMD')
+  await expect(item()).toBeVisible()
+})
+
 test('a server that went back leaves the app as it is, and the app can go alone', async () => {
   newest = '99.0.1'
   const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })

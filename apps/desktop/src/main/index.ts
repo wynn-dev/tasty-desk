@@ -709,15 +709,13 @@ async function updateNow(accepted: RestartHold[], appOnly: boolean): Promise<Res
   if (both || serverUpdates.view().busy) return []
   const what = toUpdate(updatesNow())
   if (appOnly || !what.server) return restartToUpdate(accepted)
-  // what is being sent the server waits for; the rest is asked about before anything starts
-  const open = what.app ? restartHolds([...accepted, 'sending']) : []
-  if (open.length) return open
   both = what.app
   const done = await serverUpdates.press()
   if (done && both) await updates.check(true)
   both = false
   pushUpdates()
-  return done && what.app ? restartToUpdate(accepted.filter((h) => h !== 'sending')) : []
+  // that took a while: only now is it known what the app's restart would cut into
+  return done && what.app ? restartToUpdate([]) : []
 }
 
 function restartToUpdate(accepted: RestartHold[]): RestartHold[] {

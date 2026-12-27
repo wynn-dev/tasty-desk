@@ -11,12 +11,12 @@ const tap = (app: App, x: number, y: number) =>
     { phase: 'up', atMs: 60, point: { x, y } }
   ])
 
-/** A hard fling, and a tap at x, y while the list still coasts. */
-async function flingThenTap(app: App, x: number, y: number, from: number, wait: number) {
+/** A fling of 8 moves, `step` points each, and a tap at x, y while the list still coasts. */
+async function flingThenTap(app: App, x: number, y: number, from: number, wait: number, step = -28) {
   await app.touch([
     { phase: 'down', atMs: 0, point: { x, y: from } },
-    ...Array.from({ length: 8 }, (_, i) => ({ phase: 'move' as const, atMs: (i + 1) * 8, point: { x, y: from - (i + 1) * 28 } })),
-    { phase: 'up', atMs: 68, point: { x, y: from - 224 } }
+    ...Array.from({ length: 8 }, (_, i) => ({ phase: 'move' as const, atMs: (i + 1) * 8, point: { x, y: from + (i + 1) * step } })),
+    { phase: 'up', atMs: 68, point: { x, y: from + 8 * step } }
   ])
   await new Promise((r) => setTimeout(r, wait))
   await tap(app, x, y)
@@ -35,13 +35,20 @@ test(
     await app.clock.advance(1000)
     const opened = await centre()
 
-    for (const wait of [0, 400]) {
-      await flingThenTap(app, bid.x, bid.y, 630, wait)
-      await app.clock.advance(1500)
-      expect(await staged()).toBe(false)
-    }
+    await flingThenTap(app, bid.x, bid.y, 630, 0)
+    await app.clock.advance(1500)
+    expect(await staged()).toBe(false)
     // the highest strike is at the top, as on the chart
-    expect((await centre()) < opened).toBe(true)
+    const flung = await centre()
+    expect(flung < opened).toBe(true)
+
+    // back again, so gently that it is still coasting then: a near expiration has few rows, and at
+    // the end of them the list stands, where a tap does stage
+    await flingThenTap(app, bid.x, bid.y, 400, 400, 9)
+    await app.clock.advance(1500)
+    expect(await staged()).toBe(false)
+    // it went further than the finger, which moved it two strikes of 2.5
+    expect((await centre()) - flung > 5).toBe(true)
 
     // a finger that slides off the price it landed on
     await app.touch([

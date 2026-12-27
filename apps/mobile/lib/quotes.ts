@@ -6,6 +6,7 @@ import { applyQuoteMask, QF_LAST, QF_OLD_LAST } from '@tasty-desk/core/quoteCode
 import type { Quote, QuoteBatch } from '@tasty-desk/core/types'
 import { Values } from 'one/values'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { noteServerTime } from './serverClock'
 import { noCanvas } from './testing'
 
 export interface Moves {
@@ -104,6 +105,7 @@ const dirOf = (a: number | undefined, b: number | undefined) => (a === undefined
 /** Apply a binary quote batch (per-connection symbol ids; see PROTOCOL.md §4). */
 export function applyBatch(b: QuoteBatch) {
   stats.batches++
+  noteServerTime(b.ts)
   if (b.reset) ids = new Map()
   if (b.defs) for (const [id, s] of b.defs) ids.set(id, s)
   const data = b.data

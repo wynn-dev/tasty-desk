@@ -13,11 +13,15 @@ test(
     await until(app, shows(app, 'Pair with your server'), 'pairing screen')
 
     // a wrong code is refused and nothing is stored
-    await type(app, 'pair-link', s.pairLink().replace(/code=[^&]+/, 'code=AAAAA-AAAAA'))
+    await app.getByTestId('pair-manual').tap()
+    await type(app, 'pair-url', s.url)
+    await type(app, 'pair-code', 'AAAAA-AAAAA')
     await app.getByTestId('pair-submit').tap()
     await until(app, exists(app, 'pair-error'), 'pairing error')
 
-    await type(app, 'pair-link', s.pairLink(['read', 'preview', 'trade', 'modify']))
+    await app.getByTestId('pair-offer-forget').tap()
+    openLink(s.pairLink(['read', 'preview', 'trade', 'modify']))
+    await until(app, shows(app, s.url), 'the server behind the new link')
     await app.getByTestId('pair-submit').tap()
     // said once, before anything else: this phone knows of no earlier sends
     await until(app, exists(app, 'new-install'), 'the note of a new install')
@@ -25,8 +29,8 @@ test(
     await until(app, exists(app, 'tradekey-enable'), 'trade key prompt')
     expect(await app.getByTestId('new-install').count()).toBe(0)
     await app.getByTestId('tradekey-enable').tap()
-    await until(app, exists(app, 'tab-watch'), 'the app')
-    await until(app, async () => (await app.getByText('LIVE').count()) > 0, 'live connection')
+    await until(app, exists(app, 'page-lists'), 'the app')
+    await until(app, async () => (await app.getByTestId('conn-label').count()) === 0 && await exists(app, 'symbol-strip')(), 'live connection')
 
     const devices = JSON.parse(s.cli(['devices', 'list', '--json'])) as { name: string; tradeKey: boolean; permissions: string[]; createdAt: string }[]
     const me = devices.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
@@ -58,13 +62,13 @@ test(
     // each a whole line of the card: the runner reads text() of controls only
     await until(app, shows(app, s.url), 'the address of the server')
     expect(await app.getByTestId('pair-offer-address').count()).toBe(1)
-    expect(await shows(app, 'The link calls it “Test desk”. Anyone can write a name into a link: go by the address.')()).toBe(true)
+    expect(await shows(app, 'The link calls it “Test desk”. Anyone can write a name into a link. Go by the address.')()).toBe(true)
     await app.clock.advance(3000)
     expect(await app.getByText('Pair with your server').count()).toBe(1)
     expect(devices(s)).toBe(before)
 
     await app.getByTestId('pair-submit').tap()
-    await until(app, exists(app, 'tab-watch'), 'the desk')
+    await until(app, exists(app, 'page-lists'), 'the desk')
     expect(devices(s)).toBe(before + 1)
   },
   { targets: ['ios'] }
@@ -75,14 +79,14 @@ test(
   async () => {
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', pair: s.pairLink() })
-    await until(app, exists(app, 'tab-watch'), 'the desk')
+    await until(app, exists(app, 'page-lists'), 'the desk')
     const before = devices(s)
 
     openLink(s.pairLink())
     const unused = 'A pairing link was opened, but this iPhone is already paired with Test desk. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.'
     await until(app, shows(app, unused), 'the note of a link that was not used')
     expect(await app.getByTestId('link-unused').count()).toBe(1)
-    expect(await app.getByTestId('tab-watch').count()).toBe(1)
+    expect(await app.getByTestId('page-lists').count()).toBe(1)
 
     // unpairs as Settings › Unpair does (lib/conn.ts unpair)
     await refixture(app, { reset: '1' })
@@ -101,7 +105,9 @@ test(
   async () => {
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', pair: s.pairLink() })
-    await until(app, exists(app, 'tab-watch'), 'the desk')
+    await until(app, exists(app, 'page-lists'), 'the desk')
+    await refixture(app, { tab: 'portfolio' })
+    await until(app, exists(app, 'page-portfolio'), 'Portfolio')
     await app.getByTestId('open-settings').tap()
     await until(app, exists(app, 'settings-conn'), 'Settings')
     for (const link of ['tastydesk://hello', 'tastydesk://nosuchroute/deeper?x=1', 'tastydesk:///pairing']) {

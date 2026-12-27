@@ -1,7 +1,6 @@
-// First run: pair once with the server (scan the QR from `tdsrv pair`, open
-// the link, or paste it), then turn on Face ID / Touch ID order confirmation.
-// No password, ever.
+// Every link, including a scan, stops at the address before it pairs.
 import { One } from 'one'
+import { Spinner } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { conn, pair, setUpTradeKey } from '../lib/conn'
 import { biometry } from '../lib/device'
@@ -11,21 +10,25 @@ import { offered, opened } from '../lib/openedLink'
 import { pairWith } from '../lib/pairForm'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
+import { PairingArt } from './PairingArt'
+import { pairingError } from './PairingError'
+import { PairingIcon } from './PairingIcon'
 import { usePage } from './reserve'
 import { canScan, scanQr } from './scanQr'
-import { useDark } from './theme'
 
-/** The server an opened link names, or why the link cannot be used. */
-function described(link: string): { address: string; name?: string; refused?: undefined } | { refused: string } {
-  try {
-    return offered(link)
-  } catch (e) {
-    return { refused: (e as Error).message }
-  }
+const main = { minHeight: 50, fontSize: pt(17), flex: 'none', padding: '10px 16px', borderRadius: 60 }
+const quiet = { minHeight: 46, flex: '1 1 140px', padding: '8px 10px' }
+
+function Busy() {
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setShow(true), 300)
+    return () => clearTimeout(timer)
+  }, [])
+  return show ? <Spinner size="regular" /> : null
 }
 
 export function Pairing() {
-  // a link opened from outside the app (lib/openedLink.ts): shown, and used only by a tap on Pair
   const shown = useStore(opened, (o) => (o && 'offer' in o ? o.offer : undefined))
   const [link, setLink] = useState(shown ?? '')
   const [manual, setManual] = useState(false)
@@ -33,209 +36,158 @@ export function Pairing() {
   const [code, setCode] = useState('')
   const [name, setName] = useState('iPhone')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string>()
+  const [help, setHelp] = useState(false)
+  const page = usePage()
+  const keys = useKeyboardHeight()
+  const field = useRef<HTMLElement | null>(null)
+  const codeField = useRef<HTMLInputElement | null>(null)
+  const result = useRef<HTMLDivElement | null>(null)
+  const showField = () => field.current?.scrollIntoView({ block: 'center' })
+  const scan = canScan()
 
-  const go = (scanned?: string) => {
-    // the answer is beneath the keyboard
+  useEffect(() => {
+    if (keys) requestAnimationFrame(showField)
+  }, [keys])
+  useEffect(() => {
+    if (!shown) return
+    setLink(shown)
+    setManual(false)
+    setHelp(false)
+    setError(undefined)
     One.Keyboard.dismiss()
-    return attempt(() => pair(pairWith({ manual, link, url, code, name }, scanned)))
+  }, [shown])
+  useEffect(() => {
+    if (error) requestAnimationFrame(() => result.current?.scrollIntoView({ block: 'nearest' }))
+  }, [error])
+
+  let offer: ReturnType<typeof offered> | undefined
+  let refused
+  if (link) {
+    try {
+      offer = offered(link)
+    } catch (e) {
+      refused = pairingError((e as Error).message)
+    }
+  }
+
+  function reset(typing = false) {
+    One.Keyboard.dismiss()
+    opened.set(null)
+    setLink('')
+    setManual(typing)
+    setHelp(false)
+    setError(undefined)
   }
 
   async function attempt(run: () => Promise<void>) {
+    One.Keyboard.dismiss()
     setBusy(true)
-    setError(null)
+    setError(undefined)
     try {
       await run()
-      haptic.success()
     } catch (e) {
       haptic.error()
-      setError((e as Error).message)
+      setError(pairingError((e as Error).message))
     } finally {
       setBusy(false)
     }
   }
 
-  useEffect(() => {
-    if (!shown) return
-    setLink(shown)
-    setManual(false)
-    // what was said of another link
-    setError(null)
-  }, [shown])
-  // Pair uses what the field holds: the server shown is the one of that same link
-  const offer = shown && !manual && link === shown ? described(shown) : null
-  // Pair stays in view at the bottom: so must the server it would pair with
-  const card = useRef<HTMLDivElement | null>(null)
-  const offering = !!offer
-  useEffect(() => {
-    if (offering) requestAnimationFrame(() => card.current?.scrollIntoView({ block: 'center' }))
-  }, [shown, offering])
+  const read = (scanner: boolean) => attempt(async () => {
+    const value = scanner ? await scanQr() : await One.Clipboard.getString()
+    if (scanner && !value) return
+    if (!value?.trim()) throw new Error('No link to paste. Copy the link printed by tdsrv pair.')
+    reset()
+    setLink(value.trim())
+  })
 
-  const page = usePage()
-  const dark = useDark()
-  // With the keyboard up the form gets the room above it: Pair stays at its
-  // bottom edge and the field being typed in scrolls clear of both.
-  const keys = useKeyboardHeight()
-  const field = useRef<HTMLElement | null>(null)
-  const codeField = useRef<HTMLInputElement | null>(null)
-  const showField = () => field.current?.scrollIntoView({ block: 'center' })
-  useEffect(() => {
-    if (keys) requestAnimationFrame(showField)
-  }, [keys])
-  const onEnter = (e: { key: string }) => {
-    if (e.key === 'Enter') void go()
+  const go = () => {
+    if (busy || (!manual && !offer)) return
+    void attempt(async () => {
+      await pair(pairWith({ manual, link, url, code, name }))
+      haptic.success()
+    })
   }
+  const problem = error ?? refused
+  const welcome = !manual && !link
   return (
-    <div className={dark ? 'td' : 'td td-light'} data-testid="pairing" style={{ paddingBottom: keys, boxSizing: 'border-box' }}>
-      <div
-        className="col scroll"
-        style={{ flex: 1, ...page.room }}
-        onFocus={(e) => {
-          field.current = e.target as HTMLElement
-          if (keys) showField()
-        }}
-      >
-      <div className="col" style={{ ...page.pad, gap: 18, maxWidth: 560, alignSelf: 'center', width: '100%', boxSizing: 'border-box' }}>
-        <span className="brandMark">Tasty Desk</span>
-        <span className="strong" style={{ fontSize: pt(22) }}>
-          Pair with your server
-        </span>
-        <span className="muted" style={{ fontSize: pt(13) }}>
-          On the server run <span className="mono accent">{'tdsrv pair --permissions read,\u200bpreview,\u200btrade,\u200bmodify'}</span>, then scan its QR code or paste the link. You pair once; the key never leaves this
-          iPhone's Secure Enclave.
-        </span>
-        {canScan() ? (
-          <button
-            type="button"
-            className="btn btnPrimary"
-            style={{ minHeight: 48, flex: 'none' }}
-            disabled={busy}
-            onClick={async () => {
-              const l = await scanQr()
-              if (l) {
-                setLink(l)
-                setManual(false)
-                void go(l)
-              }
-            }}
-          >
-            Scan the QR code
-          </button>
-        ) : null}
-        {!manual ? (
-          <div className="field">
-            <span className="lbl">Pairing link</span>
-            <input
-              className="input"
-              data-testid="pair-link"
-              aria-label="Pairing link"
-              placeholder="tastydesk://pair?…"
-              autoCapitalize="none"
-              autoCorrect="off"
-              value={link}
-              onChange={(e) => {
-                const typed = (e.target as HTMLInputElement).value
-                setLink(typed)
-                // the field is the user's own now: the same link, opened again, is asked about again
-                if (shown && typed !== shown) opened.set(null)
-              }}
-              enterKeyHint="go"
-              onKeyDown={onEnter}
-            />
+    <div className="col scroll grow" data-testid="pairing" style={{ ...page.room, marginBottom: keys }}
+      onFocus={(e) => {
+        field.current = e.target as HTMLElement
+        if (keys) showField()
+      }}
+    >
+      <div className="col" style={{ flex: '1 0 auto', width: '100%', maxWidth: 620, alignSelf: 'center', justifyContent: 'center', boxSizing: 'border-box' }}>
+        {welcome && !keys && !help ? <PairingArt /> : null}
+        <div className="col" style={{ ...page.pad, paddingTop: welcome && !keys && !help ? 16 : page.pad.paddingTop, flex: 'none', gap: 12 }}>
+          <span role="heading" style={{ fontSize: pt(28), fontWeight: 700 }}>Pair with your server</span>
+          <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
+            <span className="muted" style={{ fontSize: pt(15) }}>Device name</span>
+            <input className="input" style={{ flex: '1 1 145px', minWidth: 0, textAlign: 'right' }} aria-label="Device name" value={name}
+              disabled={busy} onChange={(e) => setName((e.target as HTMLInputElement).value)} enterKeyHint="done"
+              onKeyDown={(e) => { if (e.key === 'Enter') One.Keyboard.dismiss() }} />
           </div>
-        ) : null}
-        {offer ? (
-          <div className="col" style={{ flex: 'none', gap: 6, padding: 12, border: '1px solid var(--accent)', borderRadius: 3, backgroundColor: 'var(--panel-2)' }} role="alert" data-testid="pair-offer" ref={card}>
-            <span className="lbl accent">Opened link</span>
-            {offer.refused === undefined ? (
-              <>
-                <span style={{ fontSize: pt(13) }}>It asks to pair this iPhone with the server at</span>
-                <span className="mono strong" style={{ fontSize: pt(15), overflowWrap: 'anywhere' }} data-testid="pair-offer-address">
-                  {offer.address}
-                </span>
-                {offer.name ? (
-                  <span className="muted" style={{ fontSize: pt(13), overflowWrap: 'anywhere' }} data-testid="pair-offer-name">
-                    {`The link calls it “${offer.name}”. Anyone can write a name into a link: go by the address.`}
-                  </span>
-                ) : null}
-                <span className="muted" style={{ fontSize: pt(13) }}>Pair only if that is your own server.</span>
-              </>
-            ) : (
-              <span className="down" style={{ fontSize: pt(13) }}>
-                This link cannot be used. {offer.refused}
-              </span>
-            )}
-            <button
-              type="button"
-              className="btn btnGhost"
-              style={{ flex: 'none', minHeight: 44, alignSelf: 'flex-start' }}
-              disabled={busy}
-              onClick={() => {
-                opened.set(null)
-                setLink('')
-              }}
-              data-testid="pair-offer-forget"
-            >
-              Forget this link
-            </button>
-          </div>
-        ) : null}
-        {manual ? (
-          <>
-            <div className="field">
-              <span className="lbl">Server address</span>
-              <input
-                className="input"
-                aria-label="Server address"
-                data-testid="pair-url"
-                placeholder="https://desk.example.com"
-                autoCapitalize="none"
-                autoCorrect="off"
-                value={url}
-                onChange={(e) => setUrl((e.target as HTMLInputElement).value)}
-                inputMode="url"
-                enterKeyHint="next"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') codeField.current?.focus()
-                }}
-              />
+          {help ? (
+            <div className="col" style={{ gap: 6, fontSize: pt(15) }}>
+              <span>On your server, run</span>
+              <span className="accent">{'tdsrv pair --permissions read,\u200bpreview,\u200btrade,\u200bmodify'}</span>
+              <span>Scan its QR code or copy the link. The key stays in this iPhone’s Secure Enclave.</span>
             </div>
-            <div className="field">
-              <span className="lbl">One-time code</span>
-              <input
-                className="input"
-                aria-label="Pairing code"
-                data-testid="pair-code"
-                placeholder="7KQ2M-9XD4P"
-                autoCapitalize="characters"
-                autoCorrect="off"
-                value={code}
-                onChange={(e) => setCode((e.target as HTMLInputElement).value)}
-                ref={codeField}
-                enterKeyHint="go"
-                onKeyDown={onEnter}
-              />
-            </div>
-          </>
-        ) : null}
-        <div className="field">
-          <span className="lbl">Device name (shown in tdsrv devices list)</span>
-          <input className="input" aria-label="Device name" value={name} onChange={(e) => setName((e.target as HTMLInputElement).value)} enterKeyHint="go" onKeyDown={onEnter} />
-        </div>
-        <div className="col" style={{ position: 'sticky', bottom: 0, flex: 'none', gap: 10, paddingTop: 8, paddingBottom: 8, backgroundColor: 'var(--bg)' }}>
-          {error ? (
-            <span className="down" style={{ fontSize: pt(13) }} data-testid="pair-error">
-              {error}
-            </span>
           ) : null}
-          <button type="button" className="btn btnPrimary" style={{ minHeight: 48, flex: 'none' }} disabled={busy} onClick={() => void go()} data-testid="pair-submit">
-            {busy ? 'Pairing…' : 'Pair'}
+          {welcome ? (
+            <>
+              {scan ? (
+                <button type="button" className="btn btnPrimary" style={main} disabled={busy} onClick={() => void read(true)} data-testid="pair-scan">
+                  <PairingIcon name="qrcode.viewfinder" />Scan the code
+                </button>
+              ) : null}
+              <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+                <button type="button" className={scan ? 'btn' : 'btn btnPrimary'} style={quiet} disabled={busy} onClick={() => void read(false)} data-testid="pair-paste">
+                  <PairingIcon name="doc.on.clipboard" />Paste a link
+                </button>
+                <button type="button" className="btn" style={quiet} disabled={busy} onClick={() => reset(true)} data-testid="pair-manual">
+                  <PairingIcon name="keyboard" />Type the address
+                </button>
+              </div>
+            </>
+          ) : null}
+          {manual ? (
+            <>
+              <div className="field">
+                <span className="lbl">Server address</span>
+                <input className="input" aria-label="Server address" data-testid="pair-url" placeholder="https://desk.example.com" autoCapitalize="none" autoCorrect="off"
+                  value={url} disabled={busy} onChange={(e) => { setUrl((e.target as HTMLInputElement).value); setError(undefined) }}
+                  inputMode="url" enterKeyHint="next" onKeyDown={(e) => { if (e.key === 'Enter') codeField.current?.focus() }} />
+              </div>
+              <div className="field">
+                <span className="lbl">One-time code</span>
+                <input className="input" aria-label="Pairing code" data-testid="pair-code" placeholder="7KQ2M-9XD4P" autoCapitalize="characters" autoCorrect="off"
+                  value={code} disabled={busy} onChange={(e) => { setCode((e.target as HTMLInputElement).value); setError(undefined) }}
+                  ref={codeField} enterKeyHint="go" onKeyDown={(e) => { if (e.key === 'Enter') go() }} />
+              </div>
+            </>
+          ) : null}
+          {offer ? (
+            <div className="col" role="alert" data-testid="pair-offer" style={{ flex: 'none', gap: 6, padding: '12px 0', overflowWrap: 'anywhere' }}>
+              <span className="strong" data-testid="pair-offer-address" style={{ fontSize: pt(19) }}>{offer.address}</span>
+              {offer.name ? <span className="muted" style={{ fontSize: pt(15) }} data-testid="pair-offer-name">{`The link calls it “${offer.name}”. Anyone can write a name into a link. Go by the address.`}</span> : null}
+              <span style={{ fontSize: pt(15) }}>Pair only if that is your own server.</span>
+            </div>
+          ) : null}
+          {manual || offer ? (
+            <button type="button" className="btn btnPrimary" style={main} disabled={busy} onClick={go} data-testid="pair-submit">
+              {busy ? <Busy /> : null}Pair
+            </button>
+          ) : null}
+          <div ref={result} style={{ minHeight: pt(60), fontSize: pt(15) }}>
+            {problem ? <span role="alert" className="down" data-testid="pair-error">{problem}</span> : null}
+          </div>
+          <button type="button" className="btn btnGhost muted" style={{ minHeight: 44 }} disabled={busy}
+            onClick={() => welcome ? setHelp(!help) : reset()} data-testid={welcome ? 'pair-help' : 'pair-offer-forget'}>
+            {welcome ? help ? 'Done' : 'Get a pairing code' : manual ? 'Scan or paste instead' : 'Forget this link'}
           </button>
         </div>
-        <button type="button" className="btn btnGhost" style={{ flex: 'none' }} onClick={() => setManual((m) => !m)}>
-          {manual ? 'Use a pairing link instead' : 'Enter the address and code instead'}
-        </button>
-      </div>
       </div>
     </div>
   )
@@ -248,14 +200,14 @@ export function NewInstallNote({ onDone }: { onDone: () => void }) {
   return (
     <div className="col scroll" style={{ flex: 1, ...page.room }} data-testid="new-install">
       <div className="col" style={{ ...page.pad, flex: '1 0 auto', gap: 18, alignItems: 'center', justifyContent: 'center' }}>
-        <span className="brandMark" style={{ textAlign: 'center' }}>Paired with {server ?? 'your server'}</span>
-        <span className="strong" style={{ fontSize: pt(20), textAlign: 'center' }}>
+        <span className="accent" style={{ textAlign: 'center' }}>Paired with {server ?? 'your server'}</span>
+        <span className="strong" style={{ fontSize: pt(26), textAlign: 'center' }}>
           Earlier orders are not tracked here
         </span>
         <span className="muted" style={{ textAlign: 'center', maxWidth: 420 }}>
           This is a new install. If you had Tasty Desk on this iPhone before, it does not know which orders and cancels you sent from there, or how they ended. Check Orders and Positions.
         </span>
-        <button type="button" className="btn btnPrimary" style={{ minHeight: 48, minWidth: 260 }} onClick={onDone} data-testid="new-install-done">
+        <button type="button" className="btn btnPrimary" style={{ ...main, minWidth: 240 }} onClick={onDone} data-testid="new-install-done">
           Continue
         </button>
       </div>
@@ -267,43 +219,48 @@ export function NewInstallNote({ onDone }: { onDone: () => void }) {
 export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
   const c = useStore(conn)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(c.tradeKeyError)
   const bio = biometry()
   const page = usePage()
   return (
     <div className="col scroll" style={{ flex: 1, ...page.room }} data-testid="tradekey-setup">
       <div className="col" style={{ ...page.pad, flex: '1 0 auto', gap: 18, alignItems: 'center', justifyContent: 'center' }}>
-      <span className="brandMark" style={{ textAlign: 'center' }}>Paired with {c.pairing?.serverName ?? 'your server'}</span>
-      <span className="strong" style={{ fontSize: pt(20), textAlign: 'center' }}>
+      <span className="accent" style={{ textAlign: 'center' }}>Paired with {c.pairing?.serverName ?? 'your server'}</span>
+      <span className="strong" style={{ fontSize: pt(26), textAlign: 'center' }}>
         Confirm every order with {bio.name}
       </span>
       <span className="muted" style={{ textAlign: 'center', maxWidth: 420 }}>
         This creates a second key in the Secure Enclave that only {bio.name} can use. The server will refuse orders, changes and cancels from this iPhone unless that key signed them.
       </span>
-      {c.tradeKeyError ? <span className="down">{c.tradeKeyError}</span> : null}
-      {!bio.available ? <span className="bannerWarn">Set up {bio.name} in iOS Settings first.</span> : null}
+      {!bio.available ? <span className="accent">Set up {bio.name} in iOS Settings first.</span> : null}
       <button
         type="button"
         className="btn btnPrimary"
-        style={{ minHeight: 48, minWidth: 260 }}
+        style={{ ...main, minWidth: 240 }}
         disabled={busy || !bio.available}
         data-testid="tradekey-enable"
         onClick={async () => {
           setBusy(true)
+          setError(undefined)
           try {
             await setUpTradeKey()
             haptic.success()
-          } catch {
+          } catch (e) {
+            setError((e as Error).message)
             haptic.error()
           } finally {
             setBusy(false)
           }
         }}
       >
-        Turn on with {bio.name}
+        {busy ? <Busy /> : null}Turn on trading with {bio.name}
       </button>
-      <button type="button" className="btn btnGhost" onClick={onSkip} data-testid="tradekey-later">
-        Later (trading stays off)
+      <button type="button" className="btn btnGhost" style={{ minHeight: 44 }} disabled={busy} onClick={onSkip} data-testid="tradekey-later">
+        Later
       </button>
+      <div style={{ minHeight: pt(60), textAlign: 'center', fontSize: pt(15) }}>
+        {error ? <span className="down" role="alert">{error}</span> : <span className="muted">Trading stays off until you turn it on.</span>}
+      </div>
       </div>
     </div>
   )

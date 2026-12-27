@@ -1,5 +1,6 @@
 // Every link, including a scan, stops at the address before it pairs.
 import { One } from 'one'
+import { iOS } from 'one/ios'
 import { Spinner } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { conn, pair, setUpTradeKey } from '../lib/conn'
@@ -12,7 +13,7 @@ import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { PairingArt } from './PairingArt'
 import { pairingError } from './PairingError'
-import { PairingIcon } from './PairingIcon'
+import { Sign } from './Sign'
 import { usePage } from './reserve'
 import { canScan, scanQr } from './scanQr'
 
@@ -94,13 +95,15 @@ export function Pairing() {
     }
   }
 
-  const read = (scanner: boolean) => attempt(async () => {
-    // A link copied from another app can be a URL without a text representation.
-    const value = scanner ? await scanQr() : (await One.Clipboard.getString()).trim() || await One.Clipboard.getUrl()
-    if (scanner && !value) return
-    if (!value?.trim()) throw new Error('No link to paste. Copy the link printed by tdsrv pair.')
+  function showLink(value: string) {
     reset()
-    setLink(value.trim())
+    if (value.trim()) setLink(value.trim())
+    else setError('No link to paste. Copy the link printed by tdsrv pair.')
+  }
+
+  const scanLink = () => attempt(async () => {
+    const value = await scanQr()
+    if (value) showLink(value)
   })
 
   const go = () => {
@@ -139,16 +142,21 @@ export function Pairing() {
           {welcome ? (
             <>
               {scan ? (
-                <button type="button" className="btn btnPrimary" style={main} disabled={busy} onClick={() => void read(true)} data-testid="pair-scan">
-                  <PairingIcon name="qrcode.viewfinder" filled />Scan the code
+                <button type="button" className="btn btnPrimary" style={main} disabled={busy} onClick={() => void scanLink()} data-testid="pair-scan">
+                  <Sign name="qrcode.viewfinder" size={17} tone="ink" />Scan the code
                 </button>
               ) : null}
               <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-                <button type="button" className={scan ? 'btn' : 'btn btnPrimary'} style={quiet} disabled={busy} onClick={() => void read(false)} data-testid="pair-paste">
-                  <PairingIcon name="doc.on.clipboard" filled={!scan} />Paste a link
-                </button>
+                <div style={{ flex: `1 1 ${pt(110)}`, height: pt(46) }}>
+                  <iOS.PasteButton
+                    testID="pair-paste"
+                    style={{ width: '100%', height: '100%' }}
+                    swiftStyle={{ controlSize: 'large', buttonBorderShape: 'capsule', buttonSizing: 'flexible', tint: '#E8A93A', foregroundStyle: '#120D02', disabled: busy }}
+                    onPaste={(values) => showLink(values[0] ?? '')}
+                  />
+                </div>
                 <button type="button" className="btn" style={quiet} disabled={busy} onClick={() => reset(true)} data-testid="pair-manual">
-                  <PairingIcon name="keyboard" />Type the address
+                  <Sign name="keyboard" size={17} />Type the address
                 </button>
               </div>
             </>

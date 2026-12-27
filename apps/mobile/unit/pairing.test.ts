@@ -5,8 +5,10 @@ import { Pairing } from '../app/Pairing'
 import { opened } from '../lib/openedLink'
 
 const { act, create } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-test-renderer')
-const source = vi.hoisted(() => ({ link: '', url: '', pair: vi.fn() }))
-vi.mock('one', () => ({ One: { Clipboard: { getString: async () => source.link, getUrl: async () => source.url || null }, Keyboard: { dismiss() {} } } }))
+const source = vi.hoisted(() => ({ link: '', pair: vi.fn() }))
+vi.mock('one', () => ({ One: { Keyboard: { dismiss() {} } } }))
+vi.mock('one/ios', () => ({ iOS: { PasteButton: 'paste', Image: 'image' } }))
+vi.mock('../app/theme', () => ({ useDark: () => true }))
 vi.mock('one/ui', () => ({ Spinner: 'span' }))
 vi.mock('../app/scanQr', () => ({ canScan: () => true, scanQr: async () => source.link }))
 vi.mock('../app/reserve', () => ({ usePage: () => ({ pad: {}, room: {} }) }))
@@ -17,7 +19,7 @@ vi.mock('../lib/device', () => ({}))
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true, requestAnimationFrame: () => 0 })
-  source.link = source.url = ''
+  source.link = ''
   opened.set(null)
   source.pair.mockReset()
 })
@@ -25,7 +27,10 @@ beforeEach(() => {
 it.each(['pair-scan', 'pair-paste'])('%s shows the destination before Pair and never acts on a discarded link', async (id) => {
   const view = await act(async () => create(createElement(Pairing)))
   const get = (name: string) => view.root.findByProps({ 'data-testid': name })
-  const tap = (name: string) => act(async () => get(name).props.onClick())
+  const tap = (name: string) => act(async () => {
+    if (name === 'pair-paste') view.root.findByProps({ testID: name }).props.onPaste([source.link])
+    else await get(name).props.onClick()
+  })
   source.link = 'invalid'
   await tap(id)
   expect(get('pair-error').children.join('')).toMatch(/pairing link/)
@@ -44,14 +49,11 @@ it.each(['pair-scan', 'pair-paste'])('%s shows the destination before Pair and n
   await act(async () => view.unmount())
 })
 
-it('pastes an iOS URL when the clipboard has no plain text', async () => {
+it('explains an empty paste without discarding the other choices', async () => {
   const view = await act(async () => create(createElement(Pairing)))
-  const get = (name: string) => view.root.findByProps({ 'data-testid': name })
-  await act(async () => get('pair-paste').props.onClick())
-  expect(get('pair-error').children.join('')).toMatch(/No link/)
-  source.url = 'tastydesk://pair?url=https%3A%2F%2Fdesk.example.org&code=7KQ2M-9XD4P'
-  await act(async () => get('pair-paste').props.onClick())
-  expect(get('pair-offer-address').children.join('')).toBe('https://desk.example.org')
+  await act(async () => view.root.findByProps({ testID: 'pair-paste' }).props.onPaste([]))
+  expect(view.root.findByProps({ 'data-testid': 'pair-error' }).children.join('')).toMatch(/No link/)
+  expect(view.root.findByProps({ 'data-testid': 'pair-manual' })).toBeDefined()
   expect(source.pair).not.toHaveBeenCalled()
   await act(async () => view.unmount())
 })

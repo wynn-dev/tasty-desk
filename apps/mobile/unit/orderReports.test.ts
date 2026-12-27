@@ -174,7 +174,7 @@ it('the change sheet and its price button identify the unconfirmed leg counts be
 let mode: string
 const painted: [string, string][] = []
 const boxes: [number, number][] = []
-let strikeWidth: number
+let strikeAt: number[]
 vi.mock('one/gestures', () => ({ Gestures: { tap: () => null }, useGesture: () => null }))
 vi.mock('one/values', () => ({ useValue: () => ({}) }))
 vi.mock('../lib/analytics', () => ({ spotOf: () => undefined }))
@@ -183,11 +183,15 @@ vi.mock('../app/grid/openAt', () => ({ useOpenAt: () => ({}) }))
 vi.mock('../app/grid/taps', () => ({ useTaps: () => ({}) }))
 vi.mock('../app/grid/CanvasGrid', () => ({
   CanvasGrid: ({ overlay, rows, columns }: any) => {
-    strikeWidth = columns.find((c: any) => c.id === 'strike').width
-    overlay({}, { first: 0, last: rows, rowHeight: 36, top: 0, xs: columns.map(() => 0) })
+    const xs = [0]
+    for (const c of columns) xs.push(xs[xs.length - 1] + c.width)
+    const at = columns.findIndex((c: any) => c.id === 'strike')
+    strikeAt = [xs[at], xs[at + 1], xs[xs.length - 1]]
+    overlay({}, { first: 0, last: rows, rowHeight: 36, top: 0, height: 36 * rows, xs })
     return null
   }
 }))
+vi.mock('../app/chain/sideChart', () => ({ useSideBars: () => ({}) }))
 vi.mock('../app/grid/ink', () => ({
   textWidth: (text: string) => text.length * 5,
   pageWidth: (text: string) => text.length * 5.75,
@@ -203,9 +207,9 @@ function strike(grid: string, orders: Order[], positions: Position[] = [], rows 
   account.set({ accounts: [], positions, orders })
   painted.length = boxes.length = 0
   function Grid() {
-    const { marks, markWidth } = useChainMarks(rows as never)
-    const fit = fitColumns([], 390, 685, 1, markWidth)
-    return createElement(ChainGrid, { marks, rows, tail: 0, draft: { legs: [] }, chain: {}, exp: {}, fit } as never)
+    const marks = useChainMarks()
+    const fit = fitColumns([], 390, 685, 1, 58)
+    return createElement(ChainGrid, { marks, rows, side: 0, foot: 0, draft: { legs: [] }, chain: {}, exp: {}, fit } as never)
   }
   return renderToStaticMarkup(createElement(Grid))
 }
@@ -219,11 +223,15 @@ it.each([true, false])('both sides of a closing order fit beside the positions o
   }))
   strike('canvas', [order], positions)
   expect(painted.map(([text]) => text)).toEqual(['−22', missing ? '+22?' : '+22', '+22', missing ? '−22?' : '−22'])
+  // beside the strike on its own side, over no other mark
+  const [x0, x1, end] = strikeAt
   const sorted = boxes.sort(([a], [b]) => a - b)
   expect(sorted).toHaveLength(4)
   for (const [i, [left, right]] of sorted.entries()) {
     expect(left).toBeGreaterThan(i ? sorted[i - 1][1] : 0)
-    expect(right).toBeLessThan(strikeWidth)
+    expect(right).toBeLessThan(end)
+    if (i < 2) expect(right).toBeLessThan(x0)
+    else expect(left).toBeGreaterThan(x1)
   }
 })
 

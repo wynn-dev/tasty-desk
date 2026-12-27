@@ -25,11 +25,11 @@ import { heatGeometry, heatModel, HEAT, paintHeat, paintSmile, paintTime, plotOf
 import { Surface3D, surfaceModel } from './Surface3D'
 
 export const VOL_VIEWS: { id: VolViewId; label: string }[] = [
-  { id: 'smile', label: 'SMILE' },
-  { id: 'term', label: 'TERM' },
-  { id: 'skew', label: 'SKEW' },
-  { id: 'heatmap', label: 'HEATMAP' },
-  { id: 'surface', label: 'SURFACE' }
+  { id: 'smile', label: 'Smile' },
+  { id: 'term', label: 'Term' },
+  { id: 'skew', label: 'Skew' },
+  { id: 'heatmap', label: 'Heat' },
+  { id: 'surface', label: '3D' }
 ]
 
 const pc = (v: number | undefined, d = 1) => (v === undefined ? '—' : `${(v * 100).toFixed(d)}%`)

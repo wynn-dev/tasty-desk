@@ -5,13 +5,11 @@ import {
   cellText,
   centredOffset,
   CHAIN_ROW,
-  chainHead,
   chainText,
   chainWindow,
   chosenColumns,
   count,
-  coversMark,
-  expirationLines,
+  expirationLine,
   expiryDate,
   fitColumns,
   headerStats,
@@ -19,14 +17,15 @@ import {
   moveText,
   openingOf,
   resized,
-  volTools,
   opensAgain,
   optionPx,
   priceAway,
+  putSide,
   rowAtCentre,
   sameMiddle,
   sumActivity,
   toggleColumn,
+  twinName,
   windowIsOff
 } from '../lib/chain'
 
@@ -255,49 +254,30 @@ describe('header', () => {
   })
 })
 
-describe('what gives way in a low panel', () => {
-  // the panel of an iPhone on its side, the Duo closed on its side, in tabletop, in the book, and a phone upright
-  const panels = [250, 290, 298, 376, 419, 511, 607]
-  const texts = [1, 1.35, 2]
-
-  it('is the header: strikes show at every size, whatever is staged', () => {
-    for (const height of panels)
-      for (const text of texts) {
-        const h = chainHead(height, text)
-        const bars = Math.min(1.3, text)
-        const above = (h.stats ? 37 : 0) + (h.strip ? 61 : 0) + 39 + 25
-        const left = height - above * bars - h.staged
-        const row = CHAIN_ROW * chainText(height, text)
-        expect(left / row, `${height} pt at ${text}`).toBeGreaterThanOrEqual(1.99)
-        // a volatility view: its readout and key too, unless they folded into the tools
-        const vol = height - ((h.stats ? 37 : 0) + (h.strip ? 61 + 30 + 24 : 0) + 39) * bars - h.staged
-        expect(vol, `${height} pt at ${text}`).toBeGreaterThanOrEqual(130)
+describe('text in a low panel', () => {
+  // the rows of an iPhone on its side, the Duo closed on its side, half open, and a phone upright
+  it('shrinks only where two strikes would not fit, and never under the standard size', () => {
+    for (const height of [150, 190, 228, 310, 440, 540])
+      for (const text of [1, 1.35, 2, 3.1]) {
+        const drawn = chainText(height, text)
+        expect(height / (CHAIN_ROW * drawn), `${height} pt at ${text}`).toBeGreaterThanOrEqual(1.99)
+        expect(drawn).toBeGreaterThanOrEqual(1)
+        expect(drawn).toBeLessThanOrEqual(text)
       }
+    expect(chainText(540, 2)).toBe(2)
+    expect(chainText(110, 2)).toBeLessThan(2)
   })
+})
 
-  it('the stats go before the strip of expirations, and text shrinks only where two strikes would not fit', () => {
-    const parts = (height: number, text: number) => (({ stats, strip }) => [stats && 'stats', strip && 'strip'].filter(Boolean).join(' '))(chainHead(height, text))
-    expect(panels.map((h) => parts(h, 1))).toEqual(['', '', '', 'stats strip', 'stats strip', 'stats strip', 'stats strip'])
-    expect(parts(607, 2)).toBe('stats strip')
-    expect(parts(290, 2)).toBe('')
-    for (const h of panels) expect(chainText(h, 1)).toBe(1)
-    expect(chainText(607, 2)).toBe(2)
-    expect(chainText(250, 2)).toBeLessThan(2)
+describe('the put side', () => {
+  it('has bid before ask as the calls do, with the other columns outwards from the strikes', () => {
+    const cols = fitColumns(['iv', 'delta'], 900, 200).side
+    expect(cols.map((c) => c.id)).toEqual(['iv', 'delta', 'bid', 'ask'])
+    expect(putSide(cols).map((c) => c.id)).toEqual(['bid', 'ask', 'delta', 'iv'])
   })
 })
 
 describe('the tag of the price', () => {
-  it('gives way to the mark of a position, and to nothing else', () => {
-    // rows of 36, the mark 14 over the lower edge of its row
-    const marked = (r: number) => r === 3
-    expect(coversMark(4 * 36 - 8, 36, 0, marked)).toBe(true)
-    expect(coversMark(4 * 36, 36, 0, marked)).toBe(true)
-    expect(coversMark(4 * 36 - 8 - 100, 36, 100, marked)).toBe(true)
-    expect(coversMark(3 * 36, 36, 0, marked)).toBe(false)
-    expect(coversMark(4 * 36 + 18, 36, 0, marked)).toBe(false)
-    expect(coversMark(4 * 36 - 8, 36, 0, () => false)).toBe(false)
-  })
-
   it('stands whole in the view, or the heading over the strikes says the price', () => {
     // a view of 432, the tag 7.5 to each side of the line
     expect([-1, 0, 7].map((y) => priceAway(y, 432))).toEqual(['above', 'above', 'above'])
@@ -306,29 +286,21 @@ describe('the tag of the price', () => {
   })
 })
 
-describe('an expiration\u2019s cell', () => {
-  const v = { key: 'x', date: '2026-12-29', dte: 7, kind: 'W', root: 'SPXW', settlement: 'PM', t: 0.02, iv: 0.128, move: 118, movePct: 0.017 } as Parameters<typeof expirationLines>[0]
+describe('an expiration in the strip', () => {
+  type View = Parameters<typeof expirationLine>[0]
+  const v = { key: 'x', date: '2026-12-29', dte: 7, kind: 'W', root: 'SPXW', settlement: 'PM', t: 0.02, iv: 0.128, move: 118, movePct: 0.017 } as View
 
-  it('names the root beside the days and IV, over the expected move', () => {
-    expect(expirationLines(v)).toEqual(['7d · 12.8% · SPXW', '±118 · 1.7%'])
+  it('says its days and the expected move', () => {
+    expect(expirationLine(v)).toBe('7d ±118')
+    expect(expirationLine({ ...v, move: 14.03 })).toBe('7d ±14.0')
+    expect(expirationLine({ ...v, move: undefined })).toBe('7d')
   })
 
-  it('keeps the date, days and root on one line in a low panel', () => {
-    expect(expirationLines(v, true)[0]).toBe('7d · SPXW')
-  })
-})
-
-describe('the tools of a low volatility panel', () => {
-  // the largest text, whose bars are at 130%: switch 156, a date with its year about 180, HEATMAP about 140, all five views about 560
-  const tools = (width: number, day = 180) => volTools(width - 156 - day, 560, 140, 1.3)
-  it('hold the figures beside one button for the views on a phone on its side', () => {
-    expect(tools(750)).toEqual({ oneView: true, line: false })
-    expect(tools(678)).toEqual({ oneView: true, line: false })
-  })
-  it('leave the figures a line of their own on the closed Duo, where they fit beside nothing', () => {
-    expect(tools(466)).toEqual({ oneView: true, line: true })
-  })
-  it('show every view where there is room', () => {
-    expect(tools(1200)).toEqual({ oneView: false, line: false })
+  it('is told from another one of the same day', () => {
+    const other = { ...v, key: 'y', root: 'SPX', settlement: 'AM' } as View
+    expect(twinName(v, [v, { ...other, date: '2026-12-30' }])).toBeUndefined()
+    expect([v, other].map((x) => twinName(x, [v, other]))).toEqual(['SPXW', 'SPX'])
+    const same = { ...other, root: 'SPXW' } as View
+    expect([v, same].map((x) => twinName(x, [v, same]))).toEqual(['PM', 'AM'])
   })
 })

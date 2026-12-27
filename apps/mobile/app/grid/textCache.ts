@@ -23,8 +23,13 @@ export interface GridPalette {
   upFlash: string
   downFlash: string
   itm: string
+  buy: string
+  sell: string
   stale: string
 }
+
+/** the amber behind words, and the words on it: the same by day and by night */
+export const ACCENT = { fill: '#e8a93a', ink: '#120d02' }
 
 export const DARK: GridPalette = {
   panel: '#0b0b0c',
@@ -40,7 +45,9 @@ export const DARK: GridPalette = {
   down: '#f0444f',
   upFlash: 'rgba(38,182,124,0.15)',
   downFlash: 'rgba(240,68,79,0.15)',
-  itm: 'rgba(255,255,255,0.035)',
+  itm: 'rgba(255,255,255,0.04)',
+  buy: '#147a50',
+  sell: '#c23541',
   stale: '#7c7c80'
 }
 
@@ -58,7 +65,9 @@ export const LIGHT: GridPalette = {
   down: '#cc2834',
   upFlash: 'rgba(15,127,84,0.16)',
   downFlash: 'rgba(204,40,52,0.16)',
-  itm: 'rgba(0,0,0,0.035)',
+  itm: 'rgba(0,0,0,0.04)',
+  buy: '#147a50',
+  sell: '#c23541',
   stale: '#88888c'
 }
 

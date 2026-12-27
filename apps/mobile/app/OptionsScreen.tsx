@@ -3,4 +3,4 @@
 import { Chain } from './Chain'
 import { Desk } from './Desk'
 
-export const OptionsScreen = () => <Desk tab="options" own={<Chain />} />
+export const OptionsScreen = () => <Desk tab="options" under own={<Chain />} />

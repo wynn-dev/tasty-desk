@@ -1,0 +1,175 @@
+// The navigation bar of Options: the followed symbol and its price, strikes or
+// volatility, and the two menus. The menus are the system's own.
+import { CHAIN_COLUMNS, DEFAULT_CHAIN_COLUMNS, isFixedColumn, type ChainColumn, type ChainColumnId } from '@tasty-desk/core/options'
+import { isOption, nameOf } from '@tasty-desk/core/symbols'
+import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/types'
+import { Stack, useWindowSize } from 'one'
+import { iOS } from 'one/ios'
+import { memo, useMemo } from 'react'
+import { useSpot } from '../../lib/analytics'
+import { chosenColumns, toggleColumn } from '../../lib/chain'
+import { conn } from '../../lib/conn'
+import { dayChange, dir } from '../../lib/format'
+import { ems } from '../../lib/gridFit'
+import { haptic } from '../../lib/haptics'
+import { STRATEGIES, atmIndex, buildStrategy } from '../../lib/options'
+import { useFresh, useQuote } from '../../lib/quotes'
+import { quoteSlots, slotWidth } from '../../lib/slots'
+import { aside, clearForNew, stageStrategy, undoNewOrder, waiting } from '../../lib/staging'
+import { multiLeg, settings, ticket, ui, type ChainMode } from '../../lib/state'
+import { createStore, useStore } from '../../lib/store'
+import { useQuoteSubs } from '../../lib/subs'
+import { barText, useTextScale } from '../../lib/textScale'
+import { envLabel } from '../../lib/ticket'
+import { EnvTag } from '../bits'
+import { usePaneInsets } from '../Page'
+import { useDark } from '../theme'
+
+/** The columns the strikes have room for now; the menu tells them from those that wait. */
+export const shownColumns = createStore<readonly ChainColumnId[]>([])
+
+/** The risk graph is up. */
+export const riskShown = createStore(false)
+
+/** Points across: the switch, and what two buttons take at the end of the bar where they stand in it. */
+const SWITCH = 124
+const BUTTONS = 116
+const EDGE = 24
+
+export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { und: Instrument; chain?: OptionChain; exp?: ChainExpiration }) {
+  const chosen = chosenColumns(useStore(settings, (s) => s.chainColumns))
+  const shown = useStore(shownColumns)
+  const several = useStore(multiLeg)
+  const draft = useStore(ticket)
+  const undo = waiting(useStore(aside), draft) !== undefined
+  const picked = draft.legs.some((l) => isOption(l.instrument.instrumentType))
+  const { width } = useWindowSize()
+  const { right } = usePaneInsets()
+  const room = Math.min(390, width - EDGE - Math.max(right, BUTTONS))
+
+  // near an end of the list some strategies have no strikes to be built from
+  const spotSym = exp?.underlyingStreamer ?? und.streamerSymbol
+  const spot = useSpot(spotSym)
+  const atm = exp ? exp.strikes[atmIndex(exp.strikes, spot)]?.strike : undefined
+  const built = useMemo(() => STRATEGIES.map((s) => ({ ...s, legs: chain && exp ? buildStrategy(s.id, chain, exp, atm) : [] })), [chain, exp, atm])
+
+  const setColumns = (ids: readonly ChainColumnId[]) => {
+    haptic.select()
+    settings.set((s) => ({ ...s, chainColumns: ids }))
+  }
+  const column = (c: ChainColumn) => {
+    const on = chosen.includes(c.id)
+    const waits = on && !shown.includes(c.id)
+    return {
+      type: 'action' as const,
+      label: c.name,
+      state: on ? 'on' : 'off',
+      ...(waits ? { description: 'Shows when there is room' } : {}),
+      keepsMenuPresented: true,
+      onClick: () => setColumns(toggleColumn(chosen, c.id))
+    }
+  }
+  const group = (id: ChainColumn['group'], label: string) => ({
+    type: 'submenu' as const,
+    label,
+    inline: true,
+    items: CHAIN_COLUMNS.filter((c) => c.group === id && !isFixedColumn(c.id)).map(column)
+  })
+
+  return (
+    <Stack.Screen
+      options={{
+        title: 'Options',
+        headerSubtitle: undefined,
+        headerTitle: () => <Title inst={und} room={room} />,
+        unstable_headerRightItems: () => [
+          {
+            type: 'menu',
+            label: 'Strategies',
+            identifier: 'chain-strategies',
+            disabled: !exp,
+            icon: { type: 'sfSymbol', name: 'square.stack.3d.up' },
+            menu: {
+              title: 'Strategies',
+              items: [
+                { type: 'action', label: 'Pick several legs', state: several ? 'on' : 'off', onClick: () => (haptic.select(), multiLeg.set((m) => !m)) },
+                {
+                  type: 'submenu',
+                  label: 'At the money',
+                  inline: true,
+                  items: built.map((s) => ({
+                    type: 'action' as const,
+                    label: s.label,
+                    disabled: !s.legs.length,
+                    onClick: () => (haptic.select(), stageStrategy(s.legs))
+                  }))
+                },
+                ...(undo ? [{ type: 'action' as const, label: 'Undo new order', icon: { type: 'sfSymbol' as const, name: 'arrow.uturn.backward' as const }, onClick: () => (haptic.warn(), undoNewOrder()) }] : []),
+                ...(picked ? [{ type: 'action' as const, label: 'Show risk', icon: { type: 'sfSymbol' as const, name: 'chart.xyaxis.line' as const }, onClick: () => riskShown.set(true) }] : []),
+                ...(picked ? [{ type: 'action' as const, label: 'Clear legs', destructive: true, icon: { type: 'sfSymbol' as const, name: 'xmark' as const }, onClick: () => (haptic.select(), clearForNew()) }] : [])
+              ]
+            }
+          },
+          {
+            type: 'menu',
+            label: 'Columns',
+            identifier: 'chain-columns',
+            icon: { type: 'sfSymbol', name: 'tablecells' },
+            menu: {
+              title: 'Columns',
+              items: [
+                group('market', 'Prices and volatility'),
+                group('greeks', 'Greeks'),
+                group('activity', 'Activity'),
+                { type: 'action', label: 'Reset', icon: { type: 'sfSymbol', name: 'arrow.counterclockwise' }, onClick: () => setColumns(DEFAULT_CHAIN_COLUMNS) }
+              ]
+            }
+          }
+        ]
+      }}
+    />
+  )
+})
+
+/** The symbol and its price, in one line where that fits beside the switch, and strikes or volatility. */
+function Title({ inst, room }: { inst: Instrument; room: number }) {
+  const mode = useStore(ui, (s) => s.chainMode)
+  const env = useStore(conn, (c) => c.status?.env)
+  const q = useQuote(inst.streamerSymbol)
+  const fresh = useFresh(inst.streamerSymbol)
+  useQuoteSubs([inst.streamerSymbol])
+  const text = barText(useTextScale())
+  const dark = useDark()
+  const { last, percent } = quoteSlots(q)
+  const name = nameOf(inst.symbol, inst.instrumentType)
+  const tag = env && env !== 'production' ? envLabel(env) : undefined
+  const oneLine = (ems(name) * 21 + slotWidth(last, 17) + slotWidth(percent, 14) + (tag ? 40 : 0) + 24) * text <= room - SWITCH - 8
+  return (
+    <div className={dark ? 'td bare optHead' : 'td td-light bare optHead'} style={{ width: room }} data-testid="options-title">
+      <div className={oneLine ? 'optQuote' : 'optQuote optTwo'}>
+        <span className="optName">
+          {name}
+          {tag ? <EnvTag env={env!} /> : null}
+        </span>
+        <span className="optPrice">
+          <span className={fresh ? '' : 'stale'}>{last.text}</span>
+          <span className={fresh ? `optMove ${dir(dayChange(q))}` : 'optMove stale'}>{percent.text}</span>
+        </span>
+      </div>
+      <iOS.Picker
+        label="Strikes or volatility"
+        selection={mode}
+        testID="chain-mode"
+        style={{ width: SWITCH, height: 36 }}
+        swiftStyle={{ pickerStyle: 'segmented' }}
+        onSelectionChange={(next) => {
+          haptic.select()
+          ui.set((s) => ({ ...s, chainMode: next as ChainMode }))
+        }}
+      >
+        <iOS.Text text="Chain" swiftStyle={{ tag: 'chain' }} />
+        <iOS.Text text="Vol" swiftStyle={{ tag: 'vol' }} />
+      </iOS.Picker>
+    </div>
+  )
+}

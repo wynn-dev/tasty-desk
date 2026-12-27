@@ -18,7 +18,6 @@ import {
 } from '@tasty-desk/core/options'
 import { decimalsIn } from '@tasty-desk/core/orders'
 import { gridZoom } from './gridFit'
-import { barText } from './textScale'
 import type { ChainStrike, MarketMetrics, OptionChain, Quote, TickSize } from '@tasty-desk/core/types'
 
 // ------------------------------------------------------------------ rows
@@ -114,28 +113,11 @@ export function rowAtCentre(offset: number, rowHeight: number, viewport: number,
   return Math.max(0, Math.min(rows - 1, Math.floor((offset + viewport / 2) / rowHeight)))
 }
 
-/** A position's mark in a strike's row: how far its top is over the row's lower edge, and its height. */
-export const MARK = { up: 14, height: 12 }
-
-/** Would a tag centred on `y` of the view cover the mark of a row? `marked`: does this row have one? */
-export function coversMark(y: number, rowHeight: number, top: number, marked: (row: number) => boolean): boolean {
-  const at = y + top
-  const half = TAG_ROOM / 2
-  for (let r = Math.floor((at - half) / rowHeight); r * rowHeight < at + half; r++) {
-    const mark = (r + 1) * rowHeight - MARK.up
-    if (mark < at + half && mark + MARK.height > at - half && marked(r)) return true
-  }
-  return false
-}
-
 /** Half the height of the tags on the lines, both together: closer than this they cover each other. */
 const TAG_ROOM = 15
 
 /** Which way the price is once its tag no longer stands whole in a view this high: the strikes' heading says it then. */
 export const priceAway = (y: number, height: number): 'above' | 'below' | null => (y < TAG_ROOM / 2 ? 'above' : y > height - TAG_ROOM / 2 ? 'below' : null)
-
-/** Does a line's tag need another place than the strike column, where the price's own tag is? */
-export const tagsMeet = (lineY: number, priceY: number): boolean => Math.abs(lineY - priceY) < TAG_ROOM
 
 // ------------------------------------------------------------------ columns
 
@@ -148,7 +130,7 @@ export interface SideColumn {
 export interface ChainColumnsFit {
   /** how much larger than these widths the chain is on screen */
   zoom: number
-  /** call side, outermost first; puts mirror it */
+  /** call side, outermost first */
   side: SideColumn[]
   strikeWidth: number
 }
@@ -162,59 +144,10 @@ const priceWidth = (maxPrice: number, decimals: number) => {
 }
 
 /** Height of a strike at the standard text size. */
-export const CHAIN_ROW = 36
+export const CHAIN_ROW = 37
 
-/** What stands around the strikes, or a volatility view, in points at 100%. */
-export const HEAD = { stats: 37, strip: 61, tools: 39, names: 25, readout: 30, key: 24, staged: 46, stagedLow: 36 }
-/** the least a volatility view is drawn in: twelve dates under each other, or a smile with its axes */
-const VOL_LEAST = 138
-
-export interface ChainHead {
-  /** the volatility stats have a line of their own */
-  stats: boolean
-  /** the expirations have a strip of their own; without it one button in the tools stands for them */
-  strip: boolean
-  /** height of the staged order's bar: room is kept for it, so its coming changes nothing over the strikes */
-  staged: number
-}
-
-/**
- * What shows over the strikes in a panel this high. The parts of the header
- * give way, first the stats, then the strip of expirations, never the data:
- * four strikes under the stats, three under the strip, whatever is staged. The
- * strikes and the volatility views go by one rule, so changing between them
- * moves no button.
- */
-export function chainHead(height: number, text: number): ChainHead {
-  const k = barText(text)
-  const { stats, strip, tools, names, readout, key, staged, stagedLow } = HEAD
-  const holds = (above: number, strikes: number) => height >= k * (above + tools + names + staged) + strikes * CHAIN_ROW * text && height >= k * (above + tools + readout + key + staged + VOL_LEAST)
-  const low = !holds(strip, 3)
-  return { stats: holds(stats + strip, 4), strip: !low, staged: Math.round((low ? stagedLow : staged) * k) }
-}
-
-/** least room for the figures of a volatility view in the tools, at the standard text size */
-const FACTS_W = 170
-/** with less than this not even a cell's delta and IV fit */
-const FACTS_LEAST = 110
-
-/**
- * What the tools of a low panel hold beside the expiration's button, in `room`
- * points: every view's name and the figures of the selected point; else one
- * button for the views (`oneView`) and the figures; else the button alone, with
- * the figures in a line of their own (`line`), as a high panel has them.
- */
-export function volTools(room: number, viewsW: number, oneViewW: number, bar: number): { oneView: boolean; line: boolean } {
-  const oneView = room - viewsW < FACTS_W * bar
-  return { oneView, line: oneView && room - oneViewW - 20 < FACTS_LEAST * bar }
-}
-
-/** The largest text at which two strikes, one each side of the money, show in a panel with everything folded; never under the bars' own. */
-export function chainText(height: number, text: number): number {
-  const k = barText(text)
-  if (chainHead(height, text).strip) return text
-  return Math.max(k, Math.min(text, (height - k * (HEAD.tools + HEAD.names + HEAD.stagedLow)) / (2 * CHAIN_ROW)))
-}
+/** The largest text at which two strikes, one each side of the money, show in rows this high all together; never under the standard size. */
+export const chainText = (height: number, text: number): number => Math.max(1, Math.min(text, height / (2 * CHAIN_ROW)))
 
 /**
  * The chosen columns, the one chosen last at the end: in a narrow chain it is
@@ -252,6 +185,25 @@ export function fitColumns(chosen: readonly ChainColumnId[], points: number, max
   const total = cols.reduce((s, c) => s + c.width, 0)
   const k = total ? room / total : 1
   return { zoom, strikeWidth, side: cols.map((c) => ({ id: c.id, label: c.label, width: c.width * k })) }
+}
+
+/** The put side: bid and ask as on the call side, next to the strikes, and the rest outwards in the calls' order. */
+export const putSide = (side: readonly SideColumn[]): SideColumn[] => [...side.filter((c) => isFixedColumn(c.id)), ...side.filter((c) => !isFixedColumn(c.id)).reverse()]
+
+/** Over a column of figures. Bid and ask are named by their side: "Calls", "Puts". */
+export const COLUMN_HEADS: Record<Exclude<ChainColumnId, 'bid' | 'ask'>, string> = {
+  oi: 'Interest',
+  volume: 'Volume',
+  rho: 'Rho',
+  vega: 'Vega',
+  theta: 'Theta',
+  gamma: 'Gamma',
+  itm: 'In money',
+  extrinsic: 'Extrinsic',
+  iv: 'IV',
+  delta: 'Delta',
+  spread: 'Spread',
+  mid: 'Mid'
 }
 
 // ------------------------------------------------------------------ cell text
@@ -442,8 +394,16 @@ export function expiryDate(date: string, today: string): string {
   return date.slice(0, 4) === today.slice(0, 4) ? d : `${d} \u2019${date.slice(2, 4)}`
 }
 
-/** Under an expiration's date: its days, IV and root, and the expected move. `slim`: the days and the root, on the date's own line. */
-export function expirationLines(v: ExpirationView, slim = false): [line: string, move: string] {
-  const iv = v.iv !== undefined && !slim ? `${(v.iv * 100).toFixed(1)}%` : undefined
-  return [[`${v.dte}d`, iv, v.root].filter(Boolean).join(' · '), v.move !== undefined && v.movePct !== undefined ? `${moveText(v.move)} · ${(v.movePct * 100).toFixed(1)}%` : ' ']
+/** The same in three figures, where there is little room: ±7.0, ±14.0, ±212. */
+const moveShort = (v: number) => (v >= 1 && v < 100 ? `±${v.toFixed(1)}` : moveText(v))
+
+/** Under an expiration's date: its days, and the expected move by then. */
+export const expirationLine = (v: ExpirationView): string => [`${v.dte}d`, v.move !== undefined && moveShort(v.move)].filter(Boolean).join(' ')
+
+/** What tells an expiration from another one of the same day: its root (SPX, SPXW), or else morning or afternoon. */
+export function twinName(v: ExpirationView, all: readonly ExpirationView[]): string | undefined {
+  const twins = all.filter((x) => x.date === v.date)
+  if (twins.length < 2) return undefined
+  const differ = (k: 'root' | 'settlement') => new Set(twins.map((x) => x[k])).size === twins.length
+  return differ('root') ? v.root : differ('settlement') ? v.settlement : [v.root, v.settlement].filter(Boolean).join(' ')
 }

@@ -9,6 +9,7 @@ import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useValue, type Value } from 'one/values'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { rbox } from './ink'
 import { color, textCache, type GridPalette } from './textCache'
 import { useSize } from '../size'
 import { TEST_HOOKS } from '../../lib/hooks'
@@ -19,8 +20,8 @@ import { TAP_DRIFT } from '../../lib/tap'
 import { useOpenAt, type OpenAt, type ScrollEvent } from './openAt'
 import { useTaps } from './taps'
 
-/** how far a cell's two lines stand from its middle */
-const SUB_DY = 6.5
+/** between a cell's edge and its text */
+const PAD = 6
 
 export type SkContext = Parameters<ComponentProps<typeof UI.Canvas>['draw']>[0]
 
@@ -35,16 +36,14 @@ export interface GridColumn {
 export interface GridCell {
   text: string
   color: string
-  /** background (flash, staged, ITM) */
+  /** the ground behind the whole cell, so a run of cells reads as one band */
   bg?: string
-  bold?: boolean
+  /** a filled shape around the text: this one is picked */
+  pill?: string
+  weight?: number
   size?: number
-  /** the background fills the cell, so a run of cells reads as one band */
-  fill?: boolean
-  /** move the text up or down (room for a mark in the same cell) */
+  /** move the text up or down */
   dy?: number
-  /** a second, smaller line under the text */
-  sub?: { text: string; color: string; size: number }
 }
 
 /** What an overlay needs to place itself on the rows. */
@@ -57,6 +56,8 @@ export interface GridGeometry {
   xs: number[]
   first: number
   last: number
+  /** from where to where each text of a row goes: a line on the row leaves them free */
+  texts: (row: number) => (readonly [number, number])[]
 }
 
 export interface CanvasGridProps {
@@ -66,11 +67,6 @@ export interface CanvasGridProps {
   rowHeight: number
   columns: GridColumn[]
   cell: (row: number, col: number) => GridCell | null
-  /** clear views over the rows that scroll with them (swipe actions) */
-  rowLayer?: ReactNode
-  rowBackground?: (row: number) => string | undefined
-  /** extra painting per row (sparklines) */
-  paintRow?: (canvas: SkContext, row: number, y: number, width: number) => void
   /** redraw when any of these change */
   signals: readonly Value<number>[]
   palette: GridPalette
@@ -81,9 +77,11 @@ export interface CanvasGridProps {
   rowId?: (row: number) => string | number
   /** where the view stands, in points on screen: at every scroll, and when its size changes */
   onView?: (top: number, height: number) => void
-  /** empty room under the last row, in points: what a bar that is not there now will take, so its coming moves nothing */
-  tail?: number
-  /** drawn over the visible rows (level lines, marks) */
+  /** what the system's bars cover at the foot, in points: the rows run beneath them, and end above them */
+  foot?: number
+  /** drawn on the rows' ground and under their text (the chart, level lines) */
+  under?: (canvas: SkContext, g: GridGeometry) => void
+  /** drawn over the text (tags, marks) */
   overlay?: (canvas: SkContext, g: GridGeometry) => void
   testID?: string
   children?: ReactNode
@@ -95,17 +93,18 @@ export function CanvasGrid(p: CanvasGridProps) {
   const scrollY = useValue(0)
   // test builds: where a finger scrolled to (native writes to scrollY call no subscribers)
   const heard = useValue(0)
-  const flashClock = useValue(0)
   const zoom = p.zoom ?? 1
+  // the part of the view that nothing covers
+  const clear = Math.max(0, size.h - (p.foot ?? 0))
   const propsRef = useRef(p)
   propsRef.current = p
   // a finger's scroll only comes as an event, one of the app's own only as a value
   useEffect(() => {
-    if (!size.h) return
-    const tell = () => propsRef.current.onView?.(scrollY.get(), size.h)
+    if (!clear) return
+    const tell = () => propsRef.current.onView?.(scrollY.get(), clear)
     tell()
     return scrollY.subscribe(tell)
-  }, [scrollY, size.h, zoom])
+  }, [scrollY, clear, zoom])
   const redraw = useValue(0)
   const still = useStore(noCanvas)
 
@@ -114,21 +113,6 @@ export function CanvasGrid(p: CanvasGridProps) {
     redraw.set(redraw.get() + 1)
   })
 
-  // Flashes fade without another tick: one extra draw after the flash window.
-  useEffect(() => {
-    let t: ReturnType<typeof setTimeout> | null = null
-    const offs = p.signals.map((s) =>
-      s.subscribe(() => {
-        if (t) clearTimeout(t)
-        t = setTimeout(() => flashClock.set(flashClock.get() + 1), 380)
-      })
-    )
-    return () => {
-      offs.forEach((o) => o())
-      if (t) clearTimeout(t)
-    }
-  }, [p.signals, flashClock])
-
   const widths = useMemo(() => {
     const fixed = p.columns.reduce((n, c) => n + (c.flex ? 0 : c.width), 0)
     const flexCount = p.columns.filter((c) => c.flex).length || 1
@@ -136,7 +120,7 @@ export function CanvasGrid(p: CanvasGridProps) {
     return p.columns.map((c) => (c.flex ? Math.max(c.width, share) : c.width))
   }, [p.columns, size.w, zoom])
 
-  const signals = useMemo(() => [...p.signals, scrollY, flashClock, redraw], [p.signals, scrollY, flashClock, redraw])
+  const signals = useMemo(() => [...p.signals, scrollY, redraw], [p.signals, scrollY, redraw])
 
   const draw = (canvas: SkContext) => {
     const q = propsRef.current
@@ -153,36 +137,49 @@ export function CanvasGrid(p: CanvasGridProps) {
     const paint = textCache.fillPaint()
     paint.setColor(color(pal.panel))
     canvas.drawRect(D.XYWHRect(0, 0, width, height), paint)
+    const xs = [0]
+    for (const w of widths) xs.push(xs[xs.length - 1] + w)
+    const cells: (GridCell | null)[][] = []
     for (let r = first; r < last; r++) {
       const y = r * q.rowHeight - top
-      const bg = q.rowBackground?.(r)
-      if (bg) {
-        paint.setColor(color(bg))
-        canvas.drawRect(D.XYWHRect(0, y, width, q.rowHeight), paint)
-      }
-      let x = 0
-      for (let c = 0; c < q.columns.length; c++) {
-        const w = widths[c]
-        const cell = q.cell(r, c)
-        if (cell) {
-          if (cell.bg) {
-            paint.setColor(color(cell.bg))
-            canvas.drawRect(cell.fill ? D.XYWHRect(x, y, w, q.rowHeight) : D.XYWHRect(x + 1, y + 2, w - 2, q.rowHeight - 4), paint)
-          }
-          textCache.draw(canvas, cell.text, cell.color, cell.size ?? 13, cell.bold ? 700 : 500, x + 6, w - 12, y + (cell.dy ?? (cell.sub ? -SUB_DY : 0)), q.rowHeight, q.columns[c].align)
-          if (cell.sub) textCache.draw(canvas, cell.sub.text, cell.sub.color, cell.sub.size, 500, x + 6, w - 12, y + SUB_DY + 1, q.rowHeight, q.columns[c].align)
+      const row = q.columns.map((_, c) => q.cell(r, c))
+      cells.push(row)
+      row.forEach((cell, c) => {
+        if (!cell?.bg) return
+        paint.setColor(color(cell.bg))
+        canvas.drawRect(D.XYWHRect(xs[c], y, widths[c], q.rowHeight), paint)
+      })
+    }
+    const extent = (cell: GridCell, c: number): readonly [number, number] => {
+      const w = textCache.measure(cell.text, cell.size ?? 15, cell.weight ?? 500)
+      const { align } = q.columns[c]
+      const x = align === 'left' ? xs[c] + PAD : align === 'right' ? xs[c + 1] - PAD - w : (xs[c] + xs[c + 1] - w) / 2
+      return [x, x + w]
+    }
+    const g: GridGeometry = {
+      top,
+      width,
+      height,
+      rowHeight: q.rowHeight,
+      xs,
+      first,
+      last,
+      texts: (r) => (cells[r - first] ?? []).flatMap((cell, c) => (cell ? [extent(cell, c)] : []))
+    }
+    q.under?.(canvas, g)
+    for (let r = first; r < last; r++) {
+      const y = r * q.rowHeight - top
+      cells[r - first].forEach((cell, c) => {
+        if (!cell) return
+        if (cell.pill) {
+          const [x0, x1] = extent(cell, c)
+          const w = Math.max(x1 - x0 + 14, 46)
+          rbox(canvas, (x0 + x1 - w) / 2, y + 4, w, q.rowHeight - 8, 8, cell.pill)
         }
-        x += w
-      }
-      q.paintRow?.(canvas, r, y, width)
-      paint.setColor(color(pal.line))
-      canvas.drawRect(D.XYWHRect(0, y + q.rowHeight - 1 / zoom, width, 1 / zoom), paint)
+        textCache.draw(canvas, cell.text, cell.color, cell.size ?? 15, cell.weight ?? 500, xs[c] + PAD, widths[c] - 2 * PAD, y + (cell.dy ?? 0), q.rowHeight, q.columns[c].align)
+      })
     }
-    if (q.overlay) {
-      const xs = [0]
-      for (const w of widths) xs.push(xs[xs.length - 1] + w)
-      q.overlay(canvas, { top, width, height, rowHeight: q.rowHeight, xs, first, last })
-    }
+    q.overlay?.(canvas, g)
     canvas.restore()
   }
 
@@ -229,7 +226,7 @@ export function CanvasGrid(p: CanvasGridProps) {
   )
 
   const rowH = p.rowHeight * zoom
-  const place = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: rowH, width: size.w, height: size.h, offset: scrollY, rowId: p.rowId })
+  const place = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: rowH, width: size.w, height: clear, offset: scrollY, rowId: p.rowId })
   tapped.current = place.tapped
 
   return (
@@ -246,16 +243,13 @@ export function CanvasGrid(p: CanvasGridProps) {
         onScroll={(e: ScrollEvent) => {
           taps.onScroll(e)
           place.props.onScroll(e)
-          propsRef.current.onView?.(e.offset.y, size.h)
+          propsRef.current.onView?.(e.offset.y, clear)
           if (TEST_HOOKS && still) heard.set(e.offset.y)
         }}
       >
-        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * rowH + (p.tail ?? 0)), width: '100%' }}>
-          {/* not on the div over it: a click handler there would take the canvas's own taps */}
-          {p.rowLayer ? <div onClickCapture={taps.onClickCapture}>{p.rowLayer}</div> : null}
-        </div>
+        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * rowH + (p.foot ?? 0)), width: '100%' }} />
       </UI.Scroll>
-      {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={rowH} height={size.h} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
+      {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={rowH} height={clear} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
       {p.children}
     </div>
   )

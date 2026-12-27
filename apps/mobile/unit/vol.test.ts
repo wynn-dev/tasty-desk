@@ -5,7 +5,8 @@ import type { Quote } from '@tasty-desk/core/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pickExpirations, pickStrikes } from '../../server/src/analytics/surface'
 import { MockTransport } from '../../server/src/sim/transport'
-import { sampleStrip, tagsMeet } from '../lib/chain'
+import { sampleStrip } from '../lib/chain'
+import { placeNames, rowOf } from '../lib/strikeScale'
 import { cellSelection, heatDeltas, heatReadout, missingSlice, namedRows } from '../lib/vol'
 
 let sim: MockTransport
@@ -119,11 +120,14 @@ it("a same-day sigma line on the price's row gets its own place", async () => {
   const chain = await api.equityChain('SPY')
   const metrics = (await api.marketMetrics(['SPY']))[0]
   const view = expirationViews(chain, { metrics, spot: () => 685 })[0]
-  const levels = chainLevels(chain.expirations[0].strikes, 685, view.move)!
-  const shared = sigmaLabels(levels.sigmas).filter((s) => s.at === levels.spot)
-  expect(shared.map((s) => s.name)).toEqual(['−1σ'])
-  expect(tagsMeet(shared[0].at * 36 - 0.5, levels.spot * 36)).toBe(true)
-  expect(tagsMeet((levels.spot + 1) * 36, levels.spot * 36)).toBe(false)
+  const strikes = chain.expirations[0].strikes.map((s) => s.strike).reverse()
+  const row = (price: number) => rowOf(strikes, price)! * 36
+  // closer than their names are high, and still named apart
+  expect(row(685 - view.move!) - row(685 + view.move!)).toBeLessThan(200)
+  const names = placeNames([{ y: row(685) - 1, text: '+1σ', up: true }, { y: row(685) + 1, text: '−1σ', up: false }], 15)
+  const at = names.map((n) => n.y + (n.up ? -8 : 8))
+  expect(names).toHaveLength(2)
+  expect(Math.abs(at[0] - at[1])).toBeGreaterThanOrEqual(15)
 })
 
 describe('the dates of the heatmap', () => {

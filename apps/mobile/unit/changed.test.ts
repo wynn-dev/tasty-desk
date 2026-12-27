@@ -226,6 +226,20 @@ describe('the ticket of an order that was changed', () => {
     expect(notice(change('i2', '1000002', { broker: became('1000005', '1000002') }), [works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('as it was sent')
   })
 
+  it('its notice keeps the words that were sent while no order is known, and while a change is on its way or was refused', () => {
+    const notice = (i: OrderIntent, orders: Order[], intents: OrderIntent[] = []) => wordsNow(i, 'as it was sent', { orders, intents })
+    expect(notice(strangle, [])).toBe('as it was sent')
+    const lost = sent({ request, outcome: 'unknown', broker: undefined })
+    expect(notice(lost, [])).toBe('as it was sent')
+    expect(notice(lost, [works('1000002', 4)])).toBe('as it was sent')
+
+    const to420 = { 'order-type': 'Limit', 'time-in-force': 'Day', price: '4.20', 'price-effect': 'Credit' }
+    for (const outcome of ['reviewed', 'pending', 'unknown', 'refused', 'expired', 'denied', 'rejected'] as const)
+      for (const status of ['Live', 'Replace Requested'] as const) expect([outcome, status, notice(strangle, [works('1000002', 4, { status })], [change('i2', '1000002', { outcome, request: to420 })])]).toEqual([outcome, status, 'as it was sent'])
+    // tastytrade took the change and then rejected its order: the first one works on
+    expect(notice(strangle, [works('1000002', 4), works('1000005', 4.2, { status: 'Rejected', replacesOrderId: '1000002' })])).toBe('as it was sent')
+  })
+
   it('has it from the change while the new order is not in the list yet', () => {
     const intents = [change('i2', '1000002', { broker: became('1000005', '1000002'), request: { 'order-type': 'Limit', 'time-in-force': 'Day', price: '4.20', 'price-effect': 'Credit' } })]
     expect(said([old], intents)).toContain('LMT 4.20 CR')

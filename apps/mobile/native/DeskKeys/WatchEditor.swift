@@ -59,6 +59,26 @@ private struct SparkDrag: UIGestureRecognizerRepresentable {
   }
 }
 
+// A flash invalidates only this label. The sparkline has its own render pass.
+private struct LastPrice: View {
+  let text: String
+  let last: Double?
+  let normal: Color
+  let up: Color
+  let down: Color
+  @State private var flash: Color?
+
+  var body: some View {
+    Text(text)
+      .foregroundStyle(last == nil ? normal : flash ?? normal)
+      .onChange(of: last) { before, after in
+        guard let before, let after else { return }
+        flash = after > before ? up : down
+        withAnimation(.easeOut(duration: 0.4)) { flash = nil }
+      }
+  }
+}
+
 private struct QuoteRow: View, Equatable {
   let minute: Int?
   let editing: Bool
@@ -68,7 +88,6 @@ private struct QuoteRow: View, Equatable {
   let selected: Bool
   let scale: Double
   let dark: Bool
-  @State private var flash: Color?
 
   nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.minute == rhs.minute && lhs.editing == rhs.editing && lhs.row == rhs.row && lhs.history == rhs.history && lhs.selected == rhs.selected && lhs.scale == rhs.scale && lhs.dark == rhs.dark
@@ -124,13 +143,9 @@ private struct QuoteRow: View, Equatable {
             placeholder.frame(width: 60 * scale, height: 13 * scale)
             placeholder.frame(width: 48 * scale, height: 10 * scale)
           } else {
-            Text(value.price).font(.system(size: 17 * scale, weight: .medium))
-              .foregroundStyle(row.fresh ? (minute == nil ? flash ?? .primary : .primary) : muted)
-              .onChange(of: row.last) { before, after in
-                guard row.fresh, let before, let after else { return }
-                flash = after > before ? up : down
-                withAnimation(.easeOut(duration: 0.4)) { flash = nil }
-              }
+            LastPrice(text: value.price, last: minute == nil && row.fresh ? row.last : nil,
+                      normal: row.fresh ? .primary : muted, up: up, down: down)
+              .font(.system(size: 17 * scale, weight: .medium))
             Text(wide && !large ? "\(value.points)  \(value.percent)" : value.percent)
               .font(.system(size: 13 * scale, weight: .medium)).foregroundStyle(direction)
           }
@@ -161,7 +176,7 @@ private struct QuoteRow: View, Equatable {
     if history.line.count < 2 {
       if row.loading && minute == nil { placeholder.frame(height: 8) } else { Text("–").foregroundStyle(muted) }
     } else {
-      Canvas { context, size in
+      Canvas(rendersAsynchronously: true) { context, size in
         let samples = history.line.indices.filter { !history.gaps.contains($0) }
         guard !samples.isEmpty else { return }
         var values = history.line
@@ -195,6 +210,37 @@ private struct QuoteRow: View, Equatable {
   }
 }
 
+// A price update only invalidates the mounted rows. The list itself
+// changes when its symbols, layout, selection or history change.
+@Observable private final class WatchFeed {
+  var entries: [String: WatchEntry] = [:]
+}
+
+private struct LiveRow: View {
+  let feed: WatchFeed
+  let initial: WatchEntry
+  let history: WatchHistory
+  let minute: Int?
+  let editing: Bool
+  let selected: Bool
+  let scale: Double
+  let dark: Bool
+  let position: String
+  let scrub: (Int?) -> Void
+  let select: () -> Void
+
+  var body: some View {
+    let row = feed.entries[initial.symbol] ?? initial
+    Button(action: select) {
+      QuoteRow(minute: minute, editing: editing, scrub: scrub, row: row, history: history, selected: selected, scale: scale, dark: dark).equatable()
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(row.label)
+    .accessibilityValue("\(position), \(row.price), \(row.points), \(row.percent), \(row.spread)")
+    .accessibilityIdentifier("watch-row-\(row.symbol)")
+  }
+}
+
 // One's iOS.List has no editMode or onMove. Keep one SwiftUI List for
 // browsing and editing so selection, scrolling and handles share row IDs.
 public struct WatchEditor: View {
@@ -207,13 +253,35 @@ public struct WatchEditor: View {
   let editing: Bool
   let writable: Bool
   let onStep: () -> Void
-  @State private var minute: Int? = nil
-  @State private var lastStep = 0.0
   let first: String
   let onScroll: (String) -> Void
   let onSelect: (String) -> Void
   let onReorder: (String, String, Bool) -> Void
   let onRemove: (String) -> Void
+
+  @State private var feed = WatchFeed()
+
+  public var body: some View {
+    NativeList(editor: self, feed: feed)
+      .equatable()
+      .onChange(of: rows, initial: true) { _, entries in
+        feed.entries = Dictionary(entries.map { ($0.symbol, $0) }, uniquingKeysWith: { _, latest in latest })
+      }
+  }
+}
+
+private struct NativeList: View, Equatable {
+  let editor: WatchEditor
+  let feed: WatchFeed
+  @State private var minute: Int?
+  @State private var lastStep = 0.0
+
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    let a = lhs.editor, b = rhs.editor
+    return lhs.feed === rhs.feed && a.selected == b.selected && a.dark == b.dark && a.scale == b.scale && a.bottom == b.bottom
+      && a.editing == b.editing && a.writable == b.writable && a.histories == b.histories
+      && a.rows.elementsEqual(b.rows) { $0.symbol == $1.symbol }
+  }
 
   private func scrub(_ next: Int?) {
     guard next != minute else { return }
@@ -221,64 +289,62 @@ public struct WatchEditor: View {
     let now = ProcessInfo.processInfo.systemUptime
     if next != nil, now - lastStep >= 0.04 {
       lastStep = now
-      onStep()
+      editor.onStep()
     }
   }
 
   private func move(_ source: Int, to target: Int) {
-    guard source != target, rows.indices.contains(source), rows.indices.contains(target) else { return }
-    onReorder(rows[source].symbol, rows[target].symbol, target > source)
+    guard source != target, editor.rows.indices.contains(source), editor.rows.indices.contains(target) else { return }
+    editor.onReorder(editor.rows[source].symbol, editor.rows[target].symbol, target > source)
   }
 
   public var body: some View {
     ScrollViewReader { reader in
       list.onAppear {
-        if !first.isEmpty { reader.scrollTo(first, anchor: .top) }
+        if !editor.first.isEmpty { reader.scrollTo(editor.first, anchor: .top) }
       }
     }
   }
 
   private var list: some View {
     List {
-      ForEach(Array(rows.enumerated()), id: \.element.symbol) { index, row in
-        Button { if !editing { onSelect(row.symbol) } } label: {
-          QuoteRow(minute: minute, editing: editing, scrub: scrub, row: row, history: histories[index], selected: row.symbol == selected, scale: scale, dark: dark).equatable()
+      ForEach(Array(editor.rows.enumerated()), id: \.element.symbol) { index, row in
+        LiveRow(feed: feed, initial: row, history: editor.histories[index], minute: minute, editing: editor.editing,
+                selected: row.symbol == editor.selected, scale: editor.scale, dark: editor.dark,
+                position: "\(index + 1) of \(editor.rows.count)", scrub: scrub) {
+          if !editor.editing { editor.onSelect(row.symbol) }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(row.label)
-        .accessibilityValue("\(index + 1) of \(rows.count), \(row.price), \(row.points), \(row.percent), \(row.spread)")
-        .accessibilityIdentifier("watch-row-\(row.symbol)")
         .accessibilityActions {
-          if editing && index > 0 {
+          if editor.editing && index > 0 {
             Button("Move up") { move(index, to: index - 1) }
           }
-          if editing && index + 1 < rows.count {
+          if editor.editing && index + 1 < editor.rows.count {
             Button("Move down") { move(index, to: index + 1) }
           }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-          if writable && !editing {
-            Button("Remove", systemImage: "trash", role: .destructive) { onRemove(row.symbol) }
+          if editor.writable && !editor.editing {
+            Button("Remove", systemImage: "trash", role: .destructive) { editor.onRemove(row.symbol) }
           }
         }
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
         .listRowSeparator(.hidden)
       }
-      .onMove(perform: editing ? { indices, destination in
+      .onMove(perform: editor.editing ? { indices, destination in
         guard let source = indices.first else { return }
         move(source, to: destination > source ? destination - 1 : destination)
       } : nil)
-      .onDelete(perform: editing && writable ? { indices in
-        for index in indices { onRemove(rows[index].symbol) }
+      .onDelete(perform: editor.editing && editor.writable ? { indices in
+        for index in indices { editor.onRemove(editor.rows[index].symbol) }
       } : nil)
     }
     .onScrollPhaseChange { _, phase, context in
       // Only a settled list updates the bookmark. No bridge calls per frame.
       guard phase == .idle else { return }
       let top = max(0, context.geometry.contentOffset.y + context.geometry.contentInsets.top)
-      let index = Int(top / max(48, 53 * scale))
-      if rows.indices.contains(index) { onScroll(rows[index].symbol) }
+      let index = Int(top / max(48, 53 * editor.scale))
+      if editor.rows.indices.contains(index) { editor.onScroll(editor.rows[index].symbol) }
     }
     .overlay(alignment: .top) {
       if let minute {
@@ -291,11 +357,11 @@ public struct WatchEditor: View {
     }
     .onDisappear { minute = nil }
     .listStyle(.plain)
-    .contentMargins(.bottom, bottom, for: .scrollContent)
-    .contentMargins(.bottom, bottom, for: .scrollIndicators)
+    .contentMargins(.bottom, editor.bottom, for: .scrollContent)
+    .contentMargins(.bottom, editor.bottom, for: .scrollIndicators)
     .ignoresSafeArea(.container, edges: .horizontal)
     .scrollContentBackground(.hidden)
-    .environment(\.editMode, .constant(editing ? .active : .inactive))
-    .environment(\.colorScheme, dark ? .dark : .light)
+    .environment(\.editMode, .constant(editor.editing ? .active : .inactive))
+    .environment(\.colorScheme, editor.dark ? .dark : .light)
   }
 }

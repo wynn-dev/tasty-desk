@@ -158,18 +158,22 @@ export function WatchRows({ items, listName, bottom = 0, onSelect, editing = fal
   // In the simulator suite, canvas=0 suppresses the sparkline and price
   // flash so the runner can settle. The live text and native list remain.
   const histories = useMemo(() => streamers.map(s => (still ? undefined : history.get(s)) ?? { start: 0, line: [], gaps: [] }), [streamers, history, still])
-  const book = useQuoteBook()
-  const rows = useMemo(() => items.map(({ symbol, streamerSymbol }) => {
-    const q = book.quote(streamerSymbol)
+  const names = useMemo(() => items.map(({ symbol }) => {
     const { name, sub } = watchName(symbol)
+    return { symbol, label: nameOfSymbol(symbol), name, detail: sub ?? '' }
+  }), [items])
+  const book = useQuoteBook()
+  const rows = useMemo(() => streamers.map((key, index) => {
+    const q = book.quote(key)
+    const name = names[index]!
     return {
-      symbol, label: nameOfSymbol(symbol), name, detail: sub ?? '',
-      spread: sub ? '' : `${px(q?.bid)} × ${px(q?.ask)}`,
+      ...name,
+      spread: name.detail ? '' : `${px(q?.bid)} × ${px(q?.ask)}`,
       last: still ? null : q?.last ?? null, base: q?.prevClose ?? null,
       price: px(q?.last), points: signed(dayChange(q)), percent: pct(dayChangePct(q)),
-      fresh: online && book.fresh(streamerSymbol), loading: online && !q
+      fresh: online && book.fresh(key), loading: online && !q
     }
-  }), [items, online, book, still])
+  }), [names, streamers, online, book, still])
   return (
     <WatchEditor
       style={{ flex: 1 }}

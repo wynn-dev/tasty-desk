@@ -7,6 +7,7 @@ import * as UI from 'one/ui'
 import { useEffect, useMemo, useState } from 'react'
 import { selection, useActivity, useMetrics } from '../lib/analytics'
 import { call, conn } from '../lib/conn'
+import { connWords, lastReady } from '../lib/connWords'
 import { dayChange, dir } from '../lib/format'
 import { dayRange, quoteDetails, shownExpiration, type Detail } from '../lib/quoteDetails'
 import { useFresh, useQuote } from '../lib/quotes'
@@ -68,6 +69,7 @@ function Details({ inst }: { inst: Instrument }) {
   const company = known ?? found
   const cells = quoteDetails(q, future ? null : metrics, chain === null || (chain && !exp) ? null : activity, easternDateOf(Date.now()))
   const { last, percent } = quoteSlots(q)
+  const { trouble } = connWords(useStore(conn), useStore(lastReady))
   const range = dayRange(q)
   const across = text > 1.3 ? 2 : 3
   return (
@@ -76,7 +78,9 @@ function Details({ inst }: { inst: Instrument }) {
         <UI.Sheet.Title style={{ margin: 0, padding: 0, display: 'flex' }}>
           <span className="quoteName">{nameOf(inst.symbol, inst.instrumentType)}</span>
         </UI.Sheet.Title>
-        <span className="quoteCompany">{company}</span>
+        <span className="quoteCompany" data-testid="quote-company">
+          {trouble ?? company}
+        </span>
         <span className={fresh ? 'quoteLast' : 'quoteLast stale'}>{last.text}</span>
         <span className={fresh ? dir(dayChange(q)) : 'stale'} style={{ fontSize: pt(14), fontWeight: 600 }}>
           {percent.text}

@@ -282,7 +282,6 @@
 }
 .barTop .envTag {
   flex: none;
-  font-size: calc(10px * var(--fs, 1));
   line-height: 1.2;
   padding: 1px 4px;
   border-radius: 5px;
@@ -336,7 +335,6 @@
   opacity: 0.38;
 }
 .barQuiet {
-  padding: 0 10px;
   font-size: 13px;
   color: var(--muted);
 }

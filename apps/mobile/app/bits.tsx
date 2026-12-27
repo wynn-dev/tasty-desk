@@ -64,11 +64,11 @@ export function Stat({ k, v, cls }: { k: string; v: ReactNode; cls?: string }) {
   )
 }
 
-export function EnvTag({ env, testID }: { env: ShownEnv; testID?: string }) {
-  const label = envLabel(env)
+/** `label`, `size`: a shorter word for it and its points, where there is little room. */
+export function EnvTag({ env, label = envLabel(env), size, testID }: { env: ShownEnv; label?: string; size?: number; testID?: string }) {
   const cls = env === 'production' ? 'envTag envLive' : env === 'mock' || env === 'sandbox' ? 'envTag envSim' : 'envTag'
   return (
-    <span className={cls} data-testid={testID}>
+    <span className={cls} style={size ? { fontSize: size } : undefined} data-testid={testID}>
       {label}
     </span>
   )

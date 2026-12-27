@@ -79,8 +79,8 @@ export function TicketReview({ phase: p, draft, gate, part }: { phase: InReview;
 function Stored({ intent: i }: { intent: OrderIntent }) {
   const w = reviewWords(i)
   return (
-    <div className="tkRows">
-      <div data-testid="review-summary">
+    <div className="tkRows tkPair">
+      <div className="tkWhole" data-testid="review-summary">
         {w ? (
           <>
             {w.rows.map((x) => (
@@ -107,7 +107,7 @@ function Asked({ draft: d }: { draft: TicketDraft }) {
   const { takeProfit, stopLoss } = d.orderType === 'Market' ? {} : (d.bracket ?? {})
   const labels = [...(d.legs.length > 1 ? d.legs.map(() => 'Leg') : []), ...(takeProfit ? ['Take profit'] : []), ...(stopLoss ? ['Stop loss'] : []), 'Buying power', 'New buying power', 'Fees', 'Account']
   return (
-    <div className="tkRows">
+    <div className="tkRows tkPair">
       {labels.map((k, n) => (
         <Row key={n} k={k} v={<span className="tkBar" />} />
       ))}

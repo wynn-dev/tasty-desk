@@ -94,8 +94,13 @@
   letter-spacing: -0.2px;
 }
 .tkTitleBig {
-  font-size: calc(26px * var(--fs));
+  font-size: min(calc(26px * var(--fs)), 38px);
   letter-spacing: -0.5px;
+}
+/* beside its tag, Edit and the button that closes the panel */
+.ticketPanel .tkTitleBig {
+  font-size: min(calc(21px * var(--fs)), 30px);
+  letter-spacing: -0.3px;
 }
 .tkHeadBtn {
   flex: none;
@@ -486,6 +491,15 @@
 .ticketPanel .tkReview {
   flex: 1 0 auto;
 }
+/* half open like a laptop it is wide and low: two figures beside each other, and Send shows whole under them */
+.ticketLow .tkPair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 32px;
+}
+.ticketLow .tkWhole {
+  grid-column: 1 / -1;
+}
 .tkTerms2 {
   margin-top: -6px;
   color: var(--muted);
@@ -619,6 +633,7 @@
 /* the sheet's own height is its content's: nothing to grow into */
 .tkChoice {
   flex: none;
+  width: 100%;
 }
 .tkOn {
   background-color: var(--panel-3);

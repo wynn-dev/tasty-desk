@@ -32,6 +32,9 @@ export function TicketPlace() {
 /** Smaller differences are not worth a sheet that moves. */
 const STEP = 8
 
+/** A panel this wide and no higher than this has its figures in two columns. */
+const LOW = { width: 520, height: 380 }
+
 /** Not modal: the chart behind it takes every touch the sheet does not. It opens as tall as what matters most, and can be pulled up for the rest (lib/ticketSheet.ts). */
 function TicketSheet({ open }: { open: boolean }) {
   const shape = useStore(windowShape)
@@ -74,10 +77,11 @@ function TicketPanel() {
   // half open it has a whole side of the fold, with the system's bars on it
   const clear = chooseLayout(shape).mode === 'split' ? clearIn(rect, shape, bars) : { top: 0, right: 0, bottom: 0, left: 0 }
   const height = rect.height - clear.top - clear.bottom
+  const width = rect.width - clear.left - clear.right
   return (
     <div
-      className="ticketPanel"
-      style={{ position: 'absolute', left: rect.x + clear.left, top: rect.y + clear.top, width: rect.width - clear.left - clear.right, height, '--foot': '0px', '--below': `${shape.height - rect.y - clear.top - height}px` }}
+      className={width >= LOW.width && height < LOW.height ? 'ticketPanel ticketLow' : 'ticketPanel'}
+      style={{ position: 'absolute', left: rect.x + clear.left, top: rect.y + clear.top, width, height, '--foot': '0px', '--below': `${shape.height - rect.y - clear.top - height}px` }}
       data-testid="ticket-panel"
     >
       <Ticket

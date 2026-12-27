@@ -31,7 +31,14 @@ beforeEach(() => {
 })
 afterEach(() => void vi.useRealTimers())
 
-async function slicesOf(symbol: string): Promise<Slice[]> {
+const known = new Map<string, Promise<Slice[]>>()
+/** A symbol's surface, built once for all its sizes. */
+function slicesOf(symbol: string): Promise<Slice[]> {
+  if (!known.has(symbol)) known.set(symbol, build(symbol))
+  return known.get(symbol)!
+}
+
+async function build(symbol: string): Promise<Slice[]> {
   const sim = new MockTransport()
   const api = new TastyApi(sim)
   const quote = (s: string): Quote => ({ ...sim.market.optionQuote(sim.market.parseOptionStreamer(s)!), ts: Date.now() }) as Quote
@@ -70,25 +77,25 @@ function faults(names: string[], paint: (places: NamePlaces) => void, places: Na
 }
 
 describe('names in the volatility views', () => {
-  for (const symbol of ['SPY', 'NVDA', 'AMD', 'MSFT'])
-    it(`${symbol}: all there and clear of every line, at every size and whatever is picked`, async () => {
+  // a case for each size: all of them in one took seconds on a busy machine
+  describe.each(['SPY', 'NVDA', 'AMD', 'MSFT'])('%s', (symbol) => {
+    it.each(SIZES)('all there and clear of every line at %i by %i, whatever is picked', async (w, h) => {
       const slices = await slicesOf(symbol)
       const term = termModel(slices, { hv30: 0.153, earnings: { date: '2027-01-28' }, now: Date.now() })!
       const skew = skewModel(slices)!
-      for (const [w, h] of SIZES) {
-        // one map, as a finger drawn across the days has it
-        const kept: NamePlaces = new Map()
-        for (const s of slices) {
-          const at = `${w}x${h} ${s.date}`
-          expect(faults(['Forward', 'At the money', 'HV 30', 'Earnings'], (m) => paintTime(canvas, term, s.key, w, h, pal, m), kept), `term ${at}`).toEqual([])
-          expect(faults(['Skew', 'Butterfly'], (m) => paintTime(canvas, skew, s.key, w, h, pal, m)), `skew ${at}`).toEqual([])
-          const smile = smileModel(slices, s, (o) => o.date)!
-          expect(smile.others.length).toBeGreaterThan(0)
-          for (const pick of [undefined, s.pts[0], s.pts[s.pts.length >> 1], s.pts.at(-1)]) expect(faults([...smile.names, '1σ'], (m) => paintSmile(canvas, smile, pick, w, h, pal, m)), `smile ${at} at ${pick?.strike}`).toEqual([])
-        }
+      expect(slices.length).toBeGreaterThan(1)
+      // one map, as a finger drawn across the days has it
+      const kept: NamePlaces = new Map()
+      for (const s of slices) {
+        expect(faults(['Forward', 'At the money', 'HV 30', 'Earnings'], (m) => paintTime(canvas, term, s.key, w, h, pal, m), kept), `term ${s.date}`).toEqual([])
+        expect(faults(['Skew', 'Butterfly'], (m) => paintTime(canvas, skew, s.key, w, h, pal, m)), `skew ${s.date}`).toEqual([])
+        const smile = smileModel(slices, s, (o) => o.date)!
+        expect(smile.others.length).toBeGreaterThan(0)
+        for (const pick of [undefined, s.pts[0], s.pts[s.pts.length >> 1], s.pts.at(-1)]) expect(faults([...smile.names, '1σ'], (m) => paintSmile(canvas, smile, pick, w, h, pal, m)), `smile ${s.date} at ${pick?.strike}`).toEqual([])
       }
-      expect(plotOf(402, 470).x1).toBeLessThan(402)
+      expect(plotOf(w, h).x1).toBeLessThan(w)
     })
+  })
 })
 
 describe('the place of a name', () => {

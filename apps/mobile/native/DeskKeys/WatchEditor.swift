@@ -211,7 +211,6 @@ public struct WatchEditor: View {
   let first: String
   let onScroll: (String) -> Void
   let onSelect: (String) -> Void
-  let onShown: (String) -> Void
   let onReorder: (String, String, Bool) -> Void
   let onRemove: (String) -> Void
 
@@ -245,7 +244,6 @@ public struct WatchEditor: View {
           QuoteRow(minute: minute, editing: editing, scrub: scrub, row: row, history: histories[index], selected: row.symbol == selected, scale: scale, dark: dark).equatable()
         }
         .buttonStyle(.plain)
-        .onAppear { onShown(row.symbol) }
         .accessibilityLabel(row.label)
         .accessibilityValue("\(index + 1) of \(rows.count), \(row.price), \(row.points), \(row.percent), \(row.spread)")
         .accessibilityIdentifier("watch-row-\(row.symbol)")

@@ -13,7 +13,7 @@ import { listsLocked, moveSymbol, removeSymbol } from '../lib/lists'
 import type { Tab } from '../lib/nav'
 import { readJson, writeJson } from '../lib/persist'
 import { useQuoteBook } from '../lib/quotes'
-import { ensureSparks, sparkShown, sparkTick, sparkline } from '../lib/sparks'
+import { ensureSparks, sparklines } from '../lib/sparks'
 import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -138,17 +138,18 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
   const bySymbol = useMemo(() => new Map(items.map(item => [item.symbol, item])), [items])
   const streamers = useMemo(() => items.map(item => item.streamerSymbol), [items])
   useQuoteSubs(streamers)
-  const [history, setHistory] = useState(() => sparkTick.get())
+  const first = bookmark && bookmark.listName === listName ? bookmark.first : ''
+  const top = useRef(first)
+  const history = useStore(sparklines)
   useEffect(() => {
-    const off = sparkTick.subscribe(() => setHistory(sparkTick.get()))
-    const load = () => ensureSparks(streamers)
+    const load = () => ensureSparks(streamers, streamers.indexOf(bySymbol.get(top.current)?.streamerSymbol ?? ''))
     load()
-    const t = setInterval(load, 60_000)
-    return () => { off(); clearInterval(t) }
-  }, [streamers, online])
+    const t = setInterval(load, 10_000)
+    return () => clearInterval(t)
+  }, [streamers, online, bySymbol])
   // One patches native props independently. Keep the 92 historical samples
   // per symbol off the bridge while the live prices change.
-  const histories = useMemo(() => streamers.map(s => sparkline(s) ?? { start: 0, line: [], gaps: [] }), [streamers, history])
+  const histories = useMemo(() => streamers.map(s => history.get(s) ?? { start: 0, line: [], gaps: [] }), [streamers, history])
   const book = useQuoteBook()
   const rows = useMemo(() => items.map(({ symbol, streamerSymbol }) => {
     const q = book.quote(streamerSymbol)
@@ -172,17 +173,15 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
       editing={editing}
       writable={!!onRemove}
       onStep={haptic.select}
-      first={bookmark && bookmark.listName === listName ? bookmark.first : ''}
+      first={first}
       onScroll={first => {
+        top.current = first
+        ensureSparks(streamers, items.findIndex(item => item.symbol === first))
         if (listName) writeJson('td.listTop', { listName, first })
       }}
       onSelect={symbol => {
         const item = bySymbol.get(symbol)
         if (item) onSelect(item)
-      }}
-      onShown={symbol => {
-        const item = bySymbol.get(symbol)
-        if (item) sparkShown(item.streamerSymbol)
       }}
       onReorder={(symbol, anchor, after) => onReorder?.(symbol, anchor, after)}
       onRemove={symbol => onRemove?.(symbol)}

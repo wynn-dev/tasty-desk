@@ -32,6 +32,12 @@ onServer('candles', (u) => {
   else if (h.bars) mergeBars(h.bars, u.candles)
 })
 
+/** A sparkline can use the chart's snapshot. A second subscriber might never get one. */
+export function heldBars(key: string) {
+  const bars = held.get(key)?.bars
+  return bars && [...bars]
+}
+
 /** Candles for a symbol and period: snapshot first, then streaming updates. */
 export function useCandles(
   streamerSymbol: string | undefined,

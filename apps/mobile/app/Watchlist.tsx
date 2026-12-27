@@ -1,6 +1,5 @@
 import { nameOfSymbol } from '@tasty-desk/core/symbols'
 import type { WatchItem } from '@tasty-desk/core/types'
-import { Stack } from 'one'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { conn } from '../lib/conn'
@@ -21,7 +20,7 @@ import { noCanvas } from '../lib/testing'
 import { useTextScale } from '../lib/textScale'
 import type { ScrollHandle } from './grid/openAt'
 import { ListSheet, ListTitle, listMenu, type ListSheetOf } from './ManageLists'
-import { useTitle } from './header'
+import { BarItems, useTitle } from './header'
 import { usePaneInsets } from './Page'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
@@ -100,7 +99,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   return (
     <div ref={box} className="panel grow" data-testid={testID} style={{ paddingTop: top, paddingLeft: left, paddingRight: right, boxSizing: 'border-box' }}>
       {dense ? null : (
-        <Stack.Screen options={{
+        <BarItems options={{
           ...header,
           unstable_headerLeftItems: () => header.title ? [menu.button] : [],
           unstable_headerRightItems: () => editing

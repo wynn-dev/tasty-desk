@@ -26,10 +26,11 @@ const HOUSING = 40
  */
 export const legendTop = (top: number, full: boolean) => (!full ? top + 14 : !top ? 12 : top < HOUSING ? top + 4 : top - 4)
 
-/** The two buttons of the navigation bar, from the right edge: they begin at 137 of the 18 Pro's points, and a little further in on wider phones. */
+/** Two buttons of the navigation bar, from the right edge: they begin at 137 of the 18 Pro's points, and a little further in on wider phones. Then what each more takes. */
 const BUTTONS = 146
+const BUTTON = 50
 /**
  * What of the right edge is under the navigation bar's buttons at the height of the legend, which begins at `top`: none
  * where the bar ends above it, or there is no bar over this chart.
  */
-export const legendRoom = (top: number, header: number, bare: boolean) => (!bare && top && header > top ? BUTTONS : 0)
+export const legendRoom = (top: number, header: number, bare: boolean, buttons = 2) => (!bare && top && header > top ? BUTTONS + (buttons - 2) * BUTTON : 0)

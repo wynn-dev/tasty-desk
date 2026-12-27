@@ -35,7 +35,7 @@ interface Handlers {
 export interface OneGesturesLike<Plan = unknown> {
   pan(o: Handlers & { maxPointers?: number; hitSlop?: { left?: number }; manualActivation?: boolean; cancelsWhenOutside?: boolean; onPointers?(e: OnePointerBatch): void; onPointersBeforeStart?(e: OnePointerBatch): void }): Plan
   pinch(o: Handlers & { wheel?: boolean }): Plan
-  tap(o: Handlers & { taps?: number; maxDist?: number }): Plan
+  tap(o: Handlers & { taps?: number; maxDelayMs?: number; maxDist?: number }): Plan
   longPress(o: Handlers & { minDurationMs?: number }): Plan
   hover(o: Handlers): Plan
   simultaneous(...members: [Plan, ...Plan[]]): Plan
@@ -48,6 +48,9 @@ const STILL = 6
 
 /** A finger that went further than this was moving the chart or a line: letting go is no tap. */
 const TAP = 10
+
+/** The second of two taps lands where a thumb happens to: this far from the first, and this long after it. A single tap waits as long. */
+const AGAIN = { maxDist: 45, maxDelayMs: 300 }
 
 const kind = (e: OneGestureEvent): PointerKind => (e.source === 'touch' ? 'touch' : 'mouse')
 
@@ -80,7 +83,7 @@ function measuring(engine: ChartEngine): (e: OnePointerBatch) => void {
   }
 }
 
-/** `edge`: points at the left the chart leaves to the system's back swipe. `onPlotDoubleTap`: two taps on the bars, where the chart itself does nothing with them. */
+/** `edge`: points at the left the chart leaves to the system's back swipe. `onPlotDoubleTap`: two taps anywhere the chart itself does nothing with them. */
 export function chartGesturePlan<Plan>(
   engine: ChartEngine,
   G: OneGesturesLike<Plan>,
@@ -88,11 +91,15 @@ export function chartGesturePlan<Plan>(
   { edge = 0, onPlotDoubleTap }: { edge?: number; onPlotDoubleTap?: () => void } = {}
 ): Plan {
   let panning = false
+  /** when the last two fingers came down, and when one last began to move the chart */
+  let downs = [Infinity, Infinity]
+  let moved = -Infinity
   const pan = G.pan({
     maxPointers: 1,
     ...(edge ? { hitSlop: { left: -edge } } : null),
     onStart(e) {
       panning = true
+      moved = now()
       const pointer = kind(e)
       engine.handleGesture({ type: 'pointer-down', x: e.x - e.translation.x, y: e.y - e.translation.y, pointer, time: now() })
       engine.handleGesture({ type: 'pointer-move', x: e.x, y: e.y, pointer, time: now() })
@@ -117,12 +124,18 @@ export function chartGesturePlan<Plan>(
       engine.handleGesture({ type: 'pinch', phase: 'end', scale: e.scale, focalX: e.focal.x, focalY: e.focal.y })
     }
   })
+  /** Two taps there mean nothing to the chart: on its bars, a drawing with no words, or under the system's bars. */
+  const idle = (x: number, y: number) => {
+    const hit = engine.hitTest(x, y)
+    return hit.kind === 'pane' || hit.kind === 'none' || (hit.kind === 'drawing' && engine.getDrawings().find((d) => d.id === hit.id)?.type !== 'text')
+  }
   const doubleTap = G.tap({
     taps: 2,
-    maxDist: TAP,
+    ...AGAIN,
     onEnd(e, ok) {
-      if (!ok) return
-      if (onPlotDoubleTap && !engine.drawingTool && engine.hitTest(e.x, e.y).kind === 'pane') onPlotDoubleTap()
+      // two short flicks are no two taps
+      if (!ok || moved >= downs[0]!) return
+      if (onPlotDoubleTap && !engine.drawingTool && idle(e.x, e.y)) onPlotDoubleTap()
       else engine.handleGesture({ type: 'double-tap', x: e.x, y: e.y })
     }
   })
@@ -154,7 +167,11 @@ export function chartGesturePlan<Plan>(
     }
   })
   if (engine.phone) {
-    const watch = measuring(engine)
+    const measure = measuring(engine)
+    const watch = (e: OnePointerBatch) => {
+      if (e.phase === 'down') downs = [downs[1]!, now()]
+      measure(e)
+    }
     const fingers = G.pan({ manualActivation: true, cancelsWhenOutside: false, onPointers: watch, onPointersBeforeStart: watch })
     return G.simultaneous(pan, pinch, G.exclusive(doubleTap, tap), longPress, hover, fingers)
   }

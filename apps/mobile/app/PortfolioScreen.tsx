@@ -1,7 +1,7 @@
 // The Portfolio tab: the account's figures over its positions or orders, with
 // the followed symbol's chart beside them where there is room. The navigation
 // bar has the accounts and Settings.
-import { Stack, useRouter } from 'one'
+import { useRouter } from 'one'
 import { useState } from 'react'
 import { account } from '../lib/data'
 import { tail } from '../lib/orderFlow'
@@ -11,6 +11,7 @@ import { useStore } from '../lib/store'
 import { useTextScale } from '../lib/textScale'
 import { AccountScreen, AccountTitle } from './Account'
 import { Desk } from './Desk'
+import { BarItems } from './header'
 import { useWindowShape } from './reserve'
 
 export function PortfolioScreen() {
@@ -22,7 +23,7 @@ export function PortfolioScreen() {
   const [details, setDetails] = useState(false)
   return (
     <>
-      <Stack.Screen
+      <BarItems
         options={{
           // Keep the stack's title for VoiceOver and the return from Settings.
           headerTitle: room ? () => <AccountTitle room={room} onDetails={setDetails} /> : room === 0 ? '' : undefined,

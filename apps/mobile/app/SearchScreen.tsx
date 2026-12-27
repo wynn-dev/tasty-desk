@@ -1,7 +1,8 @@
-import { Stack, useIsFocused } from 'one'
+import { useIsFocused } from 'one'
 import { useEffect, useRef, useState } from 'react'
 import { selectSymbol } from '../lib/state'
 import { Desk } from './Desk'
+import { BarItems } from './header'
 import { SearchResults } from './SymbolSearch'
 
 export function SearchScreen() {
@@ -23,7 +24,7 @@ export function SearchScreen() {
   const [submit, setSubmit] = useState(0)
   return (
     <>
-      <Stack.Screen options={{
+      <BarItems options={{
         headerSearchBarOptions: {
           placeholder: 'Symbol or company',
           ref: field,

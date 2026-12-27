@@ -3,7 +3,7 @@
 import { CHAIN_COLUMNS, DEFAULT_CHAIN_COLUMNS, isFixedColumn, type ChainColumn, type ChainColumnId } from '@tasty-desk/core/options'
 import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/types'
-import { Stack, useWindowSize } from 'one'
+import { useWindowSize } from 'one'
 import { iOS } from 'one/ios'
 import { memo, useMemo } from 'react'
 import { useSpot } from '../../lib/analytics'
@@ -19,6 +19,7 @@ import { multiLeg, settings, ticket, ui, type ChainMode } from '../../lib/state'
 import { createStore, useStore } from '../../lib/store'
 import { useQuoteSubs } from '../../lib/subs'
 import { barText, useTextScale } from '../../lib/textScale'
+import { BarItems } from '../header'
 import { usePaneInsets, useRail } from '../Page'
 import { useDark } from '../theme'
 
@@ -77,7 +78,7 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
   })
 
   return (
-    <Stack.Screen
+    <BarItems
       options={{
         // beside a rail it stands over the expirations: Chain has it there
         title: rail ? '' : 'Options',

@@ -29,6 +29,8 @@ it('the legend makes room for the buttons of a navigation bar over it', () => {
   // the 18 Pro's chart, the same in full screen, where the buttons stay, another tab's under its title, one beside a rail, a pane that is not at the top
   expect(legendRoom(76, 116, false)).toBeGreaterThan(141)
   expect(legendRoom(58, 116, false)).toBeGreaterThan(100)
+  // there the way out of it is a third
+  expect(legendRoom(58, 116, false, 3)).toBeGreaterThan(legendRoom(58, 116, false) + 40)
   expect(legendRoom(130, 116, false)).toBe(0)
   expect(legendRoom(76, 116, true)).toBe(0)
   expect(legendRoom(0, 116, false)).toBe(0)

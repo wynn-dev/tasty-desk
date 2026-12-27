@@ -1,6 +1,9 @@
 // The navigation bar every tab has: the system's, with the content beneath it.
 import { Stack } from 'one'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
+import { chartHere } from '../lib/chartHere'
+import { haptic } from '../lib/haptics'
+import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useRail } from './Page'
 import { windowShape } from './reserve'
@@ -21,4 +24,51 @@ export function useTitle(title: string) {
   const rail = useRail()
   const above = useStore(windowShape, (w) => w?.horizontal === 'regular')
   return { title: rail || above ? '' : title, headerBackVisible: false }
+}
+
+type Options = NonNullable<ComponentProps<typeof Stack.Screen>['options']>
+
+/** The chart's own buttons, where one is up. */
+export function useChartItems() {
+  const chart = useStore(chartHere)
+  return chart
+    ? [
+        { type: 'button' as const, label: 'Indicators', identifier: 'chart-indicators', icon: { type: 'sfSymbol' as const, name: 'function' as const }, onClick: chart.openIndicators },
+        { type: 'button' as const, label: chart.drawing ? 'Stop drawing' : 'Draw', identifier: 'chart-draw', selected: chart.drawing, icon: { type: 'sfSymbol' as const, name: 'pencil.and.scribble' as const }, onClick: chart.draw }
+      ]
+    : []
+}
+
+const none = () => []
+
+/**
+ * What a screen of a tab puts in its navigation bar. While a chart has the full
+ * screen that is on every tab the chart's buttons, and with them the way out:
+ * no one has to know that a double tap leaves it too.
+ */
+export function BarItems({ options }: { options?: Options }) {
+  const full = useStore(ui, (s) => s.chartFullscreen)
+  const chart = useChartItems()
+  const leave = {
+    type: 'button' as const,
+    label: 'Leave full screen',
+    identifier: 'chart-full-leave',
+    icon: { type: 'sfSymbol' as const, name: 'arrow.down.right.and.arrow.up.left' as const },
+    onClick: () => {
+      haptic.tap('light')
+      ui.set((s) => ({ ...s, chartFullscreen: false }))
+    }
+  }
+  return (
+    <Stack.Screen
+      options={{
+        headerTitle: undefined,
+        unstable_headerLeftItems: none,
+        unstable_headerRightItems: none,
+        ...options,
+        // each of them said every time: what is left out would stay as it was
+        ...(full ? { headerTitle: '', unstable_headerLeftItems: none, unstable_headerRightItems: () => [...chart, leave] } : null)
+      }}
+    />
+  )
 }

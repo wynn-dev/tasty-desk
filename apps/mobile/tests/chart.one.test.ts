@@ -13,7 +13,7 @@ async function chart() {
 }
 
 test(
-  'chart: two taps put the bars away, and two more bring them back',
+  'chart: two taps put the bars away, and two more or the button bring them back',
   async () => {
     const { app, gone, plot } = await chart()
     await app.doubleTap({ locator: plot, x: 150, y: 220 })
@@ -21,6 +21,12 @@ test(
     await app.clock.advance(600)
     await app.doubleTap({ locator: plot, x: 150, y: 220 })
     await until(app, exists(app, 'symbol-strip'), 'the bar back')
+    // and nobody has to know that
+    await app.clock.advance(600)
+    await app.doubleTap({ locator: plot, x: 150, y: 220 })
+    await until(app, gone('symbol-strip'), 'the bar gone again')
+    await app.getByRole('button', { name: 'Leave full screen' }).tap()
+    await until(app, exists(app, 'symbol-strip'), 'the bar back by the button')
   },
   { targets: ['ios'] }
 )

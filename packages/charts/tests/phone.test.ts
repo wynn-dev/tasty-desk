@@ -763,9 +763,74 @@ describe('two fingers on the phone', () => {
 })
 
 it('a finger that moved is no tap when it lifts', () => {
-  const taps: { maxDist?: number }[] = []
+  const taps: { taps?: number; maxDist?: number }[] = []
   const none = () => null
   const G = { pan: none, pinch: none, tap: (o: { maxDist?: number }) => (taps.push(o), null), longPress: none, hover: none, simultaneous: none, exclusive: none }
   chartGesturePlan(phone().chart, G as never)
-  expect(taps.map((t) => t.maxDist)).toEqual([10, 10])
+  expect(taps.find((t) => !t.taps)?.maxDist).toBe(10)
+})
+
+describe('two taps', () => {
+  /** What they do at a place, after the fingers `before` them came down. */
+  const plot = (chart = phone().chart) => {
+    let t = 0
+    const made: Record<string, ((e: unknown, ok?: boolean) => void) & { maxDist?: number }>[] = []
+    const none = () => null
+    const keep = (o: never) => (made.push(o), null)
+    const G = { pan: keep, pinch: none, tap: keep, longPress: none, hover: none, simultaneous: none, exclusive: none }
+    const full = vi.fn()
+    chartGesturePlan(chart, G as never, () => (t += 50), { onPlotDoubleTap: full })
+    const pan = made.find((o) => o.onStart)!
+    const twice = made.find((o) => o.taps)!
+    const down = made.find((o) => o.onPointers)!.onPointers!
+    const at = (x: number, y: number) => ({ x, y, translation: { x: 0, y: 0 }, source: 'touch' })
+    const finger = (moves = false) => {
+      down({ phase: 'down', pointers: [{ id: 0, x: 200, y: 300 }] })
+      if (moves) (pan.onStart!(at(200, 300)), pan.onEnd!(at(230, 300)))
+      down({ phase: 'up', pointers: [] })
+    }
+    return { full, twice, finger, end: (x = 200, y = 300) => twice.onEnd!(at(x, y), true) }
+  }
+
+  it('may land as far apart as a thumb does on a large display', () => {
+    const { twice } = plot()
+    expect(twice.maxDist as unknown).toBeGreaterThanOrEqual(40)
+  })
+
+  it('count after the chart was moved, but two short flicks are none', () => {
+    const { full, finger, end } = plot()
+    finger(true)
+    finger()
+    finger()
+    end()
+    expect(full).toHaveBeenCalledTimes(1)
+    finger()
+    finger(true)
+    end()
+    finger(true)
+    finger()
+    end()
+    expect(full).toHaveBeenCalledTimes(1)
+  })
+
+  it('count on a line drawn there and beneath the bars of the system, and are the chart\u2019s own on its prices and on a note', () => {
+    const { chart } = phone()
+    const price = chart.series.close[499]!
+    const y = chart.mainScale.toY(price)
+    const { full, end } = plot(chart)
+    chart.setDrawings([{ id: 'l', type: 'hline', points: [{ time: T0, price }] }])
+    expect(chart.hitTest(200, y).kind).toBe('drawing')
+    end(200, y)
+    expect(full).toHaveBeenCalledTimes(1)
+    expect(chart.hitTest(200, 4).kind).toBe('none')
+    end(200, 4)
+    expect(full).toHaveBeenCalledTimes(2)
+    expect(chart.hitTest(chart.plotWidth + 4, 300).kind).toBe('price-axis')
+    end(chart.plotWidth + 4, 300)
+    const hit = vi.spyOn(chart, 'hitTest').mockReturnValue({ kind: 'drawing', id: 'n', handle: -1 } as never)
+    vi.spyOn(chart, 'getDrawings').mockReturnValue([{ id: 'n', type: 'text', points: [] }])
+    end(200, y)
+    expect(full).toHaveBeenCalledTimes(2)
+    hit.mockRestore()
+  })
 })

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chartGesturePlan } from '../src/adapters/skia/oneGestures.ts'
 import { ChartEngine } from '../src/chart/chart.ts'
 import type { ChartOptions } from '../src/chart/types.ts'
 import { RecordingPainter } from '../src/render/recording.ts'
@@ -184,8 +185,176 @@ describe('the phone look', () => {
     expect(bands).toEqual([[y(1), y(-1)], [y(-3), chart.mainPane.bottom]])
   })
 
+  const hold = (chart: ChartEngine, x: number, y: number, to = y) => {
+    chart.handleGesture({ type: 'long-press', x, y })
+    if (to !== y) chart.handleGesture({ type: 'pointer-move', x, y: to, pointer: 'touch', time: (clock += 20) })
+    chart.handleGesture({ type: 'pointer-up', x, y: to, pointer: 'touch', time: (clock += 20) })
+  }
+
+  it('a finger that held the bars and was lifted leaves the price an order can have, where the crosshair says it', () => {
+    const { chart, paint, at } = phone()
+    const held = vi.fn()
+    chart.on({ onHold: held })
+    const y = chart.mainScale.toY(at(0.5)) + 0.4
+    hold(chart, 200, y - 80, y)
+    expect(held).toHaveBeenCalledTimes(1)
+    const got = held.mock.calls[0]![0]
+    expect(got.price).toBeCloseTo(Math.round(chart.mainScale.fromY(y) * 100) / 100, 6)
+    expect(paint().right).toContain(got.price.toFixed(2))
+    // bars that change the range under it leave the price it stands at
+    chart.updateBar({ time: T0 + 500 * 60, open: at(0), high: at(6), low: at(-6), close: at(0), volume: 1 })
+    expect(paint().right).toContain(got.price.toFixed(2))
+    chart.endHold()
+    expect(held).toHaveBeenLastCalledWith(null)
+    expect(paint().right).not.toContain(got.price.toFixed(2))
+  })
+
+  it('a tap or a pinch takes the held price away, and one on a study pane gives none', () => {
+    const { chart, paint } = phone()
+    const held = vi.fn()
+    chart.on({ onHold: held })
+    hold(chart, 200, 300)
+    press(chart, 100, 200)
+    expect(held).toHaveBeenLastCalledWith(null)
+    hold(chart, 200, 300)
+    chart.handleGesture({ type: 'pinch', phase: 'start', scale: 1, focalX: 200, focalY: 300 })
+    expect(held).toHaveBeenLastCalledWith(null)
+    chart.handleGesture({ type: 'pinch', phase: 'end', scale: 1, focalX: 200, focalY: 300 })
+    expect(held).toHaveBeenCalledTimes(4)
+    chart.addIndicator('rsi')
+    paint()
+    hold(chart, 200, chart.mainPane.bottom + 30)
+    expect(held).toHaveBeenCalledTimes(4)
+  })
+
+  it('two fingers measure from the close of one bar to that of the other, whichever came first', () => {
+    const { chart, paint } = phone()
+    const said = vi.fn()
+    chart.on({ onMeasure: said })
+    const [i, j] = [450, 485]
+    const f = (k: number) => ({ x: chart.timeScale.x(k), y: 300 })
+    chart.handleGesture({ type: 'measure', phase: 'start', a: f(j), b: f(i) })
+    const { close } = chart.series
+    const change = close[j]! - close[i]!
+    expect(said.mock.calls[0]![0]).toMatchObject({ bars: 35, seconds: 35 * 60 })
+    expect(said.mock.calls[0]![0].change).toBeCloseTo(change)
+    expect(paint().right).toEqual(expect.arrayContaining([`${change < 0 ? '−' : '+'}${Math.abs(change).toFixed(2)}`, '35m']))
+    const right = chart.timeScale.rightIndex
+    // what the same fingers do to other recognizers meanwhile is nothing
+    drag(chart, 200, 300, 400)
+    chart.handleGesture({ type: 'pinch', phase: 'change', scale: 3, focalX: 200, focalY: 300 })
+    expect(chart.timeScale.rightIndex).toBe(right)
+    chart.handleGesture({ type: 'measure', phase: 'change', a: f(j - 1), b: f(i) })
+    expect(said).toHaveBeenLastCalledWith(expect.objectContaining({ bars: 34 }))
+    chart.handleGesture({ type: 'measure', phase: 'end' })
+    expect(said).toHaveBeenLastCalledWith(null)
+    expect(paint().right).not.toContain('34m')
+  })
+
+  it('a point being drawn catches a high or low near the finger, tells it once, and is placed as it lifts', () => {
+    const { chart } = phone()
+    const caught = vi.fn()
+    chart.on({ onSnap: caught })
+    const x = chart.timeScale.x(470)
+    const high = chart.series.high[470]!
+    const y = chart.mainScale.toY(high) - 5
+    chart.setDrawingTool('hline')
+    chart.handleGesture({ type: 'pointer-down', x, y: y - 100, pointer: 'touch', time: 0 })
+    chart.handleGesture({ type: 'pointer-move', x, y: y - 1, pointer: 'touch', time: 10 })
+    expect(chart.getDrawings()).toEqual([])
+    chart.handleGesture({ type: 'pointer-move', x, y, pointer: 'touch', time: 20 })
+    chart.handleGesture({ type: 'pointer-up', x, y, pointer: 'touch', time: 30 })
+    expect(caught).toHaveBeenCalledTimes(1)
+    expect(chart.getDrawings()[0]!.points[0]!.price).toBe(high)
+  })
+
+  it('draws from point to point with one drag or two taps, and undo takes back the last point', () => {
+    const { chart } = phone()
+    chart.setDrawingTool('trend', true)
+    drag(chart, 100, 200, 300)
+    expect(chart.getDrawings()).toHaveLength(1)
+    press(chart, 120, 220)
+    expect(chart.getDrawings()).toHaveLength(1)
+    press(chart, 220, 260)
+    expect(chart.getDrawings()).toHaveLength(2)
+    chart.setDrawingTool('channel')
+    press(chart, 120, 220)
+    press(chart, 220, 260)
+    expect(chart.undo()).toBe(true)
+    press(chart, 200, 300)
+    press(chart, 200, 340)
+    const [a, b] = chart.getDrawings().at(-1)!.points
+    expect(chart.getDrawings()).toHaveLength(3)
+    expect(Math.round(chart.timeScale.x(chart.series.lowerBound(b!.time)) / 10) * 10).toBe(200)
+    expect(a!.time).toBeLessThan(b!.time)
+  })
+
+  it('takes a drawing’s handle from further off than a mouse does', () => {
+    const reach = (look?: 'phone') => {
+      const { chart } = phone({ look })
+      const x = chart.timeScale.x(470), y = 300
+      chart.addDrawing({ id: 'd', type: 'trend', points: [470, 490].map((i) => ({ time: chart.series.time[i]!, price: chart.mainScale.fromY(y) })) })
+      chart.select('d')
+      return chart.hitTest(x - 18, y - 18)
+    }
+    expect(reach('phone')).toMatchObject({ kind: 'drawing', handle: 0 })
+    expect(reach(undefined).kind).toBe('pane')
+  })
+
+  it('tells the price of an alert under the finger', () => {
+    const { chart, at } = phone()
+    const [shown, done] = [vi.fn(), vi.fn()]
+    chart.on({ onAlertDragPreview: shown, onAlertDrag: done })
+    chart.setAlerts([{ id: 'a', price: at(0.5) }])
+    const y = chart.mainScale.toY(at(0.5))
+    press(chart, 200, y)
+    drag(chart, 200, y, y + 40)
+    expect(shown.mock.lastCall).toEqual(done.mock.calls[0])
+  })
+
   it('is off unless asked for', () => {
     const chart = new ChartEngine({ interval: '1m' })
     expect(chart.phone).toBe(false)
+  })
+})
+
+describe('two fingers on the phone', () => {
+  type Batch = { phase: 'down' | 'move' | 'up'; pointers: { id: number; x: number; y: number }[] }
+  const fingers = () => {
+    const { chart } = phone()
+    let watch = (_: Batch): void => {}
+    const none = () => null
+    const G = { pan: (o: { manualActivation?: boolean; onPointers?(e: Batch): void }) => (o.manualActivation && (watch = o.onPointers!), null), pinch: none, tap: none, longPress: none, hover: none, simultaneous: none, exclusive: none }
+    chartGesturePlan(chart, G as never)
+    const said = vi.fn()
+    chart.on({ onMeasure: said })
+    const at = (dx = 0) => [{ id: 1, x: 100, y: 300 }, { id: 2, x: 200 + dx, y: 300 }]
+    return { said, tell: (phase: Batch['phase'], pointers: Batch['pointers']) => watch({ phase, pointers }), at }
+  }
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  it('held still they measure, and go on where they move', () => {
+    const { said, tell, at } = fingers()
+    tell('down', at().slice(0, 1))
+    tell('down', at())
+    tell('move', at(3))
+    vi.advanceTimersByTime(240)
+    expect(said).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(20)
+    expect(said).toHaveBeenCalledTimes(1)
+    tell('move', at(40))
+    expect(said).toHaveBeenCalledTimes(2)
+    tell('up', at().slice(0, 1))
+    expect(said).toHaveBeenLastCalledWith(null)
+  })
+
+  it('moving sooner they pinch, however long they stay', () => {
+    const { said, tell, at } = fingers()
+    tell('down', at())
+    tell('move', at(8))
+    vi.advanceTimersByTime(2000)
+    tell('move', at(9))
+    expect(said).not.toHaveBeenCalled()
   })
 })

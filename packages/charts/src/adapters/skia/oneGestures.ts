@@ -20,6 +20,11 @@ export interface OneGestureEvent {
   source: 'touch' | 'pointer' | 'wheel'
 }
 
+export interface OnePointerBatch {
+  phase: 'down' | 'move' | 'up' | 'cancel'
+  pointers: { id: number; x: number; y: number }[]
+}
+
 interface Handlers {
   onStart?(e: OneGestureEvent): void
   onChange?(e: OneGestureEvent): void
@@ -28,7 +33,7 @@ interface Handlers {
 
 /** The `Gestures` export of `one/gestures` (subset). */
 export interface OneGesturesLike<Plan = unknown> {
-  pan(o: Handlers & { maxPointers?: number; hitSlop?: { left?: number } }): Plan
+  pan(o: Handlers & { maxPointers?: number; hitSlop?: { left?: number }; manualActivation?: boolean; cancelsWhenOutside?: boolean; onPointers?(e: OnePointerBatch): void; onPointersBeforeStart?(e: OnePointerBatch): void }): Plan
   pinch(o: Handlers & { wheel?: boolean }): Plan
   tap(o: Handlers & { taps?: number }): Plan
   longPress(o: Handlers & { minDurationMs?: number }): Plan
@@ -37,7 +42,40 @@ export interface OneGesturesLike<Plan = unknown> {
   exclusive(...members: [Plan, ...Plan[]]): Plan
 }
 
+/** Two fingers that both stay put this long, within this many points, measure; any that move sooner pinch. */
+const STILL_MS = 250
+const STILL = 6
+
 const kind = (e: OneGestureEvent): PointerKind => (e.source === 'touch' ? 'touch' : 'mouse')
+
+/** Watches the fingers beside the recognizers, and never takes them. */
+function measuring(engine: ChartEngine): (e: OnePointerBatch) => void {
+  let from: OnePointerBatch['pointers'] = []
+  let now = from
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let on = false
+  const tell = (phase: 'start' | 'change') => engine.handleGesture({ type: 'measure', phase, a: now[0]!, b: now[1]! })
+  const stop = () => {
+    clearTimeout(timer)
+    timer = undefined
+    if (on) engine.handleGesture({ type: 'measure', phase: 'end' })
+    on = false
+  }
+  return ({ phase, pointers }) => {
+    if (phase !== 'move') stop()
+    if (phase === 'up' || phase === 'cancel' || pointers.length !== 2) return
+    now = [...pointers].sort((a, b) => a.id - b.id)
+    if (on) return tell('change')
+    if (phase === 'down') {
+      from = now
+      timer = setTimeout(() => {
+        timer = undefined
+        on = true
+        tell('start')
+      }, STILL_MS)
+    } else if (timer && now.some((p, i) => Math.hypot(p.x - from[i]!.x, p.y - from[i]!.y) > STILL)) stop()
+  }
+}
 
 /** `edge`: points at the left the chart leaves to the system's back swipe. `onPlotDoubleTap`: two taps on the bars, where the chart itself does nothing with them. */
 export function chartGesturePlan<Plan>(
@@ -110,5 +148,10 @@ export function chartGesturePlan<Plan>(
       engine.handleGesture({ type: 'pointer-leave' })
     }
   })
+  if (engine.phone) {
+    const watch = measuring(engine)
+    const fingers = G.pan({ manualActivation: true, cancelsWhenOutside: false, onPointers: watch, onPointersBeforeStart: watch })
+    return G.simultaneous(pan, pinch, G.exclusive(doubleTap, tap), longPress, hover, fingers)
+  }
   return G.simultaneous(pan, pinch, G.exclusive(doubleTap, tap), longPress, hover)
 }

@@ -113,6 +113,10 @@ share the bottom of the plot, two at a time.
 |---|---|
 | `PositionLine.words`, `OrderLine.words/name/tone/draft`, `AlertLine.reached` | what the tags say and how they look |
 | `onTap(tap)`, `selectLine(id)`, `onLineSelect(id)` | a tag, line or legend name was tapped; the line in hand has a handle, and only it can be dragged |
+| `onHold({x, y, price, time})`, `endHold()` | a finger held the bars and was lifted: the crosshair stays at a price an order can have until it is tapped away |
+| `onMeasure({change, percent, seconds, bars})` | two fingers held still for 0.25 s measure from close to close until one is lifted (`measure` gestures) |
+| `onOrderDragPreview`, `onAlertDragPreview`, `onSnap()` | the price under the finger; a point being drawn caught a bar's high or low |
+| `setWaiting(ids)`, `canUndo` | a small clock beside drawings not saved yet; `undo()` takes back one point of a half-placed drawing at a time |
 | `setTitled`, `setLegendTag`, `setTagScale(1..1.3)`, `setMotion(on)`, `showLines(on)` | symbol and interval in the legend, its outlined tag, larger tags, no movement, lines away |
 | `followRows({prices, rowHeight, offset})`, `onRowsDrag(dy)`, `onRowsDragEnd(velocity)` | heights follow a table's rows (an option chain's strikes): no price axis or study panes, and a vertical drag is the table's |
 | `setZones([{from?, to?, color}])`, `setLevels([{price, text, color, dash?}])` | bands and marks behind the bars |

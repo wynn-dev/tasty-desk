@@ -32,14 +32,14 @@ import {
 } from '../core/time.ts'
 import { placeTags } from '../core/priceTags.ts'
 import { Kinetic, NARROW_PLOT, TimeScale } from '../core/timeScale.ts'
-import { applyHandle, type DrawingCoords, HIT_BODY, HIT_NONE, hitTestDrawing, labelBox, renderDrawing } from '../drawings/tools.ts'
+import { applyHandle, type DrawingCoords, formatSpan, handlePositions, HIT_BODY, HIT_NONE, hitTestDrawing, labelBox, renderDrawing } from '../drawings/tools.ts'
 import { type Drawing, type DrawingPoint, type DrawingType, isDrawing, POINT_COUNT } from '../drawings/types.ts'
 import type { Cursor, GestureEvent } from '../input/gestures.ts'
 import { getIndicator, type IndicatorConfig, IndicatorInstance, type OutputStyleOverride } from '../indicators/registry.ts'
 import type { Params } from '../indicators/types.ts'
 import { crispLine, DASHED, DOTTED, type Painter, SOLID } from '../render/painter.ts'
 import { darkTheme, type ChartTheme } from '../render/theme.ts'
-import { boxAt, type LegendItem, paintLegend, paintLines, paintPrices, PHONE, type PhoneBox, type PhoneLine, type PhonePlace, settle } from './phoneLook.ts'
+import { boxAt, type LegendItem, paintClock, paintLegend, paintLines, paintMeasure, paintPrices, PHONE, type PhoneBox, type PhoneLine, type PhonePlace, settle } from './phoneLook.ts'
 import {
   drawArea,
   drawBaseline,
@@ -56,6 +56,7 @@ import {
   type AlertLine,
   type ChartCallbacks,
   type ChartInsets,
+  type ChartMeasure,
   type ChartOptions,
   type ChartState,
   type ChartTap,
@@ -121,7 +122,8 @@ type DragState =
   /** pressed on a ×: it cancels when let go there, with the same orders still at that spot */
   | { kind: 'order-cancel'; ids: string[] }
   | { kind: 'drawing'; id: string; handle: number; startIndex: number; startPrice: number; orig: DrawingPoint[]; moved: boolean }
-  | { kind: 'create'; downX: number; downY: number; moved: boolean }
+  /** `place`: a finger only aims, and what is under the crosshair is placed as it lifts */
+  | { kind: 'create'; downX: number; downY: number; moved: boolean; place: boolean }
   | { kind: 'touch-crosshair'; moved: boolean }
 
 interface Creating {
@@ -169,6 +171,7 @@ const LONGEST_MONTH = 31 * 86400
 const timeTicks = new Int32Array(96)
 const timeTickX = new Float64Array(96)
 const range = new Int32Array(2)
+const handles = new Float64Array(8)
 const OHLC_KEYS = ['O ', 'H ', 'L ', 'C ']
 
 export class ChartEngine {
@@ -245,6 +248,13 @@ export class ChartEngine {
   private priceBoxes: PhoneBox[] = []
   private legendBoxes: PhoneBox[] = []
   private frameAt = 0
+  /** Lifted: the crosshair stays with this price and bar, whatever moves under it. */
+  private held: { price: number; time: number } | null = null
+  /** The bars two fingers hold, the earlier one first. */
+  private measured: { a: number; b: number } | null = null
+  /** The high or low a point being drawn is at, so that it is told once. */
+  private caught: string | null = null
+  private waiting: ReadonlySet<string> = new Set()
 
   /** The rows whose heights the prices stand at, and the range there was before. */
   private rows: (FollowedRows & { min: number; max: number }) | null = null
@@ -699,13 +709,22 @@ export class ChartEngine {
    * nothing to take back. Orders and their lines are never part of it.
    */
   undo(): boolean {
-    // half placed: the points so far go, the tool stays
+    // half placed: the points so far go (on a phone the last one), the tool stays
     if (this.creating) {
-      this.creating = null
+      const { drawing: d, next } = this.creating
+      if (this.phone && next > 1) {
+        this.creating.next--
+        for (let k = next - 1; k < d.points.length; k++) d.points[k] = { ...d.points[next - 2]! }
+      } else this.creating = null
       this.invalidate(LAYER_OVERLAY)
       return true
     }
     return this.retrace(this.done, this.undone, 'after', 'before')
+  }
+
+  /** There is something undo() may take back. */
+  get canUndo(): boolean {
+    return !!this.creating || this.done.length > 0
   }
 
   redo(): boolean {
@@ -751,9 +770,19 @@ export class ChartEngine {
     this.tool = tool
     this.toolSticky = sticky
     this.creating = null
-    if (tool) this.select(null)
+    if (tool) {
+      this.select(null)
+      this.endHold()
+    }
     this.cursor = 'crosshair'
     this.invalidate(LAYER_OVERLAY | LAYER_MAIN)
+  }
+
+  /** Phone look: these drawings wear a small clock: they are not saved everywhere yet. */
+  setWaiting(ids: ReadonlySet<string>): void {
+    if (ids.size === this.waiting.size && [...ids].every((id) => this.waiting.has(id))) return
+    this.waiting = ids
+    this.invalidate(LAYER_MAIN)
   }
 
   get drawingTool(): DrawingType | null {
@@ -1604,6 +1633,7 @@ export class ChartEngine {
 
     // trading lines
     if (this.phone) {
+      if (this.waiting.size) this.paintWaiting(p, active)
       const own = this.phoneLines().filter((l) => !this.isDragging(l.id))
       this.lineBoxes = paintLines(p, this.phonePlace(), own, this.tagScale)
       return
@@ -1983,7 +2013,7 @@ export class ChartEngine {
       }
       // price label
       if (cy === cy && this.phone) {
-        const text = this.formatAxis(pane, pane.scale.valueAt(cy))
+        const text = pane.main && pane.scale.mode !== 'percent' ? this.linePrice(this.held?.price ?? this.crossPrice()) : this.formatAxis(pane, pane.scale.valueAt(cy))
         const place = { ...this.phonePlace(), bottom: this.timeAxisY }
         paintPrices(p, place, [], { y: cy, text, fill: t.accent, ink: t.background, noteColor: t.text }, this.priceLabelYs, this.tagScale)
       } else if (cy === cy) this.axisTag(p, cy, this.formatAxis(pane, pane.scale.valueAt(cy)), t.labelBackground, t.labelText)
@@ -2001,6 +2031,7 @@ export class ChartEngine {
       }
     }
 
+    if (this.measured) this.paintMeasured(p, this.measured)
     if (this.phone) this.paintPhoneLegends(p, at?.idx)
     else this.paintLegends(p, at?.idx)
   }
@@ -2137,6 +2168,64 @@ export class ChartEngine {
     }
   }
 
+  /** Undefined where one of them has no bar. */
+  private measure({ a, b }: { a: number; b: number }): ChartMeasure | undefined {
+    const { close, time, length } = this.series
+    if (a < 0 || b >= length) return undefined
+    const change = close[b]! - close[a]!
+    return { change, percent: close[a] ? (change / Math.abs(close[a]!)) * 100 : 0, seconds: time[b]! - time[a]!, bars: b - a }
+  }
+
+  /** Beside the last handle of each drawing that waits. */
+  private paintWaiting(p: Painter, active: string | null): void {
+    const { top, bottom } = this.mainPane
+    for (const d of this.drawings) {
+      if (!this.waiting.has(d.id) || d.id === active || d.hidden) continue
+      const n = handlePositions(d, this.coords, handles)
+      const x = Math.min(handles[2 * n - 2]! + 16, this.plotWidth - 8), y = handles[2 * n - 1]! - 14
+      if (n && x > this.insets.left && y > top && y < bottom) paintClock(p, x, y, this.theme.text, this.theme.background)
+    }
+  }
+
+  private paintMeasured(p: Painter, m: { a: number; b: number }): void {
+    const t = this.theme
+    const is = this.measure(m)
+    if (!is) return
+    const up = is.change >= 0
+    const color = up ? t.up : t.down
+    const sign = up ? '+' : '−'
+    const at = (i: number) => ({ x: this.timeScale.x(i), y: this.mainScale.toY(this.series.close[i]!) })
+    const parts = [
+      { text: `${sign}${this.formatPrice(Math.abs(is.change))}`, color },
+      { text: `${sign}${Math.abs(is.percent).toFixed(2)}%`, color },
+      { text: formatSpan(is.seconds), color: t.textStrong }
+    ]
+    paintMeasure(p, this.phonePlace(), { a: at(m.a), b: at(m.b), parts, band: up ? t.profitFill : t.lossFill, color, panel: t.labelBackground }, this.tagScale)
+  }
+
+  /** Two fingers held still: from here the chart stands, and what lies between their bars is said. */
+  private onMeasure(e: Extract<GestureEvent, { type: 'measure' }>): void {
+    if (e.phase === 'end') {
+      if (!this.measured) return
+      this.measured = null
+      this.opts.onMeasure?.(null)
+      return this.invalidate(LAYER_OVERLAY)
+    }
+    if (!this.phone || !this.series.length) return
+    if (e.phase === 'start') {
+      this.kinetic.reset()
+      this.drag = null
+      this.creating = null
+      this.endHold()
+    } else if (!this.measured) return
+    const bar = (x: number) => Math.max(0, Math.min(this.series.length - 1, Math.round(this.timeScale.indexAt(Math.min(x, this.plotWidth)))))
+    const [a, b] = [bar(e.a.x), bar(e.b.x)].sort((x, y) => x - y) as [number, number]
+    if (this.measured?.a === a && this.measured.b === b) return
+    this.measured = { a, b }
+    this.opts.onMeasure?.(this.measure(this.measured)!)
+    this.invalidate(LAYER_OVERLAY)
+  }
+
   /** A finger lifted where it came down: the tag, name or line there does what it does. */
   private tapPhone(x: number, y: number): void {
     const slack = this.lineId ? 6 : 10
@@ -2188,7 +2277,7 @@ export class ChartEngine {
   /** The bar and height the crosshair is at: the pointer's own, else the one shared by another chart while its bar is in view (cy: NaN when its price is not). */
   private pointed(): { idx: number; cy: number; pane: Pane } | null {
     const ch = this.crosshair
-    if (ch.visible) return { idx: Math.round(this.timeScale.indexAt(ch.x)), cy: this.crosshairY(), pane: this.panes[ch.pane] ?? this.mainPane }
+    if (ch.visible) return { idx: this.held ? this.indexOf(this.held.time) : Math.round(this.timeScale.indexAt(ch.x)), cy: this.crosshairY(), pane: this.panes[ch.pane] ?? this.mainPane }
     if (!this.shared) return null
     const idx = this.sharedIndex(this.shared)
     const x = this.timeScale.x(idx)
@@ -2228,8 +2317,15 @@ export class ChartEngine {
     if (!this.crosshair.visible) this.invalidate(LAYER_OVERLAY)
   }
 
+  /** Phone look: the price the crosshair is drawn at: one an order can have, or where a point being drawn goes. */
+  private crossPrice(): number {
+    const { x, y } = this.crosshair
+    return this.drag?.kind === 'create' || this.drag?.kind === 'drawing' ? this.drawPoint(x, y).price : this.snapTick(this.mainScale.fromY(y))
+  }
+
   private crosshairY(): number {
     const ch = this.crosshair
+    if (this.phone && ch.pane === 0 && this.series.length) return this.mainScale.toY(this.held?.price ?? this.crossPrice())
     if (ch.pane !== 0 || this.magnet === 'off' || this.series.length === 0) return ch.y
     const idx = Math.round(this.timeScale.indexAt(ch.x))
     if (idx < 0 || idx >= this.series.length) return ch.y
@@ -2387,12 +2483,12 @@ export class ChartEngine {
   private drawingAt(x: number, y: number): { id: string; handle: number } | undefined {
     const sel = this.selectedId ? this.drawings.find((d) => d.id === this.selectedId) : undefined
     if (sel) {
-      const h = hitTestDrawing(sel, this.coords, x, y, true)
+      const h = this.phone ? hitTestDrawing(sel, this.coords, x, y, true, PHONE.line, PHONE.grip) : hitTestDrawing(sel, this.coords, x, y, true)
       if (h !== HIT_NONE) return { id: sel.id, handle: h }
     }
     for (let k = this.drawings.length - 1; k >= 0; k--) {
       const d = this.drawings[k]!
-      const h = hitTestDrawing(d, this.coords, x, y, d.id === this.selectedId)
+      const h = hitTestDrawing(d, this.coords, x, y, d.id === this.selectedId, this.phone ? PHONE.line : undefined)
       if (h !== HIT_NONE) return { id: d.id, handle: h }
     }
     return undefined
@@ -2541,6 +2637,37 @@ export class ChartEngine {
     return { time, price }
   }
 
+  /** Where a point being drawn goes. A finger covers what it aims at: near a bar's high or low it takes that. */
+  private drawPoint(x: number, y: number): DrawingPoint {
+    return this.phone ? this.catchAt(x, y).point : this.pointAt(x, y)
+  }
+
+  private catchAt(x: number, y: number): { point: DrawingPoint; at: string | null } {
+    const point = this.pointAt(x, y, 'off')
+    const i = Math.round(this.timeScale.indexAt(x))
+    if (i >= 0 && i < this.series.length) {
+      const d = this.display
+      const off = (v: number) => Math.abs(this.mainScale.toY(v) - y)
+      const [high, low] = [d.high[i]!, d.low[i]!]
+      const price = off(high) <= off(low) ? high : low
+      if (off(price) <= PHONE.snap) return { point: { ...point, price }, at: `${i} ${price}` }
+    }
+    return { point: { ...point, price: this.snapTick(point.price) }, at: null }
+  }
+
+  private tellCatch(x: number, y: number): void {
+    if (!this.phone) return
+    const { at } = this.catchAt(x, y)
+    if (at && at !== this.caught) this.opts.onSnap?.()
+    this.caught = at
+  }
+
+  /** Phone look: the crosshair a hold left goes. */
+  endHold(): void {
+    this.touchCrosshair = false
+    this.setCrosshair(0, 0, false)
+  }
+
   private snapTick(price: number): number {
     if (this.priceSnap) return this.priceSnap(price)
     const t = this.tickSize
@@ -2549,6 +2676,10 @@ export class ChartEngine {
 
   private setCrosshair(x: number, y: number, visible: boolean): void {
     const ch = this.crosshair
+    if (this.held) {
+      this.held = null
+      this.opts.onHold?.(null)
+    }
     if (!visible && !ch.visible) return
     ch.visible = visible
     ch.x = x
@@ -2619,7 +2750,11 @@ export class ChartEngine {
     // Hit testing and coordinates need the current layout, even if no frame ran since the
     // last data change (a host that paints lazily, or a window the OS is not painting).
     if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
+    // the two fingers on it are no pinch, drag or press
+    if (this.measured && e.type !== 'measure') return
     switch (e.type) {
+      case 'measure':
+        return this.onMeasure(e)
       case 'pointer-down':
         return this.onDown(e.x, e.y, e.pointer, e.time, e.button ?? 0)
       case 'pointer-move':
@@ -2640,6 +2775,11 @@ export class ChartEngine {
       case 'pinch':
         return this.onPinch(e.phase, e.scale, e.focalX)
       case 'long-press':
+        // with a tool in hand it aims: the point is placed as the finger lifts
+        if (this.phone && this.tool) {
+          if (!this.drag) this.onDown(e.x, e.y, 'touch', 0, 0)
+          return
+        }
         // touch: long-press shows a crosshair that then follows the finger; a tap hides it
         if (!this.drag || this.drag.kind === 'line-touch' || (this.drag.kind === 'pan' && !this.drag.moved)) {
           this.drag = { kind: 'touch-crosshair', moved: true }
@@ -2656,10 +2796,13 @@ export class ChartEngine {
     this.kinetic.reset()
     if (button !== 0) return
     // the finger whose long press shows the crosshair has started to move: it keeps the crosshair
-    if (pointer === 'touch' && this.drag?.kind === 'touch-crosshair') return
+    if (pointer === 'touch' && (this.drag?.kind === 'touch-crosshair' || (this.phone && this.drag?.kind === 'create'))) return
     if (this.tool && y < this.timeAxisY && x < this.plotWidth && this.paneAt(y) === 0) {
-      this.drag = { kind: 'create', downX: x, downY: y, moved: false }
-      this.createDown(x, y)
+      const place = this.phone && (!!this.creating || POINT_COUNT[this.tool] === 1 || this.tool === 'long' || this.tool === 'short')
+      this.drag = { kind: 'create', downX: x, downY: y, moved: false, place }
+      if (place) this.createMove(x, y)
+      else this.createDown(x, y)
+      if (this.phone) this.setCrosshair(x, y, true)
       return
     }
     let hit = this.hitTest(x, y)
@@ -2811,7 +2954,8 @@ export class ChartEngine {
         if (!d.moved && Math.abs(y - d.startY) < 2) return
         d.moved = true
         d.price = this.snapTick(this.mainScale.fromY(y - d.grab))
-        if (!d.alert) this.opts.onOrderDragPreview?.(d.id, d.price)
+        if (d.alert) this.opts.onAlertDragPreview?.(d.id, d.price)
+        else this.opts.onOrderDragPreview?.(d.id, d.price)
         this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
         return
       }
@@ -2820,8 +2964,10 @@ export class ChartEngine {
         if (!dr) return
         if (!d.moved) this.invalidate(LAYER_MAIN)
         d.moved = true
-        if (d.handle >= 0) applyHandle(dr, d.handle, this.pointAt(x, y))
-        else {
+        if (d.handle >= 0) {
+          this.tellCatch(x, y)
+          applyHandle(dr, d.handle, this.drawPoint(x, y))
+        } else {
           const di = Math.round(this.timeScale.indexAt(x)) - d.startIndex
           const dp = this.mainScale.fromY(y) - d.startPrice
           for (let k = 0; k < dr.points.length; k++) {
@@ -2830,7 +2976,7 @@ export class ChartEngine {
             dr.points[k]!.price = o.price + dp
           }
         }
-        this.setCrosshair(x, y, pointer === 'mouse')
+        this.setCrosshair(x, y, pointer === 'mouse' || (this.phone && d.handle >= 0))
         this.invalidate(LAYER_OVERLAY)
         return
       }
@@ -2870,6 +3016,10 @@ export class ChartEngine {
         if (!d.moved) {
           this.touchCrosshair = false
           this.setCrosshair(0, 0, false)
+        } else if (this.phone && this.crosshair.pane === 0 && this.series.length) {
+          const hold = { price: this.crossPrice(), time: this.timeAt(Math.round(this.timeScale.indexAt(this.crosshair.x))) }
+          this.held = hold
+          this.opts.onHold?.({ x: this.crosshair.x, y: this.crosshair.y, ...hold })
         }
         return
       case 'order':
@@ -2892,9 +3042,12 @@ export class ChartEngine {
       case 'drawing':
         this.cursor = 'crosshair'
         this.endDrawingDrag(d)
+        if (this.phone) this.setCrosshair(0, 0, false)
         return
       case 'create':
-        this.createUp(x, y, d.moved)
+        if (d.place) this.createDown(x, y)
+        else this.createUp(x, y, d.moved)
+        if (this.phone) this.setCrosshair(0, 0, false)
         return
       case 'price-axis':
         // a line's price, or the tag of one out of view, stands over the axis
@@ -2971,6 +3124,7 @@ export class ChartEngine {
       this.kinetic.reset()
       this.pinchPrev = 1
       this.pinchFocalX = focalX
+      if (this.phone) this.endHold()
       if (this.drag?.kind === 'pan' || this.drag?.kind === 'line-touch' || this.drag?.kind === 'order-cancel') this.drag = null
       return
     }
@@ -3009,7 +3163,7 @@ export class ChartEngine {
 
   private createDown(x: number, y: number): void {
     const tool = this.tool!
-    const pt = this.pointAt(x, y)
+    const pt = this.drawPoint(x, y)
     if (!this.creating) {
       const count = POINT_COUNT[tool]
       const d: Drawing = { id: newId('d'), type: tool, points: [] }
@@ -3044,8 +3198,9 @@ export class ChartEngine {
 
   private createMove(x: number, y: number): void {
     const c = this.creating
+    this.tellCatch(x, y)
     if (!c) return
-    const pt = this.pointAt(x, y)
+    const pt = this.drawPoint(x, y)
     for (let k = c.next; k < c.drawing.points.length; k++) c.drawing.points[k] = { ...pt }
     this.invalidate(LAYER_OVERLAY)
   }
@@ -3054,7 +3209,7 @@ export class ChartEngine {
     const c = this.creating
     if (!c) return
     if (moved) {
-      c.drawing.points[c.next] = this.pointAt(x, y)
+      c.drawing.points[c.next] = this.drawPoint(x, y)
       this.advance()
     }
   }

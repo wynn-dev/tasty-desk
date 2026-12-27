@@ -108,16 +108,15 @@ function signed(v: number, fmt: (p: number) => string): string {
   return v >= 0 ? `+${fmt(v)}` : `−${fmt(-v)}`
 }
 
-export function formatBarsSpan(bars: number, seconds: number): string {
-  const n = Math.round(bars)
+export function formatSpan(seconds: number): string {
   const s = Math.abs(seconds)
-  let t: string
-  if (s >= 86400 * 2) t = `${Math.round(s / 86400)}d`
-  else if (s >= 3600) t = `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`
-  else if (s >= 60) t = `${Math.round(s / 60)}m`
-  else t = `${Math.round(s)}s`
-  return `${n} bars, ${t}`
+  if (s >= 86400 * 2) return `${Math.round(s / 86400)}d`
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`
+  if (s >= 60) return `${Math.round(s / 60)}m`
+  return `${Math.round(s)}s`
 }
+
+export const formatBarsSpan = (bars: number, seconds: number): string => `${Math.round(bars)} bars, ${formatSpan(seconds)}`
 
 function levelsOf(d: Drawing): number[] {
   return d.style?.levels ?? (d.type === 'fib-extension' ? FIB_EXTENSION_LEVELS : FIB_RETRACEMENT_LEVELS)
@@ -194,12 +193,17 @@ export function applyHandle(d: Drawing, k: number, pt: DrawingPoint): void {
 // ---------------------------------------------------------------------------
 // Hit testing
 
-/** Returns a handle index, HIT_BODY, or HIT_NONE. Handles only count when `selected`. */
-export function hitTestDrawing(d: Drawing, c: DrawingCoords, x: number, y: number, selected: boolean, tol = 5): number {
+/** Returns a handle index, HIT_BODY, or HIT_NONE. Handles only count when `selected`. `tol`, `grip`: how far off its lines and handles still counts. */
+export function hitTestDrawing(d: Drawing, c: DrawingCoords, x: number, y: number, selected: boolean, tol = 5, grip = HANDLE + 3): number {
   if (d.hidden) return HIT_NONE
   if (selected) {
     const n = handlePositions(d, c, scratch)
-    for (let k = 0; k < n; k++) if (Math.abs(scratch[2 * k]! - x) <= HANDLE + 3 && Math.abs(scratch[2 * k + 1]! - y) <= HANDLE + 3) return k
+    let best = HIT_NONE, far = grip
+    for (let k = 0; k < n; k++) {
+      const off = Math.max(Math.abs(scratch[2 * k]! - x), Math.abs(scratch[2 * k + 1]! - y))
+      if (off < far || (off === far && best === HIT_NONE)) [best, far] = [k, off]
+    }
+    if (best !== HIT_NONE) return best
   }
   const p = d.points
   const x0 = c.x(p[0]!.time), y0 = c.y(p[0]!.price)

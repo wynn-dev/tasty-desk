@@ -125,6 +125,24 @@ export interface SharedCrosshair {
   price?: number
 }
 
+/** Phone look: where a finger that held the chart was lifted. The crosshair stands there until it is tapped away or moved. */
+export interface ChartHold {
+  x: number
+  y: number
+  /** One an order can have, and the one the crosshair is drawn at. */
+  price: number
+  time: number
+}
+
+/** Phone look: from the close of one bar to that of a later one. */
+export interface ChartMeasure {
+  change: number
+  /** Of the first close. */
+  percent: number
+  seconds: number
+  bars: number
+}
+
 export interface ChartCallbacks {
   /** The host should schedule a frame (rAF / One signal). */
   onRequestRender?(): void
@@ -139,6 +157,8 @@ export interface ChartCallbacks {
   /** The × was pressed and let go: every order whose × is at that spot, topmost first. With more than one, ask which. */
   onOrderCancel?(ids: string[]): void
   onAlertDrag?(id: string, price: number): void
+  /** Live preview while dragging. */
+  onAlertDragPreview?(id: string, price: number): void
   onDrawingsChange?(drawings: Drawing[]): void
   onDrawingDoubleClick?(id: string): void
   onSelectionChange?(drawingId: string | null): void
@@ -152,6 +172,12 @@ export interface ChartCallbacks {
   onTap?(tap: ChartTap): void
   /** Phone look: the line in hand changed. It shows a handle, and only it can be dragged. */
   onLineSelect?(id: string | null): void
+  /** Phone look: a finger held the bars and was lifted; null once the crosshair moves on or goes. endHold() takes it away. */
+  onHold?(hold: ChartHold | null): void
+  /** Phone look: two fingers held still measure between their bars, until one is lifted (null). */
+  onMeasure?(measure: ChartMeasure | null): void
+  /** Phone look: a point being drawn or dragged caught a bar's high or low. */
+  onSnap?(): void
   /** While rows are followed (followRows): a finger on the plot moved up or down by `dy` points, for the table to scroll by. */
   onRowsDrag?(dy: number): void
   /** It was lifted, at `velocity` points a second downwards. */

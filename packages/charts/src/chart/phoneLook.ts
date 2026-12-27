@@ -18,8 +18,11 @@ export const PHONE = {
   studies: 2,
   /** Points between two price labels, at least. */
   labels: 56,
-  /** A finger's reach round a tag or a handle. */
-  reach: 22
+  /** A finger's reach round a drawing's handle, and round its lines. */
+  grip: 22,
+  line: 12,
+  /** How near a bar's high or low takes a point being drawn. */
+  snap: 8
 } as const
 
 const FONT = 11.5
@@ -278,6 +281,74 @@ export function paintPrices(p: Painter, g: PhonePlace, lines: readonly PhoneLine
     }
   }
   return boxes
+}
+
+export interface PhoneMeasure {
+  /** The two bars and their closes, the earlier one first. */
+  a: { x: number; y: number }
+  b: { x: number; y: number }
+  parts: readonly { text: string; color: string }[]
+  band: string
+  color: string
+  panel: string
+}
+
+/** Two bars held by two fingers: what lies between them, and the words above it clear of the legend. */
+export function paintMeasure(p: Painter, g: PhonePlace, m: PhoneMeasure, scale: number): void {
+  p.setFillColor(m.band)
+  p.fillRect(m.a.x, g.top, m.b.x - m.a.x, g.bottom - g.top)
+  p.setStrokeColor(m.color)
+  p.setLineWidth(1)
+  p.setLineDash(SOLID)
+  p.beginPath()
+  for (const { x } of [m.a, m.b]) {
+    const cx = crispLine(x, 1, p.pixelRatio)
+    p.moveTo(cx, g.top)
+    p.lineTo(cx, g.bottom)
+  }
+  p.stroke()
+  for (const { x, y } of [m.a, m.b]) {
+    p.beginPath()
+    p.arc(x, y, 5, 0, Math.PI * 2)
+    p.setFillColor(g.ground)
+    p.fill()
+    p.beginPath()
+    p.arc(x, y, 3.5, 0, Math.PI * 2)
+    p.setFillColor(m.color)
+    p.fill()
+  }
+  p.setFont(13 * scale, 600)
+  const widths = m.parts.map((s) => p.measureText(s.text))
+  const h = 28 * scale
+  const w = widths.reduce((sum, v) => sum + v + 9, 15)
+  const x = Math.max(g.left + 8, Math.min(g.plotW - w - 4, (m.a.x + m.b.x - w) / 2))
+  const y = g.top + LEGEND_ROWS * LEGEND_ROW + 6
+  roundRect(p, x, y, w, h, h / 2)
+  p.setFillColor(m.panel)
+  p.fill()
+  let at = x + 12
+  m.parts.forEach(({ text, color }, i) => {
+    p.setFillColor(color)
+    p.fillText(text, at, y + h / 2, 'left', 'middle')
+    at += widths[i]! + 9
+  })
+}
+
+/** A small clock: the drawing beside it is not on the server yet. */
+export function paintClock(p: Painter, x: number, y: number, color: string, ground: string): void {
+  p.beginPath()
+  p.arc(x, y, 6, 0, Math.PI * 2)
+  p.setFillColor(ground)
+  p.fill()
+  p.setStrokeColor(color)
+  p.setLineWidth(1.2)
+  p.setLineDash(SOLID)
+  p.beginPath()
+  p.arc(x, y, 5, 0, Math.PI * 2)
+  p.moveTo(x, y - 3)
+  p.lineTo(x, y)
+  p.lineTo(x + 2.4, y + 1.2)
+  p.stroke()
 }
 
 export interface LegendItem {

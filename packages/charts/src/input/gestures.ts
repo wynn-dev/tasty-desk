@@ -25,6 +25,9 @@ export type GestureEvent =
   | ({ type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number; pinch?: boolean } & Modifiers)
   /** Two-finger pinch. `scale` is cumulative since 'start' (1 at start). */
   | { type: 'pinch'; phase: 'start' | 'change' | 'end'; scale: number; focalX: number; focalY: number }
+  /** Two fingers held still, and then wherever they move until one is lifted. */
+  | { type: 'measure'; phase: 'start' | 'change'; a: { x: number; y: number }; b: { x: number; y: number } }
+  | { type: 'measure'; phase: 'end' }
   | { type: 'long-press'; x: number; y: number }
   | { type: 'double-tap'; x: number; y: number }
 

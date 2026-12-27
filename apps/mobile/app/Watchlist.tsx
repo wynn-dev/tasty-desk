@@ -36,7 +36,7 @@ import { barText, pt, useTextScale } from '../lib/textScale'
 
 const FLASH_MS = 350
 
-export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: boolean; openTab?: CompactTab; testID?: string }) {
+export function Watchlist({ dense, openTab, onOpen, testID = 'watchlist' }: { dense?: boolean; openTab?: CompactTab; onOpen?: () => void; testID?: string }) {
   const lists = useStore(watchlists)
   const current = useStore(ui, (s) => s.watchlist)
   const selected = useStore(ui, (s) => s.symbol.symbol)
@@ -79,8 +79,9 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     (it: WatchItem) => {
       haptic.select()
       selectSymbol(instrumentOf(it), openTab)
+      onOpen?.()
     },
-    [openTab]
+    [openTab, onOpen]
   )
 
   const box = useRef<HTMLDivElement | null>(null)

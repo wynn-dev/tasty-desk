@@ -28,7 +28,7 @@ interface Handlers {
 
 /** The `Gestures` export of `one/gestures` (subset). */
 export interface OneGesturesLike<Plan = unknown> {
-  pan(o: Handlers & { maxPointers?: number }): Plan
+  pan(o: Handlers & { maxPointers?: number; hitSlop?: { left?: number } }): Plan
   pinch(o: Handlers & { wheel?: boolean }): Plan
   tap(o: Handlers & { taps?: number }): Plan
   longPress(o: Handlers & { minDurationMs?: number }): Plan
@@ -39,10 +39,12 @@ export interface OneGesturesLike<Plan = unknown> {
 
 const kind = (e: OneGestureEvent): PointerKind => (e.source === 'touch' ? 'touch' : 'mouse')
 
-export function chartGesturePlan<Plan>(engine: ChartEngine, G: OneGesturesLike<Plan>, now: () => number = () => performance.now()): Plan {
+/** `edge`: points at the left the chart leaves to the system's back swipe. */
+export function chartGesturePlan<Plan>(engine: ChartEngine, G: OneGesturesLike<Plan>, now: () => number = () => performance.now(), edge = 0): Plan {
   let panning = false
   const pan = G.pan({
     maxPointers: 1,
+    ...(edge ? { hitSlop: { left: -edge } } : null),
     onStart(e) {
       panning = true
       const pointer = kind(e)

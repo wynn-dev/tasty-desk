@@ -105,8 +105,23 @@ const NEW_NOTE = 'Note'
 
 const savedInterval = (symbol: string) => (chartPrefs(symbol).interval as IntervalId | undefined) ?? '5m'
 
-/** `space`: full screen, where the panel itself goes round the housing. `corner`: only its first rows do, beside the rest of one. */
-export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compact?: boolean; space?: Space; corner?: Size; testID?: string }) {
+/** What a screen that draws its own controls round a bare chart can do with it. */
+export interface ChartControls {
+  title: string
+  interval: string
+  intervals: readonly string[]
+  setInterval(id: string): void
+  seriesType: SeriesType
+  seriesTypes: readonly { id: SeriesType; label: string }[]
+  setSeriesType(type: SeriesType): void
+  drawing: boolean
+  openIndicators(): void
+  /** choose a drawing tool, or put the one in hand away */
+  draw(): void
+}
+
+/** `bare`: nothing but the plot, clear of `bottom`; the caller draws the controls. `space`: full screen, where the panel itself goes round the housing. `corner`: only its first rows do, beside the rest of one. */
+export function ChartPanel({ compact, space, corner, bare, testID = 'chart' }: { compact?: boolean; space?: Space; corner?: Size; bare?: { bottom: number; top: number; children: (c: ChartControls) => ReactNode }; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
   const title = nameOf(symbol.symbol, symbol.instrumentType)
   const still = useStore(noCanvas)
@@ -169,8 +184,8 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     }
   }, [surface])
   useEffect(() => {
-    if (size.h) engine.setLegend(legendFits(size.w, size.h) ? 'always' : 'crosshair')
-  }, [engine, size])
+    if (size.h) engine.setLegend(!bare && legendFits(size.w, size.h) ? 'always' : 'crosshair')
+  }, [engine, size, !!bare])
 
   // what the engine reports. It adds up every callback it is given, so it gets
   // these once and they go to this render's handlers
@@ -295,7 +310,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     }
   }, [engine, tool])
 
-  const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures), [engine]))
+  const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures, undefined, bare ? 16 : 0), [engine, !!bare]))
   useQuoteSubs([symbol.streamerSymbol])
 
   function setInterval(id: IntervalId) {
@@ -323,9 +338,26 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     </button>
   ))
 
+  const [, setSeries] = useState(0)
+  const controls: ChartControls = {
+    title,
+    interval,
+    intervals: INTERVALS.map((i) => i.id),
+    setInterval: (id) => setInterval(id as IntervalId),
+    seriesType: engine.getState().seriesType,
+    seriesTypes: SERIES_TYPES.map((id) => ({ id, label: SERIES_LABEL[id] })),
+    setSeriesType: (type) => {
+      engine.setSeriesType(type)
+      setSeries((n) => n + 1)
+    },
+    drawing: !!tool,
+    openIndicators: () => setSheet('ind'),
+    draw: () => (tool ? setTool(null) : setSheet('draw'))
+  }
+
   return (
     <div ref={panel} className="panel grow" data-testid={testID}>
-      <div className="col" style={{ flex: 'none', minHeight: Math.max(up, corner?.height ?? 0), backgroundColor: 'var(--panel)', ...beside(space?.tl, right) }}>
+      {bare ? null : <div className="col" style={{ flex: 'none', minHeight: Math.max(up, corner?.height ?? 0), backgroundColor: 'var(--panel)', ...beside(space?.tl, right) }}>
         <div className="paneHead" style={{ gap: 6 }}>
           <button
             type="button"
@@ -375,8 +407,8 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
           </UI.Scroll>
         ) : null}
         {statsUp ? <QuoteStats inst={symbol} /> : null}
-      </div>
-      <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+      </div>}
+      <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative', marginBottom: bare?.bottom ?? 0 }}>
         <div ref={gestures} data-testid="chart-plot" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, touchAction: 'none' }}>
           {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
             <UI.Canvas width={size.w} height={size.h} signals={[surface.signal]} draw={(ctx) => surface.draw(ctx as never, size.w, size.h)} />
@@ -422,10 +454,11 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
         <div className="col" style={{ flex: 'none', minHeight: Math.max(down, space.bottom), paddingBottom: down && !statsUp ? space.bottom : 0, boxSizing: 'border-box', backgroundColor: 'var(--panel)', ...beside(space.bl, space.br) }}>
           {down && !statsUp ? <QuoteStats inst={symbol} /> : null}
         </div>
-      ) : compact && fit.stats ? (
+      ) : compact && !bare && fit.stats ? (
         <QuoteStats inst={symbol} />
       ) : null}
 
+      {bare?.children(controls)}
       <PickSheet
         open={!!which}
         title="Which order?"

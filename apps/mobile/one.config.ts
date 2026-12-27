@@ -8,7 +8,10 @@ export default {
   web: { defaultRenderMode: 'spa' },
   app: {
     name: 'Tasty Desk',
-    scheme: 'tastydesk',
+    // the router moves to whatever link of `scheme` is opened, so only the test
+    // builds have one. A release registers tastydesk:// below, for
+    // lib/openedLink.ts alone: a link opened from outside never moves the app
+    ...(testHooks ? { scheme: 'tastydesk' } : {}),
     version: '0.2.8',
     icon: { source: './assets/icon.png', backgroundColor: '#0e0e0e' },
   },
@@ -35,6 +38,7 @@ export default {
         faceIdUsageDescription: 'Unlock Tasty Desk and confirm every order with Face ID.',
         diagnostics: testHooks,
         infoPlist: {
+          ...(testHooks ? {} : { CFBundleURLTypes: [{ CFBundleURLSchemes: ['tastydesk'] }] }),
           NSLocalNetworkUsageDescription: 'Connect to your Tasty Desk server on your home network or tailnet.',
         },
         appTransportSecurity: {

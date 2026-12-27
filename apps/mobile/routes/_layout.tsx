@@ -15,10 +15,11 @@ export default function Root() {
   const path = usePathname()
   const ran = useStore(fixtureRan)
   const test = TEST_HOOKS && (path === '/bench' || (path === '/fixture' && !ran))
-  return (
-    <>
-      {test ? null : <App />}
+  return test ? (
+    <Slot />
+  ) : (
+    <App>
       <Slot />
-    </>
+    </App>
   )
 }

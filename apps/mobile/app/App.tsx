@@ -1,5 +1,5 @@
 import './theme.css'
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { watchCache } from '../lib/cache'
 import { conn, start, watchAppState } from '../lib/conn'
 import { newInstall, setNewInstall } from '../lib/install'
@@ -16,14 +16,14 @@ import { ApprovalSheet, LockCover } from './Overlays'
 import { OrderSheets } from './OrderSheets'
 import { NewInstallNote, Pairing, TradeKeySetup } from './Pairing'
 import { useWindowShape } from './reserve'
-import { Shell } from './Shell'
 import { TextProbe } from './TextProbe'
 import { TEST_HOOKS } from '../lib/hooks'
 import { applyFixture } from '../lib/fixtures'
 import * as UI from 'one/ui'
 import { useDark } from './theme'
 
-export function App() {
+/** `children`: the desk, drawn once this iPhone is set up. */
+export function App({ children }: { children: ReactNode }) {
   const paired = useStore(conn, (c) => !!c.pairing)
   const tradeKey = useStore(conn, (c) => c.tradeKey)
   const isNew = useStore(newInstall)
@@ -58,7 +58,7 @@ export function App() {
           }}
         />
       ) : (
-        <Shell key={desk} />
+        <Fragment key={desk}>{children}</Fragment>
       )}
       {paired ? <OrderSheets /> : null}
       {paired ? <ApprovalSheet /> : null}

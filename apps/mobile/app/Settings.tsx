@@ -54,7 +54,7 @@ function Ask({ words, no, yes, testID, onNo, onYes }: { words: string[]; no: str
         <button type="button" className="btn" style={{ flex: 1, minHeight: 44 }} onClick={onNo} data-testid={`${testID}-keep`}>
           {no}
         </button>
-        <ActButton terms={words.join('\n')} sheets={1} className="btn btnDanger" style={{ flex: 1, minHeight: 44 }} onAct={onYes} data-testid={`${testID}-confirm`}>
+        <ActButton terms={words.join('\n')} className="btn btnDanger" style={{ flex: 1, minHeight: 44 }} onAct={onYes} data-testid={`${testID}-confirm`}>
           {yes}
         </ActButton>
       </div>

@@ -28,8 +28,6 @@ export function usePress(terms: string, on: boolean) {
 
 interface Props {
   terms: string
-  /** how many of the open sheets it stands on or under without being covered (`useVisible`) */
-  sheets?: number
   className: string
   style?: One.CSSProperties
   disabled?: boolean
@@ -39,8 +37,8 @@ interface Props {
   onAct: () => void
 }
 
-export function ActButton({ terms, sheets, onAct, style, ...button }: Props) {
-  const on = useVisible(sheets) && !button.disabled
+export function ActButton({ terms, onAct, style, ...button }: Props) {
+  const on = useVisible() && !button.disabled
   const { rule, ready } = usePress(terms, on)
   return (
     <button

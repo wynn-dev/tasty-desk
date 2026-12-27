@@ -21,12 +21,29 @@ export interface Answer {
 export const unseen = createStore<readonly Answer[]>([])
 /** The ticket is on the screen. */
 export const ticketShown = createStore(false)
-/** How many sheets are open: nobody reads what is under one. */
-export const covered = createStore(0)
-export function cover(): () => void {
-  covered.set((n) => n + 1)
-  return () => covered.set((n) => n - 1)
+/** A sheet that is open. Each has an object of its own, which says which one it is. */
+export interface OpenSheet {
+  /** the sheet it was opened from, if it stands in one */
+  from?: OpenSheet
+  /** it lies over every other, whichever was opened later */
+  over?: true
 }
+/** The open sheets, the top one last: nobody reads what is under another. */
+export const openSheets = createStore<readonly OpenSheet[]>([])
+const cameFrom = (s: OpenSheet, of: OpenSheet): boolean => !!s.from && (s.from === of || cameFrom(s.from, of))
+
+/** `sheet` is open. Returns what to do when it closes. */
+export function cover(sheet: OpenSheet = {}): () => void {
+  openSheets.set((l) => {
+    // React tells of a sheet before the one it was opened from, when both come at once
+    const above = sheet.over ? -1 : l.findIndex((s) => s.over || cameFrom(s, sheet))
+    return above < 0 ? [...l, sheet] : [...l.slice(0, above), sheet, ...l.slice(above)]
+  })
+  return () => openSheets.set((l) => l.filter((s) => s !== sheet))
+}
+
+/** Can what stands in `sheet`, or in none of them, be read as far as the open sheets go? */
+export const uncovered = (open: readonly OpenSheet[], sheet?: OpenSheet) => open[open.length - 1] === sheet
 
 /** On screen this long, it was seen: less can be the last moment of a screen being folded away. */
 export const SEEN_MS = 1000

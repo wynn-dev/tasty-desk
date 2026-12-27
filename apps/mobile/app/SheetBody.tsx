@@ -3,14 +3,15 @@
 // the housing or clock where the sheet, or the keyboard under it, reaches them.
 import { One, useKeyboardValues } from 'one'
 import * as UI from 'one/ui'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { cover } from '../lib/answers'
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { cover, type OpenSheet } from '../lib/answers'
 import { sheetFills, sheetRoom, sheetSpace } from '../lib/layout'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { windowShape } from './reserve'
 import { useSize } from './size'
 import { useDark } from './theme'
+import { InSheet } from './visible'
 
 /** a sheet's title is a heading, with a heading's margins */
 const PLAIN = { margin: 0, padding: 0, display: 'flex', alignItems: 'center' } as const
@@ -29,11 +30,13 @@ function useKeyboardHeight(): number {
   return up
 }
 
-/** `tall`: a TallSheet's, whose own parts take the room below; any other sheet is as tall as its content. `open`: a closed TallSheet can still have its body. */
-export function SheetBody({ testID, style, tall, open = true, children }: { testID?: string; style?: One.CSSProperties; tall?: boolean; open?: boolean; children: ReactNode }) {
+/** `tall`: a TallSheet's, whose own parts take the room below; any other sheet is as tall as its content. `open`: a closed TallSheet can still have its body. `sheet`: whoever asks about it from outside made it. */
+export function SheetBody({ testID, style, tall, open = true, sheet, children }: { testID?: string; style?: One.CSSProperties; tall?: boolean; open?: boolean; sheet?: OpenSheet; children: ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null)
   const { h } = useSize(ref)
-  useEffect(() => (open ? cover() : undefined), [open])
+  const from = useContext(InSheet)
+  const self = useMemo<OpenSheet>(() => sheet ?? { from }, [sheet, from])
+  useEffect(() => (open ? cover(self) : undefined), [open, self])
   const shape = useStore(windowShape)
   const keyboard = useKeyboardHeight()
   const clear = shape && h ? sheetSpace(shape, h, keyboard) : { left: 0, right: 0, deep: 0, foot: 0 }
@@ -52,7 +55,7 @@ export function SheetBody({ testID, style, tall, open = true, children }: { test
       : { paddingLeft: pad + clear.left, paddingRight: pad + clear.right, paddingBottom: pad + clear.foot }
   return (
     <div ref={ref} className={useDark() ? 'td sheetBody' : 'td td-light sheetBody'} style={{ ...style, ...own }} data-testid={testID}>
-      {children}
+      <InSheet.Provider value={self}>{children}</InSheet.Provider>
     </div>
   )
 }

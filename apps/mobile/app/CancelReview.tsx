@@ -21,6 +21,7 @@ import { IntentNotice } from './IntentNotice'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
 import { windowShape } from './reserve'
 import { SheetBody, SheetTitle } from './SheetBody'
+import { SaysOutcome } from './visible'
 
 export function CancelReview({ target }: { target: CancelTarget }) {
   const c = useStore(conn)
@@ -52,6 +53,7 @@ export function CancelReview({ target }: { target: CancelTarget }) {
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <SheetBody testID="cancel-review" style={{ padding: 16, gap: 12, maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
+            <SaysOutcome />
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <SheetTitle>{target.after ? 'Cancel again' : target.complexOrderId ? 'Cancel bracket' : 'Cancel order'}</SheetTitle>
               <EnvTag env={canSend(phase) || sending ? phase.intent.env : c.status?.env} />
@@ -69,7 +71,7 @@ export function CancelReview({ target }: { target: CancelTarget }) {
               <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} />
             ))}
             {gate.modifyReason ? <span className="bannerWarn">{gate.modifyReason}</span> : null}
-            {canSend(phase) || sending ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendCancel()} testID="cancel-send" sheets={1} text={cancelHeadline(phase.intent)} /> : null}
+            {canSend(phase) || sending ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendCancel()} testID="cancel-send" text={cancelHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="cancel-close">
                 {canSend(phase) || sending ? 'Do not cancel' : 'Close'}

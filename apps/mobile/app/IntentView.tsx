@@ -67,15 +67,13 @@ export function Warnings({ intent }: { intent: OrderIntent }) {
  * Face ID / Touch ID shows, and stands right under the review in the same
  * scroll area: whoever reaches it has the review in view or scrolled past it.
  * `text` replaces those words where the review itself already lists them.
- * `sheets`: 1 on a sheet of its own.
  */
-export function SendButton({ phase, canSend, onSend, testID, text, sheets }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string; text?: string; sheets?: number }) {
+export function SendButton({ phase, canSend, onSend, testID, text }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string; text?: string }) {
   const { label, intent } = phase
   const tone = !canSend ? 'sendOff' : label.startsWith('BUY') ? 'sendBuy' : label.startsWith('SELL') ? 'sendSell' : 'sendChange'
   return (
     <ActButton
       terms={`${intent.id} ${text ?? label}`}
-      sheets={sheets}
       data-testid={testID}
       className={`sendBtn ${tone}`}
       disabled={!canSend || phase.kind === 'sending'}

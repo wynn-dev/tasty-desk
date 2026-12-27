@@ -1,6 +1,6 @@
 // What became of an order stays in the app until it was seen, whatever takes the ticket off the screen.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SEEN_MS, answerSeen, goOn, inTicket, keepAnswer, showInTicket, ticketShown, unseen } from '../lib/answers'
+import { SEEN_MS, answerSeen, cover, goOn, inTicket, keepAnswer, openSheets, showInTicket, ticketShown, uncovered, unseen, type OpenSheet } from '../lib/answers'
 import type { Phase } from '../lib/ticketMachine'
 import { intentOf } from './intents'
 
@@ -77,5 +77,44 @@ describe('seen', () => {
     goOn(sent())
     expect(ids()).toEqual(['i0'])
     off()
+  })
+})
+
+describe('which open sheet can be read', () => {
+  const readable = (sheet?: OpenSheet) => uncovered(openSheets.get(), sheet)
+
+  it('the last one opened, and a screen only while none is', () => {
+    const ticket: OpenSheet = {}
+    const change: OpenSheet = {}
+    expect(readable()).toBe(true)
+    const closeTicket = cover(ticket)
+    expect([readable(), readable(ticket)]).toEqual([false, true])
+    const closeChange = cover(change)
+    expect([readable(ticket), readable(change)]).toEqual([false, true])
+    // the lower one goes first: the upper one stays as it was
+    closeTicket()
+    expect([readable(), readable(change)]).toEqual([false, true])
+    closeChange()
+    expect(readable()).toBe(true)
+  })
+
+  it('one opened from another is above it, whichever is told of first', () => {
+    const ticket: OpenSheet = {}
+    const account: OpenSheet = { from: ticket }
+    const warning: OpenSheet = { from: account }
+    const close = [cover(warning), cover(ticket), cover(account)]
+    expect(openSheets.get()).toEqual([ticket, account, warning])
+    close.forEach((c) => c())
+    expect(openSheets.get()).toEqual([])
+  })
+
+  it('an agent’s request lies over a sheet that opens after it', () => {
+    const request: OpenSheet = { over: true }
+    const ticket: OpenSheet = {}
+    const close = [cover(request), cover(ticket)]
+    expect([readable(ticket), readable(request)]).toEqual([false, true])
+    close[0]()
+    expect(readable(ticket)).toBe(true)
+    close[1]()
   })
 })

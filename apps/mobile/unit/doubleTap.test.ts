@@ -10,7 +10,9 @@ import { CancelReview } from '../app/CancelReview'
 import { ChangePrice } from '../app/ChangePrice'
 import { Settings } from '../app/Settings'
 import { Ticket } from '../app/Ticket'
-import { cover, covered } from '../lib/answers'
+import { SheetBody } from '../app/SheetBody'
+import { SaysOutcome, ScreenShown } from '../app/visible'
+import { cover, openSheets, unseen } from '../lib/answers'
 import { account, approvals } from '../lib/data'
 import { intents } from '../lib/intents'
 import { lock } from '../lib/lock'
@@ -139,7 +141,8 @@ beforeEach(() => {
   ticket.set({ ...emptyDraft(), quantity: 1, limit: 100, legs: [{ side: 'buy', ratio: 1, instrument: { symbol: 'AAPL', streamerSymbol: 'AAPL', instrumentType: 'Equity' } }] } as never)
   approvals.set([])
   intents.set([])
-  covered.set(0)
+  openSheets.set([])
+  unseen.set([])
   lock.set({ locked: false, prompting: false })
 })
 afterEach(async () => {
@@ -276,6 +279,78 @@ it('Send under a sheet that just closed, or on a phone just unlocked, is seen an
   await wait(1000)
   await tap('ticket-send')
   expect(did.sent).toEqual(['order'])
+})
+
+it('Send in the ticket’s own sheet works, and is off while another sheet lies over it, whichever React told of first', async () => {
+  const inSheet = (above: boolean) => createElement(SheetBody, { testID: 'ticket-sheet', children: [createElement(Ticket, { key: 'ticket' }), above ? createElement(SheetBody, { key: 'above', children: 'columns' }) : null] })
+  const redraw = (above: boolean) => act(async () => (screen as unknown as { update(e: ReactNode): void }).update(inSheet(above)))
+  await show(inSheet(false))
+  await tap('ticket-review')
+  await wait(2000)
+  expect(under('ticket-send').props.disabled).toBe(false)
+  await redraw(true)
+  await wait(2000)
+  await tap('ticket-send')
+  expect(did.sent).toEqual([])
+  await redraw(false)
+  await wait(1100)
+  await tap('ticket-send')
+  expect(did.sent).toEqual(['order'])
+  // both at once, as when the Duo is folded
+  await act(async () => screen!.unmount())
+  ticketPhase.set({ kind: 'reviewed', intent: intentOf({ id: 'order' }), label: 'BUY 1 AAPL order' } as Phase)
+  await show(inSheet(true))
+  await wait(2000)
+  await tap('ticket-send')
+  expect(did.sent).toEqual(['order'])
+})
+
+it('Send on a screen that is not the one shown is off, and is seen anew when it comes back', async () => {
+  const on = (shown: boolean) => createElement(ScreenShown.Provider, { value: shown }, createElement(Ticket, {}))
+  await show(on(true))
+  await tap('ticket-review')
+  await wait(2000)
+  const redraw = (shown: boolean) => act(async () => (screen as unknown as { update(e: ReactNode): void }).update(on(shown)))
+  await redraw(false)
+  await wait(2000)
+  await tap('ticket-send')
+  await redraw(true)
+  await wait(300)
+  await tap('ticket-send')
+  expect(did.sent).toEqual([])
+  await wait(1000)
+  await tap('ticket-send')
+  expect(did.sent).toEqual(['order'])
+})
+
+it('an agent request lies over a sheet that is opened later: that one sends nothing under it', async () => {
+  await show(createElement('div', {}, createElement(ApprovalSheet), createElement(CancelReview, { target: { accountNumber: 'SIM0001', orderId: '31' } as never })))
+  await act(async () => {
+    approvals.set([ask('a')])
+    cancelPhase.set({ kind: 'reviewed', intent: intentOf({ id: 'cancel', operation: 'cancel' }), label: 'CANCEL' } as Phase)
+  })
+  await wait(2000)
+  await tap('cancel-send')
+  expect(did.sent).toEqual([])
+  await tap('approval-approve')
+  await wait(1100)
+  expect(did.answered).toEqual(['a approved'])
+  await tap('cancel-send')
+  expect(did.sent).toEqual(['cancel'])
+})
+
+it('what the sheet of a change says counts as seen only while no other sheet is over it', async () => {
+  const failed = { words: 'BUY 1 AAPL', intent: intentOf({ id: 'change' }), notSent: 'refused', sheet: true } as const
+  unseen.set([failed])
+  const over = cover({ over: true })
+  await show(createElement(SheetBody, { children: createElement(SaysOutcome) }))
+  await wait(3000)
+  expect(unseen.get()).toEqual([failed])
+  await act(async () => over())
+  await wait(900)
+  expect(unseen.get()).toEqual([failed])
+  await wait(200)
+  expect(unseen.get()).toEqual([])
 })
 
 it('a finger that went down on Send in its first second does not send, however late it is lifted', async () => {

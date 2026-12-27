@@ -6,6 +6,7 @@
 import type { AgentApproval, OrderIntent } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
+import type { OpenSheet } from '../lib/answers'
 import { aside, setAside, toShow } from '../lib/approvals'
 import { conn } from '../lib/conn'
 import { approvals } from '../lib/data'
@@ -58,6 +59,7 @@ const ENVS: Record<string, ShownEnv> = { LIVE: 'production', SANDBOX: 'sandbox',
 
 function Approval({ a, more }: { a: AgentApproval; more: number }) {
   const answering = useRef(false)
+  const sheet = useRef<OpenSheet>({ over: true }).current
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(Date.now())
@@ -93,10 +95,10 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
       answering.current = false
     }
   }
-  // All that is answered here. This sheet lies over every other one.
+  // All that is answered here.
   const terms = [a.id, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
   // a tap beside it, or a swipe, rejects: that too takes a request that was seen
-  const { rule: dismiss, ready } = usePress(terms, useVisible(Infinity) && !busy)
+  const { rule: dismiss, ready } = usePress(terms, useVisible(sheet) && !busy)
   const dismissed = async () => {
     const at = performance.now()
     // it ends here, but counts from when the finger went down; not known: it does not count
@@ -111,7 +113,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void dismissed())}>
       <UI.Sheet.Viewport nativeSheet={hold}>
         <UI.Sheet.Popup>
-          <SheetBody testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
+          <SheetBody sheet={sheet} testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
             <div className="row" style={{ gap: 8 }}>
               <SheetTitle>
                 <span className="accent">Agent request</span>
@@ -138,10 +140,10 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{plainWords(error)}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <ActButton terms={terms} sheets={Infinity} className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onAct={() => void respond(false)} data-testid="approval-reject">
+              <ActButton terms={terms} className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onAct={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </ActButton>
-              <ActButton terms={terms} sheets={Infinity} className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onAct={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <ActButton terms={terms} className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onAct={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </ActButton>
             </div>

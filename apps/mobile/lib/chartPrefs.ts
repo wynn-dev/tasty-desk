@@ -30,6 +30,9 @@ function change(symbol: string, patch: ChartPrefs) {
   }, SAVE_MS)
 }
 
+/** Every chart as it first comes (the tests' reset, which clears the disk itself). */
+export const forgetLooks = () => known.clear()
+
 export const keepInterval = (symbol: string, interval: string) => change(symbol, { interval })
 
 export function keepLook(symbol: string, engine: ChartEngine) {

@@ -2,6 +2,7 @@
 // or from the hidden in-app control (one `open()` per test on iOS).
 import { occToStreamer } from '@tasty-desk/core/symbols'
 import { One } from 'one'
+import { forgetLooks } from './chartPrefs'
 import { conn, pair, setUpTradeKey, unpair } from './conn'
 import { TEST_HOOKS } from './hooks'
 import { setNewInstall } from './install'
@@ -41,6 +42,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     lock.set({ locked: false, prompting: false })
     await unpair()
     for (const k of One.Storage.getAllKeys()) if (k.startsWith(stored('td.'))) One.Storage.removeItem(k)
+    forgetLooks()
     sent.set([])
     portfolioToShow.set(null)
     // `fresh=1`: as if the app had just been installed

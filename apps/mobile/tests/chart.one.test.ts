@@ -63,6 +63,8 @@ test(
     await app.clock.advance(800)
     await app.getByTestId('ind-rsi').tap()
     await until(app, exists(app, 'ind-chip-rsi'), 'RSI on the chart')
+    // the row of chips goes along to it
+    await app.clock.advance(600)
     await app.getByTestId('ind-chip-rsi').tap()
     await until(app, exists(app, 'ind-settings'), 'its settings')
     await app.getByTestId('ind-remove').tap()

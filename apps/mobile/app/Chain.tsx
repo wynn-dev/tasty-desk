@@ -11,7 +11,7 @@ import { iOS } from 'one/ios'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { openFollowed, select, selection, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
 import { useBarTake } from '../lib/barTakes'
-import { CHAIN_ROW, chainText, chainWindow, chosenColumns, COLUMN_HEADS, fitColumns, openingOf, optionDecimals, putSide, windowIsOff, type ChainColumnsFit, type SideColumn } from '../lib/chain'
+import { CHAIN_ROW, chainText, chainWindow, chosenColumns, COLUMN_HEADS, fitColumns, HEAD, openingOf, optionDecimals, putSide, windowIsOff, type ChainColumnsFit, type SideColumn } from '../lib/chain'
 import { chains } from '../lib/chains'
 import { call, conn } from '../lib/conn'
 import { px } from '../lib/format'
@@ -225,7 +225,7 @@ function Heads({ fit, side, high, zoom, away, spotSym, onMoney }: { fit: ChainCo
     const quotes = cols.filter((c) => c.id === 'bid' || c.id === 'ask').reduce((n, c) => n + c.width * fit.zoom, 0)
     return cols.map((c) =>
       c.id === 'ask' ? null : (
-        <span key={c.id} className="chainHead" style={c.id === 'bid' ? { width: quotes } : { width: c.width * fit.zoom, textAlign: 'right', paddingRight: 6 * fit.zoom, boxSizing: 'border-box' }}>
+        <span key={c.id} className="chainHead" style={c.id === 'bid' ? { width: quotes } : { width: c.width * fit.zoom, textAlign: 'right', paddingRight: HEAD.pad * fit.zoom, boxSizing: 'border-box' }}>
           {c.id === 'bid' ? name : COLUMN_HEADS[c.id]}
         </span>
       )

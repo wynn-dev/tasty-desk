@@ -1,6 +1,7 @@
-import { DEFAULT_CHAIN_COLUMNS } from '@tasty-desk/core/options'
+import { CHAIN_COLUMNS, DEFAULT_CHAIN_COLUMNS } from '@tasty-desk/core/options'
 import type { ChainStrike, Quote } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
+import { ems } from '../lib/gridFit'
 import {
   cellText,
   centredOffset,
@@ -10,6 +11,8 @@ import {
   chosenColumns,
   count,
   expirationLine,
+  COLUMN_HEADS,
+  HEAD,
   fitColumns,
   headerStats,
   keptOffset,
@@ -149,6 +152,19 @@ describe('where the chain opens', () => {
 })
 
 describe('columns that suit the width', () => {
+  it('every column is as wide as what stands over it, at every width and text size', () => {
+    for (const { id } of CHAIN_COLUMNS) {
+      if (id === 'bid' || id === 'ask') continue
+      for (const text of [0.9, 1, 1.35, 2])
+        for (let w = 320; w < 1000; w += 7)
+          for (const others of [[], DEFAULT_CHAIN_COLUMNS]) {
+            const f = fitColumns([...chosenColumns(others).filter((c) => c !== id), id], w, 700, text)
+            const c = f.side.find((s) => s.id === id)
+            // the heading is drawn no larger than the rows
+            if (c) expect(c.width - HEAD.pad, `${id} in ${w} at ${text}`).toBeGreaterThanOrEqual(ems(COLUMN_HEADS[id]) * HEAD.size - 0.01)
+          }
+    }
+  })
   const ids = (w: number, max?: number) => fitColumns(chosenColumns(DEFAULT_CHAIN_COLUMNS), w, max).side.map((c) => c.id)
 
   it('keeps bid and ask on any phone and adds columns as it opens', () => {

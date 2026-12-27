@@ -17,7 +17,7 @@ import {
   type ExpirationView
 } from '@tasty-desk/core/options'
 import { decimalsIn } from '@tasty-desk/core/orders'
-import { gridZoom } from './gridFit'
+import { ems, gridZoom } from './gridFit'
 import type { ChainStrike, MarketMetrics, OptionChain, Quote, TickSize } from '@tasty-desk/core/types'
 
 // ------------------------------------------------------------------ rows
@@ -167,6 +167,27 @@ export function chosenColumns(saved: unknown): ChainColumnId[] {
 /** A tap in the picker: off, or on as the one chosen last. */
 export const toggleColumn = (chosen: readonly ChainColumnId[], id: ChainColumnId): ChainColumnId[] => (chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])
 
+/** Over a column of figures. Bid and ask are named by their side: "Calls", "Puts". */
+export const COLUMN_HEADS: Record<Exclude<ChainColumnId, 'bid' | 'ask'>, string> = {
+  oi: 'Interest',
+  volume: 'Volume',
+  rho: 'Rho',
+  vega: 'Vega',
+  theta: 'Theta',
+  gamma: 'Gamma',
+  itm: 'ITM',
+  extrinsic: 'Extrinsic',
+  iv: 'IV',
+  delta: 'Delta',
+  spread: 'Spread',
+  mid: 'Mid'
+}
+
+/** Points of a heading's type, and the room after it, at the standard size. */
+export const HEAD = { size: 12, pad: 6 }
+/** No column is narrower than what stands over it. */
+const HEAD_WIDTHS: ReadonlyMap<string, number> = new Map(Object.entries(COLUMN_HEADS).map(([id, head]) => [id, (ems(head) * HEAD.size + HEAD.pad) / TIGHT]))
+
 /** The chosen columns that fit a chain `points` wide at this text size, those chosen last first, stretched to fill it. */
 export function fitColumns(chosen: readonly ChainColumnId[], points: number, maxPrice = 0, text = 1, markWidth = 0, decimals = 2): ChainColumnsFit {
   // bid and ask always show, so they bound how far the chain can grow
@@ -175,7 +196,7 @@ export function fitColumns(chosen: readonly ChainColumnId[], points: number, max
   const width = points / zoom
   const strikeWidth = Math.max(markWidth, width >= 600 ? 76 : width >= 440 ? 64 : 58)
   const room = Math.max(0, (width - strikeWidth) / 2)
-  const every = (ids: readonly ChainColumnId[]) => visibleChainColumns(ids, Infinity, priceWidth(maxPrice, decimals))
+  const every = (ids: readonly ChainColumnId[]) => visibleChainColumns(ids, Infinity, priceWidth(maxPrice, decimals), HEAD_WIDTHS)
   let cols = every([])
   for (let n = 1; n <= chosen.length; n++) {
     const more = every(chosen.slice(-n))
@@ -189,22 +210,6 @@ export function fitColumns(chosen: readonly ChainColumnId[], points: number, max
 
 /** The put side: bid and ask as on the call side, next to the strikes, and the rest outwards in the calls' order. */
 export const putSide = (side: readonly SideColumn[]): SideColumn[] => [...side.filter((c) => isFixedColumn(c.id)), ...side.filter((c) => !isFixedColumn(c.id)).reverse()]
-
-/** Over a column of figures. Bid and ask are named by their side: "Calls", "Puts". */
-export const COLUMN_HEADS: Record<Exclude<ChainColumnId, 'bid' | 'ask'>, string> = {
-  oi: 'Interest',
-  volume: 'Volume',
-  rho: 'Rho',
-  vega: 'Vega',
-  theta: 'Theta',
-  gamma: 'Gamma',
-  itm: 'In money',
-  extrinsic: 'Extrinsic',
-  iv: 'IV',
-  delta: 'Delta',
-  spread: 'Spread',
-  mid: 'Mid'
-}
 
 // ------------------------------------------------------------------ cell text
 

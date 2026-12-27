@@ -13,8 +13,10 @@ import { applyFixture } from '../lib/fixtures'
 import { TEST_HOOKS } from '../lib/hooks'
 import { pathOf } from '../lib/nav'
 import { ui } from '../lib/state'
-import { fixtureRan } from '../lib/testing'
 import '../app/styles'
+
+/** One link is applied once, however often its route is drawn: a pairing code works a single time. */
+let last: { query: string; done: Promise<void> } | undefined
 
 export default function Fixture() {
   const p = useSearchParams()
@@ -22,17 +24,11 @@ export default function Fixture() {
   const [status, setStatus] = useState('running')
   useEffect(() => {
     if (!TEST_HOOKS) return
-    applyFixture(new URLSearchParams(query))
-      .then(() => setStatus('done'))
-      .catch((e) => setStatus(`error: ${(e as Error).message}`))
+    if (last?.query !== query) last = { query, done: applyFixture(new URLSearchParams(query)) }
+    last.done.then(() => setStatus('done')).catch((e) => setStatus(`error: ${(e as Error).message}`))
   }, [query])
-  const ran = status === 'done' && p.get('bare') !== '1'
-  useEffect(() => {
-    fixtureRan.set(ran)
-    return () => fixtureRan.set(false)
-  }, [ran])
   if (!TEST_HOOKS) return null
-  if (ran) return <Redirect href={pathOf(ui.get().tab)} />
+  if (status === 'done' && p.get('bare') !== '1') return <Redirect href={pathOf(ui.get().tab)} />
   return (
     <div className="td" style={{ padding: 40 }}>
       <button type="button" data-testid="fixture-status" className="btn">

@@ -174,7 +174,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `taps` | In the chain and in a long watchlist: a tap that stops a coasting list, or a finger that drifts, stages and picks nothing; a still tap does, and the list stays where it was. |
 | `chainOpen` | The chain opens at the money, is scrolled far away, and opens at the money again for another expiration. |
 | `readable` | In every pose of the Duo, on every tab, at 90%, 100%, 135% and 200% text: no text is cut, written over, or under the housing, the clock or the home indicator (`lib/audit.ts`). |
-| `layout` | Closed → tabs; flat → 3-pane desk; book → split row; tabletop → split column; iPhone → tabs. The staged order survives every change. |
+| `layout` | Closed and iPhone → one pane; flat → panes side by side; book → split row; tabletop → split column. The staged order and its open ticket survive every change. A total and a held future's figures stay, dimmed, once the server drops the phone. |
 
 **Run them with a test build.** A release-mode build cannot be driven: the runner needs One's diagnostics, and `TD_TEST_HOOKS=1` also compiles in the fixtures and the biometric stub.
 

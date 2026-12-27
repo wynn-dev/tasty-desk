@@ -200,6 +200,7 @@ private struct QuoteRow: View, Equatable {
 public struct WatchEditor: View {
   let rows: [WatchEntry]
   let histories: [WatchHistory]
+  let bottom: Double
   let selected: String
   let dark: Bool
   let scale: Double
@@ -290,6 +291,8 @@ public struct WatchEditor: View {
     }
     .onDisappear { minute = nil }
     .listStyle(.plain)
+    .contentMargins(.bottom, bottom, for: .scrollContent)
+    .contentMargins(.bottom, bottom, for: .scrollIndicators)
     .ignoresSafeArea(.container, edges: .horizontal)
     .scrollContentBackground(.hidden)
     .environment(\.editMode, .constant(editing ? .active : .inactive))

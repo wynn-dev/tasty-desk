@@ -22,7 +22,7 @@ import { useTextScale } from '../lib/textScale'
 import type { ScrollHandle } from './grid/openAt'
 import { ListSheet, ListTitle, listMenu, type ListSheetOf } from './ManageLists'
 import { useTitle } from './header'
-import { useRail } from './Page'
+import { usePaneInsets, useRail } from './Page'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
 import { SymbolSearch } from './SymbolSearch'
@@ -51,6 +51,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     () => setFailed(null)
   ))
   const box = useRef<HTMLDivElement | null>(null)
+  const { top, right, bottom, left } = usePaneInsets()
   const { w } = useSize(box)
   const text = useTextScale()
   const editing = edit && !locked && !!list?.items.length
@@ -58,7 +59,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     if (!editing) setEdit(false)
   }, [editing])
   // A pair of contracts must always be distinguishable between the handles.
-  const inSheet = editing && !!w && !editNames(list.items.map(i => i.symbol), EDIT.room(w, text) / text).fits
+  const inSheet = editing && !!w && !editNames(list.items.map(i => i.symbol), EDIT.room(w - left - right, text) / text).fits
   const stop = () => setEdit(false)
   const title = useTitle(list?.name ?? 'Lists')
   const rail = useRail()
@@ -76,6 +77,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       key={JSON.stringify([list.name, refused])}
       items={list.items}
       listName={list.name}
+      bottom={inSheet ? 0 : bottom}
       editing={editing}
       onSelect={(item) => {
         haptic.select()
@@ -91,13 +93,13 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       }}
     />
   ) : (
-    <div className="col grow" style={{ justifyContent: 'center', alignItems: 'center', gap: 12 }}>
+    <div className="col grow" style={{ justifyContent: 'center', alignItems: 'center', gap: 12, paddingBottom: bottom }}>
       <span className="section-head">No symbols yet</span>
       <button type="button" className="btn btnPrimary" disabled={!!locked} onClick={add}>Add</button>
     </div>
   )
   return (
-    <div ref={box} className="panel grow" data-testid={testID}>
+    <div ref={box} className="panel grow" data-testid={testID} style={{ paddingTop: top, paddingLeft: left, paddingRight: right, boxSizing: 'border-box' }}>
       {dense ? null : (
         <Stack.Screen options={{
           ...title,
@@ -125,6 +127,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
 interface RowProps {
   items: WatchItem[]
   listName?: string
+  bottom?: number
   onSelect: (item: WatchItem) => void
   editing?: boolean
   onRemove?: (symbol: string) => void
@@ -132,7 +135,7 @@ interface RowProps {
 }
 
 /** Shared by Lists and the pane beside the chart. */
-export function WatchRows({ items, listName, onSelect, editing = false, onRemove, onReorder }: RowProps) {
+export function WatchRows({ items, listName, bottom = 0, onSelect, editing = false, onRemove, onReorder }: RowProps) {
   const [bookmark] = useState(() => listName ? readJson<{ listName: string; first: string }>('td.listTop') : undefined)
   const selected = useStore(ui, s => s.symbol.symbol)
   const online = useStore(conn, c => c.state === 'ready')
@@ -172,6 +175,7 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
       style={{ flex: 1 }}
       rows={rows}
       histories={histories}
+      bottom={bottom}
       selected={selected}
       dark={useDark()}
       scale={useTextScale()}

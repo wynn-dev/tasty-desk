@@ -21,7 +21,7 @@ export function ChartScreen() {
               : []
         }}
       />
-      <Desk tab="chart" own={<Watchlist dense />} />
+      <Desk tab="chart" under own={<Watchlist dense />} />
     </>
   )
 }

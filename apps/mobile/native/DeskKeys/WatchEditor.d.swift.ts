@@ -7,4 +7,4 @@ export interface WatchEntry { symbol: string; label: string; name: string; detai
 
 export interface WatchHistory { start: number; line: number[]; gaps: number[]; }
 
-export declare function WatchEditor(props: { rows: WatchEntry[]; histories: WatchHistory[]; selected: string; dark: boolean; scale: number; editing: boolean; writable: boolean; onStep: () => void; first: string; onScroll: (value0: string) => void; onSelect: (value0: string) => void; onReorder: (value0: string, value1: string, value2: boolean) => void; onRemove: (value0: string) => void; style?: InlineStyle }): ReactElement
+export declare function WatchEditor(props: { rows: WatchEntry[]; histories: WatchHistory[]; bottom: number; selected: string; dark: boolean; scale: number; editing: boolean; writable: boolean; onStep: () => void; first: string; onScroll: (value0: string) => void; onSelect: (value0: string) => void; onReorder: (value0: string, value1: string, value2: boolean) => void; onRemove: (value0: string) => void; style?: InlineStyle }): ReactElement

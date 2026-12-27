@@ -7,5 +7,5 @@ import { Watchlist } from './Watchlist'
 
 export function ListsScreen() {
   const alone = chooseLayout(useWindowShape()).mode === 'compact'
-  return <Desk tab="lists" own={<Watchlist openTab={alone ? 'chart' : undefined} />} />
+  return <Desk tab="lists" under own={<Watchlist openTab={alone ? 'chart' : undefined} />} />
 }

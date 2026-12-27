@@ -1,9 +1,9 @@
 import type { ComponentProps } from 'react'
 import type { WatchEditor as NativeEditor } from '../native/DeskKeys/WatchEditor.d.swift'
 
-export function WatchEditor({ rows, editing, writable, onSelect, onReorder, onRemove }: ComponentProps<typeof NativeEditor>) {
+export function WatchEditor({ rows, bottom, editing, writable, onSelect, onReorder, onRemove }: ComponentProps<typeof NativeEditor>) {
   return (
-    <div className="col scroll" style={{ flex: 1 }}>
+    <div className="col scroll" style={{ flex: 1, paddingBottom: bottom }}>
       {rows.map((row, index) => (
         <div key={row.symbol} className="tr">
           <button className="sym grow" disabled={editing} onClick={() => onSelect(row.symbol)}>{row.name} {row.detail} {row.price} {row.percent}</button>

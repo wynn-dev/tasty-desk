@@ -80,20 +80,22 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 | Pose | Window | Layout |
 |---|---|---|
-| Closed (outer screen) | 466×678 pt, compact; status/camera island 84×174 pt at the top right | Tab bar: Watch · Chart · Chain · Trade · Account. The header stands beside the island and ends with it: status and Settings, the account, then the symbol (on Chart, the chart's own title). The first two are in the same place on every tab. |
-| Closed, on its side | 678×466 pt; the island at the top left or the bottom right | The same tabs. The header takes one or two lines, and the tab bar stops short of an island at the bottom. |
-| Open flat (inner screen) | 951×669 pt, regular; clock and camera at the top right | The desk: watchlist, chart, and ticket/chain/positions/orders, with two draggable splits. |
-| Open, upright | 669×951 pt; clock and camera 144×82 pt at the top right | The desk with two columns: the chart, and the rest behind tabs. |
-| Half open (book) | Two 455.5 pt segments around a 40 pt fold | Chart on one side; trading and the account on the other. Nothing sits under the fold. |
-| Half open, rotated (tabletop) | Segments stacked | Chart above the fold, ticket and chain below. |
-| iPhone 18 Pro | Compact | Tab bar |
-| iPad | Regular | The desk (2 or 3 columns by width) |
+| Closed (outer screen) | 466×678 pt, compact; clock and camera at the top right | One pane. iOS puts the tabs and the screen's buttons in a rail at the right. |
+| Closed, on its side | 678×466 pt; the camera at the top left or the bottom right | One pane. |
+| Open flat (inner screen) | 951×669 pt, regular | The tab's own pane beside the chart, with a draggable edge between them. A ticket is a panel over the chart. |
+| Open, upright | 669×951 pt | The chart above the tab's own pane. |
+| Half open (book) | Two 455.5 pt segments around a 40 pt fold | The chart on one side, the tab's own pane or the ticket on the other. Nothing sits under the fold. |
+| Half open, rotated (tabletop) | Segments stacked | The chart above the fold, the rest below. |
+| iPhone 18 Pro | Compact | One pane, the tabs at the bottom |
+| iPad | Regular | As the open Duo, or as the upright one where it is narrow; the tabs at the top |
 
-**Nothing hides under the housing or the clock.** `spaceIn()` gives each pane the edges and corners it has to keep clear, from the window's insets and occlusions, and headers, tabs, full screen and sheets take their widths from what is left. On an iPhone on its side a sheet fills the window. No device is named anywhere in it. Where something has to give, secondary data goes first, always in the same order: BP and the account, then the day's change in points, then its percentage. The symbol, its price, net liq, the simulator tag and Settings stay.
+**The system's own bars.** The tabs (Chart, Options, Lists, Portfolio, Search), the navigation bar, the sheets and the menus are UIKit's, through One (`routes/`). Above the tabs stands one glass bar on every tab (`app/SymbolBar.tsx`): the symbol all tabs follow, its price, SIM while orders are not real money, the chart's interval, and Trade. Swipe it for the next symbol of the list, pull it up for the whole quote, tap it to find another. Its place and height never change; what is going on takes the place of what cannot be used meanwhile.
+
+**Nothing hides under a bar, the housing or the clock.** The chart runs beneath the system's bars, but its axes, its last bars and every row end clear of them: `underBars()` and `clearIn()` say what covers each pane, `spaceIn()` and `sheetSpace()` do the same for full pages and sheets. No device is named in any of them. Notices float above the bar and push nothing.
 
 **Text sizes.** The app follows iOS text size (`lib/textScale.ts`). Content grows up to 200%; bars and tabs up to 130%, as iOS does with its own, and all of them stay on one line. Tables drop columns before they give up size (`lib/gridFit.ts`, `lib/chain.ts`). A watchlist being edited follows the text size as far as every symbol fits on its line. The words on the chart keep their size.
 
-Every layout reads the same stores (symbol, staged order, chart and lists). Unfolding swaps the arrangement and keeps the state, which the layout test checks.
+Every layout reads the same stores (symbol, staged order, chart and lists). Unfolding moves the panes and keeps the state, which the layout test checks.
 
 ## Security model (client side)
 

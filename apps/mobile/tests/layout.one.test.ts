@@ -13,7 +13,7 @@ test(
   async () => {
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
-    await until(app, exists(app, 'layout-mode'), 'shell')
+    await until(app, exists(app, 'layout-mode'), 'the app')
     expect(await layoutMode(app)).toBe('compact')
     await until(app, exists(app, 'ticket-buy-symbol'), 'ticket')
     await app.getByTestId('ticket-buy-symbol').tap()
@@ -42,11 +42,11 @@ test(
   async () => {
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'flat', tab: 'positions', pair: s.pairLink(['read']) })
-    await until(app, exists(app, 'account-line'), 'desk account')
+    await until(app, exists(app, 'page-portfolio'), 'desk account')
     await refixture(app, { pose: 'book' })
     await until(app, async () => (await layoutMode(app)) === 'split-row', 'account beside chart')
     await refixture(app, { pose: 'tabletop' })
-    await until(app, exists(app, 'account-line'), 'tabletop account')
+    await until(app, exists(app, 'page-portfolio'), 'tabletop account')
     await refixture(app, { pose: 'closed', tab: 'positions' })
     const future = () => app.getByTestId('held-/ES-0').text()
     await until(app, exists(app, 'day-pl'), 'all positions priced')

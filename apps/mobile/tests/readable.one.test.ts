@@ -30,7 +30,7 @@ for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[]) {
     async () => {
       const s = await testServer()
       const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', audit: '1', pose, pair: s.pairLink() })
-      await until(app, exists(app, 'layout-mode'), 'shell')
+      await until(app, exists(app, 'layout-mode'), 'the app')
       const bad: string[] = []
       for (const text of SIZES)
         for (const at of ['chart', 'options', 'lists', 'ticket', 'positions', 'orders', 'search']) {

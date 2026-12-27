@@ -3,6 +3,7 @@
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import type { Candle } from '@tasty-desk/core/types'
 import { useEffect, useState } from 'react'
+import { mergeBars } from './bars'
 import { call, clientRef, conn, onServer } from './conn'
 import { netPrices, type NetPrices } from './pricing'
 import { freshTick, quoteTick } from './quotes'
@@ -22,6 +23,15 @@ export function useQuoteSubs(symbols: readonly (string | undefined)[]) {
   }, [c, key])
 }
 
+/** What came for the candles that are held now, by key: the server sends a snapshot once, to whoever asked first. */
+const held = new Map<string, { bars: Candle[] | null; count: number }>()
+onServer('candles', (u) => {
+  const h = held.get(u.key)
+  if (!h) return
+  if (u.snapshot) h.bars = [...u.candles]
+  else if (h.bars) mergeBars(h.bars, u.candles)
+})
+
 /** Candles for a symbol and period: snapshot first, then streaming updates. */
 export function useCandles(
   streamerSymbol: string | undefined,
@@ -36,9 +46,14 @@ export function useCandles(
     const off = onServer('candles', (u) => {
       if (u.key === key) onUpdate(u.candles, u.snapshot)
     })
+    const h = held.get(key) ?? { bars: null, count: 0 }
+    held.set(key, h)
+    h.count++
+    if (h.bars) onUpdate([...h.bars], true)
     c.subscribeCandles(streamerSymbol, period, fromTime, false)
     return () => {
       off()
+      if (--h.count === 0) held.delete(key)
       c.unsubscribeCandles(streamerSymbol, period, false)
     }
     // fromTime is chosen once per symbol/period

@@ -4,6 +4,7 @@
 import type { Candle } from '@tasty-desk/core/types'
 import { useValue, type Value } from 'one/values'
 import { useMemo, useRef } from 'react'
+import { mergeBars } from '../../lib/bars'
 import { INTERVALS, useInterval } from '../../lib/intervals'
 import { rowOf, type Strikes } from '../../lib/strikeScale'
 import { useCandles } from '../../lib/subs'
@@ -36,16 +37,9 @@ export function useSideBars(symbol: string, streamer: string | undefined): SideB
   const changed = useValue(0)
   const from = useMemo(() => Date.now() - days * 86_400_000, [days, streamer])
   useCandles(streamer, period, from, (next, snapshot) => {
-    if (snapshot) bars.current = next.slice(-60)
-    else {
-      const all = [...bars.current]
-      for (const b of next) {
-        const at = all.findIndex((x) => x.time >= b.time)
-        if (at < 0) all.push(b)
-        else all.splice(at, all[at].time === b.time ? 1 : 0, b)
-      }
-      bars.current = all.slice(-60)
-    }
+    const all = snapshot ? next : [...bars.current]
+    if (!snapshot) mergeBars(all, next)
+    bars.current = all.slice(-60)
     changed.set(changed.get() + 1)
   })
   return useMemo(() => ({ bars, changed }), [changed])

@@ -8,7 +8,6 @@ import { iOS } from 'one/ios'
 import { memo, useMemo } from 'react'
 import { useSpot } from '../../lib/analytics'
 import { chosenColumns, toggleColumn } from '../../lib/chain'
-import { conn } from '../../lib/conn'
 import { dayChange, dir } from '../../lib/format'
 import { ems } from '../../lib/gridFit'
 import { haptic } from '../../lib/haptics'
@@ -20,9 +19,7 @@ import { multiLeg, settings, ticket, ui, type ChainMode } from '../../lib/state'
 import { createStore, useStore } from '../../lib/store'
 import { useQuoteSubs } from '../../lib/subs'
 import { barText, useTextScale } from '../../lib/textScale'
-import { envLabel } from '../../lib/ticket'
-import { EnvTag } from '../bits'
-import { usePaneInsets } from '../Page'
+import { usePaneInsets, useRail } from '../Page'
 import { useDark } from '../theme'
 
 /** The columns the strikes have room for now; the menu tells them from those that wait. */
@@ -45,6 +42,7 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
   const picked = draft.legs.some((l) => isOption(l.instrument.instrumentType))
   const { width } = useWindowSize()
   const { right } = usePaneInsets()
+  const rail = useRail()
   const room = Math.min(390, width - EDGE - Math.max(right, BUTTONS))
 
   // near an end of the list some strategies have no strikes to be built from
@@ -79,9 +77,10 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
   return (
     <Stack.Screen
       options={{
-        title: 'Options',
+        // beside a rail it stands over the expirations: Chain has it there
+        title: rail ? '' : 'Options',
         headerSubtitle: undefined,
-        headerTitle: () => <Title inst={und} room={room} />,
+        headerTitle: rail ? undefined : () => <OptionsTitle inst={und} room={room} />,
         unstable_headerRightItems: () => [
           {
             type: 'menu',
@@ -131,10 +130,12 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
   )
 })
 
+/** As high as a bar's row. */
+export const TITLE = 44
+
 /** The symbol and its price, in one line where that fits beside the switch, and strikes or volatility. */
-function Title({ inst, room }: { inst: Instrument; room: number }) {
+export function OptionsTitle({ inst, room }: { inst: Instrument; room: number }) {
   const mode = useStore(ui, (s) => s.chainMode)
-  const env = useStore(conn, (c) => c.status?.env)
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   useQuoteSubs([inst.streamerSymbol])
@@ -142,15 +143,11 @@ function Title({ inst, room }: { inst: Instrument; room: number }) {
   const dark = useDark()
   const { last, percent } = quoteSlots(q)
   const name = nameOf(inst.symbol, inst.instrumentType)
-  const tag = env && env !== 'production' ? envLabel(env) : undefined
-  const oneLine = (ems(name) * 21 + slotWidth(last, 17) + slotWidth(percent, 14) + (tag ? 40 : 0) + 24) * text <= room - SWITCH - 8
+  const oneLine = (ems(name) * 21 + slotWidth(last, 17) + slotWidth(percent, 14) + 24) * text <= room - SWITCH - 8
   return (
     <div className={dark ? 'td bare optHead' : 'td td-light bare optHead'} style={{ width: room }} data-testid="options-title">
       <div className={oneLine ? 'optQuote' : 'optQuote optTwo'}>
-        <span className="optName">
-          {name}
-          {tag ? <EnvTag env={env!} /> : null}
-        </span>
+        <span className="optName">{name}</span>
         <span className="optPrice">
           <span className={fresh ? '' : 'stale'}>{last.text}</span>
           <span className={fresh ? `optMove ${dir(dayChange(q))}` : 'optMove stale'}>{percent.text}</span>

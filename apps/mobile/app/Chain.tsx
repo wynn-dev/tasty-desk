@@ -27,11 +27,11 @@ import { barText, useTextScale } from '../lib/textScale'
 import type { TicketDraft } from '../lib/ticket'
 import { Empty } from './bits'
 import { ChainGrid, useChainMarks, type PriceAway } from './chain/Grid'
-import { OptionsHeader, riskShown, shownColumns } from './chain/Header'
+import { OptionsHeader, OptionsTitle, riskShown, shownColumns, TITLE } from './chain/Header'
 import { LegsBar } from './chain/LegsBar'
 import { OptionStats } from './chain/Stats'
 import { ExpirationStrip } from './chain/Strip'
-import { usePaneInsets } from './Page'
+import { usePaneInsets, useRail } from './Page'
 import { RiskGraph } from './RiskGraph'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
@@ -93,10 +93,16 @@ export function Chain({ testID = 'chain' }: { testID?: string }) {
   const width = size.w - clear.left - clear.right
   // the chart stands beside this pane, not over it or away
   const beside = useWindowSize().width - size.w > 100
-  const height = size.h - clear.top - clear.bottom
+  const rail = useRail()
+  const height = size.h - clear.top - clear.bottom - (rail ? TITLE : 0)
   return (
     <div ref={box} className="panel grow" style={{ boxSizing: 'border-box', paddingTop: clear.top, paddingLeft: clear.left, paddingRight: clear.right }} data-testid={testID}>
       <OptionsHeader und={und} chain={chain ?? undefined} exp={exp} />
+      {rail && width > 0 ? (
+        <div style={{ paddingLeft: 16, flex: 'none' }}>
+          <OptionsTitle inst={und} room={width - 28} />
+        </div>
+      ) : null}
       {width <= 0 ? null : chain && exp ? (
         <Loaded key={und.symbol} und={und} chain={chain} exp={exp} width={width} height={height} foot={clear.bottom} beside={beside} />
       ) : chain ? (

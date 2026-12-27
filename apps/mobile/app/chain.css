@@ -1,6 +1,7 @@
 /* The Options tab: the chain, its expirations and the volatility views. */
-/* in the navigation bar */
+/* in the navigation bar, or over the expirations beside a rail */
 .optHead {
+  flex: none;
   height: 44px;
   display: flex;
   flex-direction: row;
@@ -21,10 +22,6 @@
   gap: 0;
 }
 .optName {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
   font-size: calc(20px * var(--fs, 1));
   line-height: 1.15;
   font-weight: 700;

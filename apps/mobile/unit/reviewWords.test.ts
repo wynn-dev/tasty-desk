@@ -1,0 +1,101 @@
+import { describeOrder } from '../../server/src/orders/engine'
+import { exactPrice, toApiBracket, toApiSingle } from '@tasty-desk/core/orders'
+import type { BracketRequest, OrderRequest } from '@tasty-desk/core/types'
+import { describe, expect, it, vi } from 'vitest'
+import { reviewWords } from '../lib/reviewWords'
+import { intentOf } from './intents'
+
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
+
+const account = 'Account SIM0001 (Main) · SIMULATOR'
+const shares = (action: OrderRequest['legs'][0]['action'], quantity = 100): OrderRequest => ({
+  orderType: 'Limit',
+  timeInForce: 'Day',
+  price: 185.9,
+  priceEffect: action.startsWith('Buy') ? 'Debit' : 'Credit',
+  legs: [{ instrumentType: 'Equity', symbol: 'NVDA', quantity, action }]
+})
+const placed = (o: OrderRequest, lines: string[] = [], x = {}) => intentOf({ request: toApiSingle(o), summary: [...describeOrder(o), ...lines, account], ...x })
+const bracketed = (b: BracketRequest, lines: string[] = []) => {
+  const [l] = b.entry.legs
+  const exits = [b.takeProfit && `take profit ${exactPrice(b.takeProfit)}`, b.stopLoss && `stop loss ${exactPrice(b.stopLoss)}`].filter(Boolean).join(', ')
+  return intentOf({ operation: 'bracket', request: toApiBracket(b, 'x'), summary: [...describeOrder(b.entry), ...lines, `Exits (GTC): ${exits} → ${l.action === 'Buy to Open' ? 'Sell' : 'Buy'} to Close ${l.quantity}`, account] })
+}
+
+describe('a reviewed order, laid out', () => {
+  it('shares with both exits', () => {
+    expect(reviewWords(bracketed({ entry: shares('Buy to Open'), takeProfit: 194, stopLoss: 182, exitTif: 'GTC' }))).toEqual({
+      title: 'Buy 100 NVDA',
+      terms: 'Limit 185.90, good for the day',
+      rows: [
+        { label: 'Take profit, until cancelled', value: '194.00', tone: 'up' },
+        { label: 'Stop loss, until cancelled', value: '182.00', tone: 'down' }
+      ],
+      notes: [],
+      account: '…0001 (Main), simulator'
+    })
+  })
+
+  it.each([
+    ['Buy to Open', 'Buy 100 NVDA'],
+    ['Sell to Open', 'Sell to open 100 NVDA'],
+    ['Buy to Close', 'Buy to close 100 NVDA'],
+    ['Sell to Close', 'Sell to close 100 NVDA']
+  ] as const)('%s says whether it opens or closes', (action, title) => {
+    expect(reviewWords(placed(shares(action)))?.title).toBe(title)
+  })
+
+  it.each([
+    [{ orderType: 'Market', price: undefined, priceEffect: undefined }, 'Market, good for the day'],
+    [{ orderType: 'Stop', price: undefined, priceEffect: undefined, stopTrigger: 190 }, 'Stop 190.00, good for the day'],
+    [{ orderType: 'Stop Limit', stopTrigger: 190.125, timeInForce: 'GTC Ext' }, 'Stop limit 185.90, starts at 190.125, until cancelled, extended hours'],
+    [{ timeInForce: 'GTD', gtcDate: '2027-01-05' }, 'Limit 185.90, until Jan 5, 2027'],
+    // never left out where it is not the usual one
+    [{ priceEffect: 'Credit' }, 'Limit 185.90 credit, good for the day']
+  ] as const)('%o', (x, terms) => {
+    expect(reviewWords(placed({ ...shares('Buy to Open'), ...x } as OrderRequest))?.terms).toBe(terms)
+  })
+
+  it('keeps what else the server says of the position, with contracts by name', () => {
+    expect(reviewWords(placed(shares('Buy to Open'), ['Adds 100 to long 2 NVDA']))?.notes).toEqual(['Adds 100 to long 2 NVDA'])
+    const option = { ...shares('Sell to Open', 1), legs: [{ instrumentType: 'Equity Option' as const, symbol: 'NVDA  270115C00190000', quantity: 1, action: 'Sell to Open' as const }] }
+    const r = reviewWords(placed(option, ['Opens short 1 NVDA  270115C00190000']))
+    expect([r?.title, r?.notes]).toEqual(['Sell to open 1 NVDA 01/15/27 190C', ['Opens short 1 NVDA 01/15/27 190C']])
+  })
+
+  it('names a spread and every leg of it, and says credit or debit', () => {
+    const leg = (strike: string, action: 'Buy to Open' | 'Sell to Open') => ({ instrumentType: 'Equity Option' as const, symbol: `NVDA  270115C00${strike}000`, quantity: 2, action })
+    const r = reviewWords(placed({ ...shares('Buy to Open'), price: 1.25, priceEffect: 'Debit', legs: [leg('190', 'Buy to Open'), leg('200', 'Sell to Open')] }))
+    expect(r).toMatchObject({ title: 'Buy 2 NVDA call spread', terms: 'Limit 1.25 debit, good for the day' })
+    expect(r?.rows).toEqual([
+      { label: 'Buy to open 2', value: 'NVDA 01/15/27 190C' },
+      { label: 'Sell to open 2', value: 'NVDA 01/15/27 200C' }
+    ])
+  })
+
+  it('legs that make no named spread are only counted in the title', () => {
+    const leg = (strike: string, quantity: number) => ({ instrumentType: 'Equity Option' as const, symbol: `NVDA  270115C00${strike}000`, quantity, action: 'Buy to Open' as const })
+    expect(reviewWords(placed({ ...shares('Buy to Open'), legs: [leg('190', 1), leg('200', 3)] }))?.title).toBe('NVDA, 2 legs')
+  })
+})
+
+describe('the server’s own lines are shown instead', () => {
+  const both = { entry: shares('Buy to Open'), takeProfit: 194, stopLoss: 182, exitTif: 'GTC' as const }
+  it.each([
+    ['another price in them', placed(shares('Buy to Open'), [], { summary: ['Buy to Open 100 NVDA (Equity)', 'Limit $185.95 debit, Day', account] })],
+    ['another size', placed(shares('Buy to Open'), [], { summary: ['Buy to Open 10 NVDA (Equity)', 'Limit $185.90 debit, Day', account] })],
+    ['no line for the exits', { ...bracketed(both), summary: [...describeOrder(both.entry), account] }],
+    ['another account', placed(shares('Buy to Open'), [], { accountNumber: 'SIM0002' })],
+    ['a change of an order', placed(shares('Buy to Open'), [], { operation: 'replace' })],
+    ['a cancel', placed(shares('Buy to Open'), [], { operation: 'cancel' })],
+    ['no request', { ...placed(shares('Buy to Open')), request: undefined }]
+  ])('%s', (_, i) => {
+    expect(reviewWords(i)).toBeUndefined()
+  })
+
+  it('an exit that does not close what the entry opens', () => {
+    const i = bracketed(both)
+    const orders = (i.request!.orders as { legs: { quantity: string }[] }[]).map((o, n) => (n ? o : { ...o, legs: [{ ...o.legs[0], quantity: '50' }] }))
+    expect(reviewWords({ ...i, request: { ...i.request, orders } })).toBeUndefined()
+  })
+})

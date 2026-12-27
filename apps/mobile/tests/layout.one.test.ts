@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, layoutMode, refixture, until } from './support/app'
+import { exists, fixture, layoutMode, refixture, type, until } from './support/app'
 import { testServer } from './support/server'
 
 // The iPhone Duo poses (window shapes measured on the simulator) pick the
@@ -15,9 +15,9 @@ test(
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
     await until(app, exists(app, 'layout-mode'), 'the app')
     expect(await layoutMode(app)).toBe('compact')
-    await until(app, exists(app, 'ticket-buy-symbol'), 'ticket')
-    await app.getByTestId('ticket-buy-symbol').tap()
-    await until(app, exists(app, 'ticket-limit'), 'staged order')
+    await until(app, exists(app, 'ticket-limit'), 'the ticket with an order')
+    // a price of its own, so that the order after folding is this one
+    await type(app, 'ticket-limit', '1.23')
 
     await refixture(app, { pose: 'flat' })
     await until(app, async () => (await layoutMode(app)) === 'desk-3', 'desk')
@@ -29,7 +29,7 @@ test(
     await refixture(app, { pose: 'iphone' })
     await until(app, async () => (await layoutMode(app)) === 'compact', 'iPhone 18 Pro')
     // the staged order and the open ticket survived every pose change
-    await until(app, exists(app, 'ticket-limit'), 'staged order after folding')
+    await until(app, async () => (await app.getByTestId('ticket-limit').text()).includes('1.23'), 'staged order after folding')
     await refixture(app, { pose: 'auto' })
   },
   { targets: ['ios'] }

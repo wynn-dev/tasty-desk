@@ -179,22 +179,22 @@ test(
     await until(app, exists(app, 'held-NVDA-0'), 'the option that is held')
     await app.getByTestId('held-NVDA-0').tap()
     await until(app, exists(app, 'held-NVDA-0-options'), 'position opened')
+    const trade = await app.getByTestId('held-NVDA-0-trade').text()
+    const name = /Trade (NVDA \d\d\/\d\d\/\d\d [\d.]+P)/.exec(trade)?.[1]
+    expect(!!name).toBe(true)
     await app.getByTestId('held-NVDA-0-options').tap()
-    await until(app, exists(app, 'chain-multi'), 'its chain')
+    await until(app, exists(app, 'chain'), 'its chain')
     await app.getByTestId('bar-trade').tap()
     await until(app, exists(app, 'ticket-buy-symbol'), 'ticket')
-    const name = /NVDA \d\d\/\d\d\/\d\d [\d.]+P/.exec(await app.getByTestId('ticket-buy-symbol').text())?.[0]
-    console.log('the ticket offers:', name)
-    expect(!!name).toBe(true)
+    await until(app, shows(app, name!), 'the ticket offers exactly that option')
     await app.getByTestId('ticket-buy-symbol').tap()
     await until(app, exists(app, 'ticket-limit'), 'limit field')
-    await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
-    // the server's own line, and what is signed
-    await until(app, shows(app, `Buy to Close 1 ${name} (Equity Option)`), 'the review names it in words')
-    expect((await app.getByTestId('ticket-send').text()).startsWith(`BUY TO CLOSE 1 ${name} · LMT 1.00 · DAY · SIM`)).toBe(true)
+    // The title of the stored review and the exact terms under Send.
+    await until(app, shows(app, `Buy to close 1 ${name}`), 'the review names it in words')
+    expect((await app.getByTestId('ticket-send').text()).includes(`BUY TO CLOSE 1 ${name}, LMT 1.00, DAY, SIM, account …0001`)).toBe(true)
   },
   { targets: ['ios'] }
 )
@@ -208,6 +208,8 @@ test(
     await until(app, exists(app, 'held-/ES-0'), 'the future that is held')
     await app.getByTestId('held-/ES-0').tap()
     await until(app, exists(app, 'held-/ES-0-chart'), 'future opened')
+    expect((await app.getByTestId('held-/ES-0-trade').text()).trim()).toBe('Trade /ESH7')
+    expect((await app.getByTestId('symbol-strip').text()).includes('SPY')).toBe(true)
     await app.getByTestId('held-/ES-0-chart').tap()
     // the header names what every screen now follows, and its price
     const strip = () => app.getByTestId('symbol-strip').text()

@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import type { Order, Position } from '@tasty-desk/core/types'
 import type { SentBracket } from '../lib/brackets'
-import { portfolioKey, portfolioPlace } from '../lib/portfolio'
+import { besidePosition, portfolioKey, portfolioPlace, positionSymbol } from '../lib/portfolio'
+import { DUO_POSES } from '../lib/testing'
 import { orderDistance, orderStream } from '../lib/orderDistance'
 import { exitsOf, trackOf } from '../lib/positionTrack'
 
@@ -14,6 +15,17 @@ const p: Position = { key: 'p', accountNumber: 'one', symbol: 'ABC', underlying:
 const stop: Order = { id: 's', accountNumber: 'one', legs: [{ instrumentType: 'Equity', symbol: 'ABC', quantity: 10, action: 'Sell to Close' }], underlying: 'ABC', status: 'Live', orderType: 'Stop', stopTrigger: 90, cancellable: true, editable: false }
 const target: Order = { ...stop, id: 't', orderType: 'Limit', stopTrigger: undefined, price: 110 }
 const exits = (...orders: Order[]) => exitsOf(p, orders, [], () => false)
+
+it('opening a position follows its contract only when the chart is in view', () => {
+  const future = { ...p, instrumentType: 'Future' as const, underlying: '/ES', symbol: '/ESH7', streamerSymbol: '/ESH27:XCME', multiplier: 50 }
+  const { closed, iphone, flat, book, tabletop, upright } = DUO_POSES
+  for (const shape of [null, closed, iphone]) expect(besidePosition(future, shape)).toBeUndefined()
+  for (const shape of [flat, book, tabletop, upright, { ...flat, width: 1180, hinge: null }]) {
+    expect(besidePosition(future, shape)).toEqual(positionSymbol(future))
+    expect(besidePosition(future, shape)).toMatchObject({ symbol: '/ESH7', streamerSymbol: '/ESH27:XCME', multiplier: 50 })
+    expect(besidePosition(p, shape)).toBeUndefined()
+  }
+})
 
 it('plots the stop trigger, average, mark and target on one scale, including a mark beyond the target', () => {
   const result = exits({ ...stop, orderType: 'Stop Limit', price: 89 }, target)

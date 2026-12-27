@@ -1,5 +1,5 @@
-// The last list and each list's own scroll offset, even after a restart.
-// No figures, symbols or orders are saved here.
+import type { Instrument, Position } from '@tasty-desk/core/types'
+import { chooseLayout, type LayoutInput } from './layout'
 import { readJson, writeJson } from './persist'
 import type { PortfolioPart } from './state'
 import { createStore } from './store'
@@ -8,6 +8,18 @@ import { createStore } from './store'
  * A plain tab change makes no request and restores the account's own choice. */
 export const portfolioToShow = createStore<PortfolioPart | null>(null)
 
+/** Use the contract itself for both the side chart and the explicit Chart button. */
+export function positionSymbol(p: Position): Instrument | undefined {
+  const { symbol, instrumentType, streamerSymbol, underlying, multiplier } = p
+  if (streamerSymbol) return { symbol, instrumentType, streamerSymbol, underlying, multiplier }
+}
+
+/** On a compact screen, expanding a row leaves the symbol in the bar alone. */
+export function besidePosition(p: Position, shape: LayoutInput | null) {
+  if (shape && chooseLayout(shape).mode !== 'compact') return positionSymbol(p)
+}
+
+// Keep each list's own scroll offset, even after a restart. No figures, symbols or orders.
 export function portfolioKey(server?: string, env?: string, account?: string) {
   return server && env && account ? 'td.portfolio.' + JSON.stringify([server, env, account]) : undefined
 }

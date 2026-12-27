@@ -23,7 +23,7 @@ import { openContract } from '../lib/openContract'
 import { bracketMates, selectAccount, ticketPhase } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, totals, viewOf, type PositionView } from '../lib/pnl'
-import { portfolioKey, portfolioPlace, portfolioToShow } from '../lib/portfolio'
+import { besidePosition, portfolioKey, portfolioPlace, portfolioToShow, positionSymbol } from '../lib/portfolio'
 import { exitsOf, trackOf, type Exit } from '../lib/positionTrack'
 import { useQuoteBook } from '../lib/quotes'
 import { selectSymbol, ui, type PortfolioPart } from '../lib/state'
@@ -36,6 +36,7 @@ import { orderStream, orderDistance } from '../lib/orderDistance'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
 import { TallSheet } from './SheetBody'
+import { windowShape } from './reserve'
 import { useSize } from './size'
 import { useDark } from './theme'
 
@@ -140,6 +141,7 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
   const live = useStore(accountLive)
   const c = useStore(conn)
   const [expanded, setExpanded] = useState<string>()
+  const stacked = width < 265
   const followed = sentTo(useStore(brackets), c.pairing?.serverId, c.status?.env)
   const { working } = useOrders()
   const known = useStore(intents)
@@ -166,26 +168,34 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
               const exitText = (kind: Exit['kind']) => exits.filter((e) => e.kind === kind).map((e) => kind + ' ' + (e.price === undefined ? 'unknown' : exactPx(e.price)) + ' ' + e.state)
               const label = [name, sizeOf(p), p.stale && 'Size unconfirmed', warning, ...exitText('Stop'), 'average ' + avg, 'now ' + now, ...exitText('Target'), 'open ' + profit(open), 'day ' + profit(day), 'delta ' + greek(v.delta), isOption(p.instrumentType) && 'theta ' + greek(v.theta)].filter(Boolean).join(', ')
               const testID = 'held-' + g.underlying + '-' + n
+              const daily = <span className={'pfDay ' + tone(day, stale)}>{profit(day)}</span>
               return (
                 <div key={p.key} className={expanded === p.key ? 'pfBlock pfOpen' : 'pfBlock'}>
                 <button type="button" className={live ? 'pfPosition' : 'pfPosition muted'} aria-label={label} aria-expanded={expanded === p.key} data-testid={testID} onClick={() => {
                   haptic.select()
-                  setExpanded(expanded === p.key ? undefined : p.key)
+                  const opening = expanded !== p.key
+                  setExpanded(opening ? p.key : undefined)
+                  const beside = opening && besidePosition(p, windowShape.get())
+                  if (beside) selectSymbol(beside)
                 }}>
                   <div className="row pfWrap" style={{ columnGap: 8 }}>
-                    <span className="pfMain">{name}</span>
-                    <span className={p.stale || !live ? 'muted' : 'pfSize'}>{sizeOf(p)}</span>
-                    {p.stale ? <PendingSize /> : null}
-                    {warning ? <span className={live && warning === 'Stop lost' ? 'down' : 'muted'}>{warning}</span> : null}
-                    <span className="grow" />
+                    <div className="row pfWrap" style={{ flex: '1 1 92px', columnGap: 8 }}>
+                      <span className="pfMain">{name}</span>
+                      <span className={p.stale || !live ? 'muted' : 'pfSize'}>{sizeOf(p)}</span>
+                      {p.stale ? <PendingSize /> : null}
+                      {warning ? <span className={live && warning === 'Stop lost' ? 'down' : 'muted'}>{warning}</span> : null}
+                    </div>
                     {width >= 440 ? <span className="muted">Δ {greek(v.delta)}{isOption(p.instrumentType) ? '   θ ' + greek(v.theta) : ''}</span> : null}
-                    <span className={'pfMain ' + tone(open, stale)} style={{ marginLeft: 'auto' }}>{profit(open)}</span>
+                    <div className="col" style={{ marginLeft: 'auto', alignItems: 'flex-end' }}>
+                      <span className={'pfMain ' + tone(open, stale)}>{profit(open)}</span>
+                      {stacked ? daily : null}
+                    </div>
                   </div>
                   <div className="row pfWrap" style={{ columnGap: 6 }}>
                     <span className="muted pfPrice">{avg}</span>
                     <Track row={v} exits={exits} />
                     <span className={stale ? 'muted pfPrice' : 'pfPrice'} style={{ textAlign: 'right' }}>{now}</span>
-                    <span className={'pfDay ' + tone(day, stale)}>{profit(day)}</span>
+                    {stacked ? null : daily}
                   </div>
                   {p.stale ? <LateSize symbol={p.symbol} /> : null}
                 </button>
@@ -206,7 +216,7 @@ function PositionDetail({ row, working, exits, id }: { row: PositionView; workin
   const live = useStore(accountLive)
   const gate = tradeGate(c)
   const known = useStore(intents)
-  const instrument = p.streamerSymbol ? instrumentOf({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol }) : undefined
+  const instrument = positionSymbol(p)
   function options() {
     if (openContract(p, (input) => call('symbols.resolve', { input }))) return
     if (instrument) ui.set((s) => ({ ...s, symbol: instrument, contract: undefined, tab: 'options', chainMode: 'chain' }))
@@ -233,7 +243,9 @@ function PositionDetail({ row, working, exits, id }: { row: PositionView; workin
       {c.tradeKey === 'setup' ? <span className="muted">Turn on the trade key</span> : null}
       <div className="row pfWrap" style={{ gap: 7 }}>
         {offered.kind !== 'orders' ? (
-          <button type="button" className="pfAction pfPrimary" disabled={!live || !gate.canPreview || offered.kind === 'updating'} data-testid={id + '-trade'} onClick={() => openPosition(p, working)}>Trade</button>
+          <button type="button" className="pfAction" disabled={!live || !gate.canPreview || offered.kind === 'updating'} data-testid={id + '-trade'} onClick={() => openPosition(p, working)}>
+            Trade {nameOf(p.symbol, p.instrumentType)}
+          </button>
         ) : null}
         <button type="button" className="pfAction" disabled={!instrument} data-testid={id + '-chart'} onClick={() => instrument && selectSymbol(instrument, 'chart')}>Chart</button>
         <button type="button" className="pfAction" disabled={!instrument && !isOption(p.instrumentType)} data-testid={id + '-options'} onClick={options}>Options</button>

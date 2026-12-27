@@ -1,7 +1,7 @@
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 import { cancelOf } from '../lib/intents'
-import { donePrice, doneStatus, lineLabel, linePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
+import { donePrice, doneStatus, lineLabel, linePrice, orderActions, priceHeld, priceName, priceOf } from '../lib/orderRows'
 import { orderWords, rowWords } from '../lib/ticket'
 import { intentOf } from './intents'
 
@@ -86,6 +86,15 @@ describe('order rows', () => {
     expect(doneStatus(order(over))).toBe('Rejected · Exchange closed')
     expect(doneStatus(order({ ...over, uncertain }))).toBe(`Rejected, unconfirmed · Exchange closed · ${doubt}`)
     expect(doneStatus(order({ status: 'Cancelled', uncertain }), 'Filled · order 8')).toBe(`Filled · order 8 · ${doubt}`)
+  })
+
+  it('says no CR of a held stock\'s exit, but does of a held spread\'s, which can go either way', () => {
+    const target = order({ price: 700, priceEffect: 'Credit', legs: [leg({ action: 'Sell to Close' })] })
+    expect([priceHeld(target), priceOf(target)]).toEqual(['700.00', '700.00 CR'])
+    const option = (action: string, symbol: string) => leg({ instrumentType: 'Equity Option', action, symbol } as Partial<Order['legs'][0]>)
+    const spread = order({ price: 1.2, priceEffect: 'Credit', legs: [option('Sell to Close', 'JPM   270115C00300000'), option('Buy to Close', 'JPM   270115C00310000')] })
+    expect(priceHeld(spread)).toBe(priceOf(spread))
+    expect(priceHeld(spread)).toContain('CR')
   })
 
   it('gives both exits of a bracket names that differ, with side, size, symbol, type and price', () => {

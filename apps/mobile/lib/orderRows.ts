@@ -18,6 +18,12 @@ export function priceOf(order: Order, intents: readonly OrderIntent[] = []): str
   return unknownPrices(o)[0] ?? `${exactPx(own)}${effect}`
 }
 
+/** The same in the detail of what is held, whose size says already which way the money goes: a stock's has no "CR" there. */
+export function priceHeld(o: Order, intents: readonly OrderIntent[] = []): string {
+  const { legs } = wholeOrder(o)
+  return priceOf(legs.length === 1 && legs[0].instrumentType === 'Equity' ? { ...o, priceEffect: undefined } : o, intents)
+}
+
 // A chart line needs one known contract and side, even when only one leg was reported.
 export const ordersForChart = (working: readonly Order[], symbol: string) =>
   working

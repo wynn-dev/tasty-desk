@@ -21,7 +21,7 @@ import { SETTLING_WORDS, useSettling } from '../lib/settling'
 import { sent, sentTo } from '../lib/sent'
 import { openContract } from '../lib/openContract'
 import { bracketMates, selectAccount, ticketPhase } from '../lib/orders'
-import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
+import { doneStatus, donePrice, orderActions, priceHeld, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, totals, viewOf, type PositionView } from '../lib/pnl'
 import { besidePosition, portfolioKey, portfolioPlace, portfolioToShow, positionSymbol, titleFigures } from '../lib/portfolio'
 import { exitsOf, trackOf, type Exit } from '../lib/positionTrack'
@@ -276,7 +276,7 @@ export function PositionDetail({ row, working, exits, id }: { row: PositionView;
         return (
           <div className={live ? 'row pfWrap' : 'row pfWrap muted'} style={{ gap: 8 }} key={o.id}>
             <div className="col" style={{ flex: '1 1 124px' }}>
-              <span>{exit ? exit.kind : legs(o)} {value(priceOf(o, known))}</span>
+              <span>{exit ? exit.kind : legs(o)} {value(priceHeld(o, known))}</span>
               <span className="muted">{exit ? (p.quantity < 0 ? 'Buy ' : 'Sell ') + (o.legs[0].quantity ? leftOf(o, o.legs[0]) : '–') + ', ' + exit.state.toLowerCase() : orderStatusText(o)}</span>
             </div>
             <OrderActions order={o} compact />

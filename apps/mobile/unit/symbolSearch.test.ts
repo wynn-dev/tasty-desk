@@ -28,7 +28,7 @@ let refuse: (e: Error) => void
 function looking() {
   const sheet = mount(SymbolSearch, props)
   sheet.render()
-  sheet.find(e => e.props.swiftStyle?.searchable)!.props.swiftStyle.searchable.onChange('gme')
+  sheet.find(e => e.props.autoFocus)!.props.onChange('gme')
   sheet.render()
   const results = () => mount(SearchResults, sheet.find(e => e.type === SearchResults)!.props)
   let child = results()

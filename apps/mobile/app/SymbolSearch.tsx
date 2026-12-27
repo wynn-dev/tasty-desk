@@ -15,6 +15,7 @@ import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { useTextScale } from '../lib/textScale'
+import { SymbolField } from './SymbolField'
 import { SheetBody } from './SheetBody'
 import { useDark } from './theme'
 
@@ -134,7 +135,8 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
       {spinner ? <UI.Spinner size="regular" aria-label="Searching" /> : null}
       <iOS.List listStyle="plain" style={{ flex: 1 }} swiftStyle={{ scrollContentBackground: 'hidden' }}>
         {rows.map(r => (
-          <iOS.Slot key={r.symbol} height={height} swiftStyle={{ listRowSeparator: { visibility: 'hidden', edges: 'all' }, listRowInsets: { edges: 'all', length: 0 } }}>
+          <iOS.VStack key={r.symbol} swiftStyle={{ listRowSeparator: { visibility: 'hidden', edges: 'all' }, listRowInsets: { edges: 'all', length: 0 } }}>
+            <iOS.Slot height={height}>
             <ResultRow
               item={r}
               busy={busy}
@@ -147,7 +149,8 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
                 onAdd: () => void pick(r.symbol, true)
               } : undefined}
             />
-          </iOS.Slot>
+            </iOS.Slot>
+          </iOS.VStack>
         ))}
       </iOS.List>
     </div>
@@ -179,7 +182,7 @@ function ResultRow({ item, height, busy, onPick, add }: {
       </button>
       {add ? (
         <button type="button" className="iconBtn" aria-label={add.added ? `${name} in ${add.list}` : `Add ${name} to ${add.list}`}
-          data-testid={`search-${add.added ? 'added' : 'add'}-${item.symbol}`} disabled={add.added || busy || add.locked} onClick={add.onAdd}>
+          data-testid={`search-${add.added ? 'added' : 'add'}-${item.symbol}`} disabled={!add.added && (busy || add.locked)} onClick={add.added ? undefined : add.onAdd} aria-pressed={add.added}>
           <iOS.Image systemName={add.added ? 'checkmark' : 'plus'} swiftStyle={{
             width: 20, height: 20, fontSize: 17,
             foregroundStyle: add.added ? dark ? '#e8a93a' : '#8f5e07' : dark ? '#f2f2f2' : '#111111'
@@ -197,35 +200,33 @@ export function SymbolSearch({ open, onClose, list, mode = 'add' }: {
   mode?: 'add' | 'select'
 }) {
   const [query, setQuery] = useState('')
-  const [focused, setFocused] = useState(true)
+  const [submit, setSubmit] = useState(0)
   useEffect(() => {
     if (!open) {
       setQuery('')
-      setFocused(true)
+      setSubmit(0)
     }
   }, [open])
   if (!open) return null
   return (
-    <UI.Sheet.Root open onOpenChange={v => !v && onClose()}>
+    <UI.Sheet.Root open snapPoints={[1]} onOpenChange={v => !v && onClose()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody tall style={{ height: '90vh' }}>
-            <iOS.NavigationStack style={{ flex: 1 }} swiftStyle={{
-              navigationTitleWithText: list ? `Add to ${list}` : 'Find',
-              navigationBarTitleDisplayMode: 'inline',
-              searchable: { value: query, onChange: setQuery },
-              searchFocused: { value: focused, onChange: setFocused }
-            }}>
-              <iOS.Toolbar>
-                <iOS.ToolbarItem placement="cancellationAction">
-                  <iOS.Button label="Cancel" onPress={onClose} />
-                </iOS.ToolbarItem>
-              </iOS.Toolbar>
-              <SearchResults query={query} addTo={mode === 'add' ? list : undefined} onSelect={inst => {
+          <SheetBody tall testID="watch-search" style={{ flex: 1, minHeight: 0 }}>
+            <div className="col grow" style={{ paddingBottom: 'var(--end, 0px)' }}>
+              <div className="row" style={{ padding: '16px 18px 0' }}>
+                <span className="section-head grow">{list ? `Add to ${list}` : 'Find'}</span>
+                <button type="button" className="iconBtn" onClick={onClose}>Cancel</button>
+              </div>
+              <SymbolField autoFocus onChange={setQuery} onSubmit={text => {
+                setQuery(text)
+                setSubmit(n => n + 1)
+              }} />
+              <SearchResults submit={submit} query={query} addTo={mode === 'add' ? list : undefined} onSelect={inst => {
                 selectSymbol(inst)
                 onClose()
               }} />
-            </iOS.NavigationStack>
+            </div>
           </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>

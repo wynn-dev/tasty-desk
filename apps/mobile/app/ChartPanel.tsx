@@ -361,14 +361,14 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
 
   const take = useStore(barTakes, firstTake)
   const assist = useStore(assistive)
-  const { drawn } = bars
+  const { drawn, pale } = bars
   const none =
     bars.state === 'empty' ? 'No data for this interval' : bars.state === 'late' ? 'No data from the server' : bars.state === 'wait' && !online && !connWords(c).busy ? 'No saved data for this interval' : null
   const middle = { left: clear.left, right: clear.right, top: clear.top, bottom: clear.bottom }
   return (
     <div className="col grow" style={{ overflow: 'hidden' }} data-testid={testID}>
       <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-        <div ref={gestures} onPointerDown={() => setTouched(null)} data-testid="chart-plot" className={drawn === surface ? 'plot' : 'plot plotWaits'}>
+        <div ref={gestures} onPointerDown={() => setTouched(null)} data-testid="chart-plot" className={pale ? 'plot plotWaits' : 'plot'}>
           {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
             <UI.Canvas width={size.w} height={size.h} signals={[drawn.signal]} draw={(ctx) => drawn.draw(ctx as never, size.w, size.h)} />
           ) : null}

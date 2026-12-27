@@ -17,6 +17,8 @@ const world = vi.hoisted(() => ({
   cached: undefined as unknown,
   candles: (_: unknown[], _snapshot: boolean) => {},
   asked: [] as (string | undefined)[],
+  held: undefined as unknown,
+  remember: vi.fn(),
   save: vi.fn(),
   alert: vi.fn(),
   copy: vi.fn(),
@@ -55,7 +57,7 @@ vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {
 vi.mock('../lib/store', async (real) => ({ ...(await real<object>()), useStore: (s: { get(): unknown }, select = (x: unknown) => x) => select(s.get()) }))
 vi.mock('../lib/conn', () => ({ conn: { get: () => world.conn, subscribe: () => () => {} } }))
 vi.mock('../lib/alerts', () => ({ alertsLocked: () => null, alertsOn: () => [], useAlerts: () => [], setAlert: world.setAlert, moveAlert: vi.fn(), removeAlerts: vi.fn(async () => {}) }))
-vi.mock('../lib/cache', () => ({ cachedBars: () => world.cached, rememberBars: () => {} }))
+vi.mock('../lib/cache', () => ({ cachedBars: () => world.cached, rememberBars: world.remember }))
 vi.mock('../lib/drawings', () => ({ bindDrawings: () => ({ save: world.save, stop() {} }) }))
 vi.mock('../lib/haptics', () => ({ haptic: { select() {}, tap() {}, warn() {}, error() {}, success() {} } }))
 vi.mock('../lib/quotes', () => ({ useQuote: (s?: string) => (s ? world.quotes[s] : undefined), useFresh: (s?: string) => !!s && !!world.quotes[s] }))
@@ -68,7 +70,7 @@ vi.mock('../lib/draggedOrder', async () => {
 vi.mock('../lib/draftLines', async () => ({ draftLines: (await import('../lib/store')).createStore<unknown[]>([]), moveDraftLine: vi.fn() }))
 vi.mock('../lib/settling', () => ({ useSettling: () => undefined, SETTLING_WORDS: {} }))
 vi.mock('../lib/useOrders', () => ({ useOrders: () => ({ working: world.working }) }))
-vi.mock('../lib/subs', () => ({ useTicks: () => new Map(), useQuoteSubs() {}, useCandles: (s: string | undefined, _p: string, _t: number, on: typeof world.candles) => void (world.asked.push(s), (world.candles = on)) }))
+vi.mock('../lib/subs', () => ({ heldBars: () => world.held, useTicks: () => new Map(), useQuoteSubs() {}, useCandles: (s: string | undefined, _p: string, _t: number, on: typeof world.candles) => void (world.asked.push(s), (world.candles = on)) }))
 vi.mock('../lib/textScale', () => ({ barText: () => 1, pt: (n: number) => n, useTextScale: () => 1 }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 400, h: 300 }) }))
 vi.mock('../app/Page', () => ({ useRail: () => true }))
@@ -125,6 +127,25 @@ it('new snapshots leave a chart that was scrolled back where it is, also when th
   world.candles(bars(0, 1020), true)
   expect(edge()).toBeCloseTo(at)
   expect(engine().timeScale.barSpacing).toBe(barSpacing)
+})
+
+it('a history that comes as updates, after the live bar, opens the chart as usual and is what the next launch shows', () => {
+  open()
+  world.candles(bars(0, 1000), true)
+  edge()
+  const { barSpacing } = engine().timeScale
+  choose(`S${++last}`)
+  open()
+  world.candles(bars(999, 1000), true)
+  edge()
+  world.held = bars(0, 1000)
+  world.candles(bars(0, 1000), false)
+  expect(edge()).toBe(1004)
+  expect(engine().timeScale.barSpacing).toBe(barSpacing)
+  expect(world.remember).toHaveBeenLastCalledWith(expect.any(String), world.held)
+  world.remember.mockClear()
+  world.candles(bars(1000, 1001), false)
+  expect(world.remember).not.toHaveBeenCalled()
 })
 
 it('a chart at the latest bar stays there', () => {
@@ -419,6 +440,8 @@ describe('until the next chart has bars', () => {
     // in the very render that names the new one
     expect(offers(panel)).toEqual([])
     expect(words(was)).toEqual({ all: [], bars: true })
+    // the chart itself makes the bars pale, so that what it says over them is not
+    expect(panel.find(byId('chart-plot'))!.props.className).toBe('plot')
     const next = engine()
     expect(next).not.toBe(was)
     for (const e of [was, next]) {

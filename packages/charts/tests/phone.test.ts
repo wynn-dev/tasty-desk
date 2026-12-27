@@ -539,7 +539,8 @@ describe('the phone look', () => {
     paint()
     expect(heard.onCrosshairMove).toHaveBeenLastCalledWith(null)
     expect(words()).toEqual([])
-    expect(p.overlay.ops.filter((o) => o.op !== 'save' && o.op !== 'restore')).toEqual([])
+    // pale: the ground over all of it
+    expect(p.overlay.ops.filter((o) => o.op !== 'save' && o.op !== 'restore')).toEqual([expect.objectContaining({ op: 'fillRect', x: 0, y: 0, w: 466, h: 678, color: chart.theme.background })])
     // the bars, up and down, and nothing else in any colour
     expect(new Set(p.main.ops.flatMap((o) => ('color' in o ? [o.color] : [])))).toEqual(new Set([chart.theme.up, chart.theme.down]))
     expect(stood()).toEqual(before)
@@ -566,6 +567,15 @@ describe('the phone look', () => {
     next.setTitled(true)
     chart.asBackdrop(next)
     expect(paint().right).toEqual(['AMZN', '1h', 'SIM'])
+    // at full strength over the pale bars
+    const steps: unknown[] = []
+    vi.spyOn(p.overlay, 'setAlpha').mockImplementation(((a: number) => void steps.push(a)) as never)
+    vi.spyOn(p.overlay, 'fillRect').mockImplementation(() => void steps.push('ground'))
+    vi.spyOn(p.overlay, 'fillText').mockImplementation((text) => void steps.push(text))
+    chart.invalidate(7)
+    paint()
+    expect(steps).toEqual([0.68, 'ground', 1, 'AMZN', '1h', 'SIM'])
+    vi.restoreAllMocks()
     expect(p.overlay.ops.every((o) => o.op !== 'text' || o.y > 40)).toBe(true)
     // it is painted anew for a quote
     const drawn = vi.fn()
@@ -585,6 +595,40 @@ describe('the phone look', () => {
     next.render(own)
     expect(own.overlay.texts()).toContain(next.formatPrice(next.series.close[49]!))
     expect(own.overlay.texts()).not.toContain('236.81')
+  })
+
+  it('opens on its latest bars also when the history comes as updates, after the live bar', () => {
+    const bars = randomBars(400, 3, T0, 60)
+    const { chart, paint } = phone()
+    const usual = () => {
+      paint()
+      const { barSpacing, rightIndex } = chart.timeScale
+      return [barSpacing, rightIndex - chart.series.length, chart.timeScale.x(chart.series.length - 1)]
+    }
+    chart.setBars(bars)
+    chart.showLast(90)
+    const whole = usual()
+    chart.setBars(bars.slice(-1))
+    chart.showLast(90)
+    paint()
+    // the live bar alone is a bar like others, at the right
+    expect(chart.timeScale.barSpacing).toBeLessThan(20)
+    expect(chart.timeScale.x(0)).toBeGreaterThan(chart.plotWidth / 2)
+    for (const b of bars.slice(0, -1)) chart.updateBar(b)
+    expect(usual()).toEqual(whole)
+    // a chart that has what it asked for is not opened again
+    for (const phase of ['start', 'change', 'end'] as const) chart.handleGesture({ type: 'pinch', phase, scale: phase === 'start' ? 1 : 2, focalX: 200, focalY: 200 })
+    const wide = usual()
+    chart.updateBar({ ...bars[0]!, time: bars[0]!.time - 60 })
+    expect(usual()[0]).toBe(wide[0])
+  })
+
+  it('draws nothing below the times when the prices are stretched', () => {
+    const { chart, p, paint } = phone()
+    chart.mainScale.autoScale = false
+    chart.invalidate(7)
+    paint()
+    expect(p.main.ops.flatMap((o) => (o.op === 'clip' ? [o.y + o.h] : [])).filter((y) => y > chart.mainPane.bottom)).toEqual([])
   })
 
   it('reads no price off a chart whose bars are not there yet: nothing is held, dragged or drawn', () => {

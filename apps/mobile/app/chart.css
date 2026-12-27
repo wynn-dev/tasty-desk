@@ -9,7 +9,7 @@
   opacity: 1;
   transition: opacity 0.15s ease-out;
 }
-/* the chart before it, until there are bars for this one */
+/* the interval before, until there are bars for this one; as pale as BACKDROP_VEIL leaves another symbol's */
 .plotWaits {
   opacity: 0.32;
 }

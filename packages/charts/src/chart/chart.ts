@@ -80,6 +80,8 @@ const TIME_AXIS_H = 24
 const MIN_AXIS_W = 58
 const TAG_H = 18
 const LEGEND_TOP = 6
+/** How much of another symbol's bars is covered while they stand in for the next chart. */
+const BACKDROP_VEIL = 0.68
 const LEGEND_ROW = 15
 /** The name of a level: its middle from the line, and half its ground. */
 const LEVEL = { off: 9, half: 8 }
@@ -285,6 +287,8 @@ export class ChartEngine {
   // frame state
   private dirty = LAYER_ALL
   private pendingShowLast = 0
+  /** Phone look: shown with fewer bars than it asked for, the first of them from then. */
+  private shownShort?: { bars: number; from: number }
   private lastSecond = -1
   private userMode: PriceScaleMode = 'normal'
   private legend: 'always' | 'crosshair' = 'always'
@@ -585,6 +589,7 @@ export class ChartEngine {
   showLast(bars: number): void {
     // applied in frame(), after layout and data preparation, so width and last index are current
     this.pendingShowLast = bars
+    this.shownShort = undefined
     this.invalidate(LAYER_ALL)
   }
 
@@ -1003,9 +1008,22 @@ export class ChartEngine {
     this.layout()
     this.prepare()
     this.timeScale.keepLatest()
+    // the history came after the live bar, as a stream: the chart opens again
+    const short = this.shownShort
+    if (short && this.series.time[0]! < short.from) {
+      if (this.timeScale.followLatest) this.pendingShowLast = short.bars
+      this.shownShort = undefined
+    }
     if (this.pendingShowLast > 0 && this.width > 0) {
+      const bars = this.pendingShowLast
       const last = this.series.length - 1
-      this.timeScale.setVisibleRange(Math.max(0, last - this.pendingShowLast + 1), last + this.timeScale.rightMargin)
+      let from = Math.max(0, last - bars + 1)
+      if (this.phone && last >= 0 && last < bars - 1) {
+        this.shownShort = { bars, from: this.series.time[0]! }
+        // a few bars stand at the right, no wider than a quarter of them would be
+        from = Math.min(from, last - Math.floor(bars / 4) + 1)
+      }
+      this.timeScale.setVisibleRange(from, last + this.timeScale.rightMargin)
       this.pendingShowLast = 0
       this.updateVisible()
     }
@@ -1323,8 +1341,8 @@ export class ChartEngine {
 
   /**
    * Phone look: `front`, another symbol's chart, waits for its bars, and this one stands behind it until then: its
-   * bars and nothing that says a price or a name, and no touch does anything here. What is said is the title of
-   * `front`. There is no way back from it.
+   * bars, pale, and nothing that says a price or a name, and no touch does anything here. What is said is the title of
+   * `front`, at full strength. There is no way back from it.
    */
   asBackdrop(front: ChartEngine): void {
     if (this.front === front || !this.phone) return
@@ -1604,9 +1622,9 @@ export class ChartEngine {
 
     // Keep a simple rectangular clip when the bars already fit. When the
     // user pans past an axis, continue drawing on the far side of it. (On a phone
-    // that is a strip under buttons, which looks like bars gone astray.)
+    // that is a strip under buttons, or below the times, which looks like bars gone astray.)
     const beyond = !this.phone && this.insets.right && p.clipOutRect && ts.x(n - 1) + ts.barSpacing / 2 > plotW + this.axisWidth
-    const below = this.insets.bottom && p.clipOutRect && this.panes.length === 1 && (!ms.autoScale || beyond)
+    const below = !this.phone && this.insets.bottom && p.clipOutRect && this.panes.length === 1 && (!ms.autoScale || beyond)
     const right = beyond ? this.width : plotW
     const i1 = beyond ? Math.min(n - 1, Math.ceil(ts.indexAt(this.width))) : this.i1
     p.save()
@@ -2034,6 +2052,10 @@ export class ChartEngine {
     if (front) {
       this.priceBoxes = []
       this.legendBoxes = []
+      p.setAlpha(BACKDROP_VEIL)
+      p.setFillColor(this.theme.background)
+      p.fillRect(0, 0, this.width, this.height)
+      p.setAlpha(1)
       const { top, left } = front.transition?.to ?? front.insets
       const said = front.legend === 'always' ? front.titleItems(-1) : []
       if (said.length) paintLegend(p, { ...this.phonePlace(), top, left }, said, Math.min(this.plotWidth - 4, this.width - front.legendRoom), 2)

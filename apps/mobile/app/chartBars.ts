@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { cachedBars, rememberBars } from '../lib/cache'
 import { chartView } from '../lib/chartView'
 import { INTERVALS, type IntervalId } from '../lib/intervals'
-import { useCandles } from '../lib/subs'
+import { heldBars, useCandles } from '../lib/subs'
 
 /** `late`: the server was asked, and has said nothing for a while. */
 export type BarsState = 'wait' | 'bars' | 'empty' | 'late'
@@ -46,7 +46,12 @@ export function useBars(surface: SkiaChartSurface, symbol: Instrument, interval:
     if (snapshot) {
       view.setBars(bars)
       rememberBars(key, bars)
-    } else for (const b of bars) engine.updateBar(b)
+    } else {
+      const had = engine.series.length
+      for (const b of bars) engine.updateBar(b)
+      // a slow history: the live bar was the snapshot, and the rest comes as updates
+      if (engine.series.length > had + 1) rememberBars(key, heldBars(key) ?? bars)
+    }
     tell(engine.series.length ? 'bars' : 'empty')
   })
   useEffect(() => {
@@ -84,6 +89,8 @@ export function useBars(surface: SkiaChartSurface, symbol: Instrument, interval:
   return {
     state,
     drawn,
+    /** `drawn` is another interval's: it is pale as a whole. Another symbol's makes only its bars pale (`asBackdrop`). */
+    pale: drawn !== surface && now.of === symbol.symbol,
     tryAgain() {
       tell('wait')
       setAgain(true)

@@ -39,6 +39,17 @@
 .pfHead {
   gap: 7px;
 }
+.pfTitle {
+  flex: none;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  align-items: flex-start;
+  justify-content: center;
+  line-height: 1.1;
+  white-space: nowrap;
+  text-align: left;
+}
 .pfTotal {
   font-size: calc(32px * var(--fs));
   font-weight: 600;

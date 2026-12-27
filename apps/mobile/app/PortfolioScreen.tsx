@@ -2,21 +2,30 @@
 // the followed symbol's chart beside them where there is room. The navigation
 // bar has the accounts and Settings.
 import { Stack, useRouter } from 'one'
+import { useState } from 'react'
 import { account } from '../lib/data'
 import { tail } from '../lib/orderFlow'
 import { selectAccount } from '../lib/orders'
+import { titleRoom } from '../lib/portfolio'
 import { useStore } from '../lib/store'
-import { AccountScreen } from './Account'
+import { useTextScale } from '../lib/textScale'
+import { AccountScreen, AccountTitle } from './Account'
 import { Desk } from './Desk'
+import { useWindowShape } from './reserve'
 
 export function PortfolioScreen() {
   const router = useRouter()
   const a = useStore(account)
   const list = a?.accounts ?? []
+  const shape = useWindowShape()
+  const room = titleRoom(shape, list.length > 1, useTextScale())
+  const [details, setDetails] = useState(false)
   return (
     <>
       <Stack.Screen
         options={{
+          // Keep the stack's title for VoiceOver and the return from Settings.
+          headerTitle: room ? () => <AccountTitle room={room} onDetails={setDetails} /> : room === 0 ? '' : undefined,
           unstable_headerRightItems: () => [
             ...(list.length > 1
               ? [
@@ -36,7 +45,7 @@ export function PortfolioScreen() {
           ]
         }}
       />
-      <Desk tab="portfolio" own={<AccountScreen />} />
+      <Desk tab="portfolio" own={<AccountScreen inBar={!!room} details={details} onDetails={setDetails} />} />
     </>
   )
 }

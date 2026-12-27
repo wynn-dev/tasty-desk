@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest'
 import type { Order, Position } from '@tasty-desk/core/types'
 import type { SentBracket } from '../lib/brackets'
-import { besidePosition, portfolioKey, portfolioPlace, positionSymbol } from '../lib/portfolio'
+import { besidePosition, portfolioKey, portfolioPlace, positionSymbol, titleFigures, titleRoom } from '../lib/portfolio'
+import { ems } from '../lib/gridFit'
+import { money, pnl } from '../lib/format'
 import { DUO_POSES } from '../lib/testing'
 import { orderDistance, orderStream } from '../lib/orderDistance'
 import { exitsOf, trackOf } from '../lib/positionTrack'
@@ -15,6 +17,32 @@ const p: Position = { key: 'p', accountNumber: 'one', symbol: 'ABC', underlying:
 const stop: Order = { id: 's', accountNumber: 'one', legs: [{ instrumentType: 'Equity', symbol: 'ABC', quantity: 10, action: 'Sell to Close' }], underlying: 'ABC', status: 'Live', orderType: 'Stop', stopTrigger: 90, cancellable: true, editable: false }
 const target: Order = { ...stop, id: 't', orderType: 'Limit', stopTrigger: undefined, price: 110 }
 const exits = (...orders: Order[]) => exitsOf(p, orders, [], () => false)
+
+it('uses the phone title only where the totals fit and can stay fixed', () => {
+  const { iphone, closed, flat, book } = DUO_POSES
+  for (const shape of [closed, flat, book, { ...flat, hinge: null }]) expect(titleRoom(shape, true, 1)).toBeUndefined()
+  expect(titleRoom(iphone, true, 2)).toBe(0)
+  const width = titleRoom(iphone, true, 1)!
+  expect(titleRoom(iphone, false, 1)).toBe(width + 44)
+  const short = titleFigures(width, true, 1, 92065, 3921)
+  expect(short.stacked).toBe(false)
+  expect(titleFigures(width, true, 1, 92065, -12)).toEqual(short)
+  expect(titleFigures(width, true, 1, 1234567, 123456).stacked).toBe(true)
+})
+
+it('keeps the whole total and day line inside the title at each phone width', () => {
+  for (const width of [320, 375, 402, 440]) for (const several of [true, false]) for (const scale of [0.9, 1, 1.15, 1.3]) {
+    const room = titleRoom({ ...DUO_POSES.iphone, width }, several, scale)!
+    for (const [net, day] of [[undefined, undefined], [92065, 3921], [1234567, 123456], [-12345678, -9876543]]) {
+      const fit = titleFigures(room, several, scale, net, day)
+      const total = ems(money(net, 0)) * fit.total
+      const change = fit.slot + 4 + fit.caption * (several ? 6.25 : 3)
+      expect(fit.slot).toBeGreaterThanOrEqual(ems(pnl(day, 0)) * fit.daily)
+      expect(fit.stacked ? Math.max(total, change) : total + 8 + change).toBeLessThanOrEqual(room)
+      expect((fit.total + (fit.stacked ? fit.daily : 0)) * 1.1).toBeLessThanOrEqual(44)
+    }
+  }
+})
 
 it('opening a position follows its contract only when the chart is in view', () => {
   const future = { ...p, instrumentType: 'Future' as const, underlying: '/ES', symbol: '/ESH7', streamerSymbol: '/ESH27:XCME', multiplier: 50 }

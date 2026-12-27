@@ -23,7 +23,7 @@ import { openContract } from '../lib/openContract'
 import { bracketMates, selectAccount, ticketPhase } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, totals, viewOf, type PositionView } from '../lib/pnl'
-import { besidePosition, portfolioKey, portfolioPlace, portfolioToShow, positionSymbol } from '../lib/portfolio'
+import { besidePosition, portfolioKey, portfolioPlace, portfolioToShow, positionSymbol, titleFigures } from '../lib/portfolio'
 import { exitsOf, trackOf, type Exit } from '../lib/positionTrack'
 import { useQuoteBook } from '../lib/quotes'
 import { selectSymbol, ui, type PortfolioPart } from '../lib/state'
@@ -52,7 +52,6 @@ function usePositions() {
   const positions = useStore(account, (a) => a?.positions ?? NONE)
   const live = useStore(accountLive)
   const streaming = useStore(conn, (c) => c.state === 'ready' && c.status?.marketData === 'connected')
-  useQuoteSubs(positions.map((p) => p.streamerSymbol))
   const book = useQuoteBook()
   return positions.map((p) => {
     const s = p.streamerSymbol
@@ -64,10 +63,42 @@ function Figure({ label, children }: { label: string; children: ReactNode }) {
   return <div className="col pfFigure"><span className="lbl">{label}</span><span>{children}</span></div>
 }
 
-function AccountHead({ positions, loading }: { positions: PositionView[]; loading: boolean }) {
-  const [details, setDetails] = useState(false)
-  // Desk already leaves the top margin where the system puts the tabs on the side.
-  const top = useRail() ? 0 : 12
+type HeadProps = { inBar: boolean; details: boolean; onDetails: (open: boolean) => void }
+
+/** Quotes update the native title's contents without reconfiguring its buttons. */
+export function AccountTitle({ room, onDetails }: Pick<HeadProps, 'onDetails'> & { room: number }) {
+  const a = useStore(account)
+  const live = useStore(accountLive)
+  const { day, stale } = totals(usePositions(), a?.closedToday)
+  const net = a?.balances?.netLiq
+  const suffix = a?.accountNumber && a.accounts.length > 1 ? ' ' + tail(a.accountNumber) : ''
+  const fit = titleFigures(room, !!suffix, useTextScale(), net, day)
+  const old = stale || !live
+  const dark = useDark()
+  const label = 'Portfolio' + suffix + ', net liquidation ' + value(money(net)) + ', ' + profit(day) + ' today' + (old ? ', stale' : '')
+  return (
+    <button
+      type="button"
+      className={dark ? 'td bare pfTitle' : 'td td-light bare pfTitle'}
+      style={{ width: room }}
+      aria-label={label}
+      onClick={() => onDetails(true)}
+      disabled={!a}
+      data-testid="account-title"
+    >
+      <div className={fit.stacked ? 'col' : 'row'} style={{ columnGap: 8 }}>
+        <span className={live ? '' : 'muted'} style={{ fontSize: fit.total, fontWeight: 600 }} data-testid="net-liq">{dollars(net)}</span>
+        <div className="row" style={{ gap: 4 }}>
+          <span className={tone(day, old)} style={{ fontSize: fit.daily, minWidth: fit.slot, textAlign: fit.stacked ? 'left' : 'right', fontWeight: 600 }} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
+          <span className="muted" style={{ fontSize: fit.caption }}>today{suffix}</span>
+        </div>
+      </div>
+    </button>
+  )
+}
+
+function AccountHead({ positions, loading, inBar, details, onDetails }: HeadProps & { positions: PositionView[]; loading: boolean }) {
+  const top = useRail() || inBar ? 0 : 12
   const a = useStore(account)
   const live = useStore(accountLive)
   const { day, open, stale } = totals(positions, a?.closedToday)
@@ -77,23 +108,30 @@ function AccountHead({ positions, loading }: { positions: PositionView[]; loadin
   const suffix = a?.accountNumber ? tail(a.accountNumber) : ''
   const powers = [['Option power', b?.derivativeBp], ['Stock power', b?.equityBp], ['Cash', b?.cash]] as const
   const figures = [['Net\u00a0liquidation', b?.netLiq], ...powers, ['Day trading power', b?.dayTradingBp], ['Maintenance requirement', b?.maintenanceReq], ['Maintenance excess', b?.maintenanceExcess], ['Pending cash', b?.pendingCash]] as const
-  if (loading) return <div className="col pfHead" style={{ gap: 12, paddingTop: top }}><div className="pfPlaceholder" style={{ height: pt(36), width: '70%' }} /><div className="pfPlaceholder" style={{ height: pt(34) }} /></div>
+  if (loading) return (
+    <div className="col pfHead" style={{ gap: 12, paddingTop: top }}>
+      {inBar ? null : <div className="pfPlaceholder" style={{ height: pt(36), width: '70%' }} />}
+      <div className="pfPlaceholder" style={{ height: pt(34) }} />
+    </div>
+  )
   return (
     <>
-      <button type="button" className={live ? 'pfHead' : 'pfHead muted'} style={{ paddingTop: top }} onClick={() => setDetails(true)} data-testid="account-line">
-        <div className="row pfWrap" style={{ columnGap: 12 }}>
-          <span className="pfTotal" aria-label={'Net liquidation ' + value(money(b?.netLiq))} data-testid="net-liq">{dollars(b?.netLiq)}</span>
-          <div className="row pfWrap" style={{ gap: 6 }}>
-            <span className={'pfMain ' + tone(day, old)} style={{ minWidth: pt(70), textAlign: 'right' }} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
-            <span className="muted">{a && a.accounts.length > 1 ? 'today ' + suffix : 'today'}</span>
+      <button type="button" className={live ? 'pfHead' : 'pfHead muted'} style={{ paddingTop: top }} onClick={() => onDetails(true)} data-testid="account-line">
+        {inBar ? null : (
+          <div className="row pfWrap" style={{ columnGap: 12 }}>
+            <span className="pfTotal" aria-label={'Portfolio, net liquidation ' + value(money(b?.netLiq))} data-testid="net-liq">{dollars(b?.netLiq)}</span>
+            <div className="row pfWrap" style={{ gap: 6 }}>
+              <span className={'pfMain ' + tone(day, old)} style={{ minWidth: pt(70), textAlign: 'right' }} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
+              <span className="muted">{a && a.accounts.length > 1 ? 'today ' + suffix : 'today'}</span>
+            </div>
           </div>
-        </div>
+        )}
         <div className="row pfWrap" style={{ columnGap: 18 }}>
           {powers.map(([k, v]) => <Figure key={k} label={k}>{dollars(v)}</Figure>)}
         </div>
       </button>
       {details ? (
-        <TallSheet open title={(who?.nickname || 'Account') + ' ' + suffix} share={0.76} onClose={() => setDetails(false)} testID="account-details">
+        <TallSheet open title={(who?.nickname || 'Account') + ' ' + suffix} share={0.76} onClose={() => onDetails(false)} testID="account-details">
           <div className="col" style={{ padding: '6px 18px 22px' }}>
             {who ? <span className="muted">{[who.accountType, who.marginOrCash, who.authorityLevel].filter(Boolean).join(', ')}</span> : null}
             {figures.map(([k, v]) => <div key={k} className="row pfDetail"><span className="muted" style={{ flex: 'none', maxWidth: '100%' }}>{k}</span><span className={live ? '' : 'muted'}>{value(money(v))}</span></div>)}
@@ -569,14 +607,14 @@ function List({ place, part, scroller, children }: { place: Place; part: Portfol
   )
 }
 
-export function AccountScreen() {
+export function AccountScreen(head: HeadProps) {
   const a = useStore(account)
   const c = useStore(conn)
   const id = portfolioKey(c.pairing?.serverId, c.status?.env, a?.accountNumber)
-  return <Portfolio key={id} id={id} />
+  return <Portfolio key={id} id={id} head={head} />
 }
 
-function Portfolio({ id }: { id?: string }) {
+function Portfolio({ id, head }: { id?: string; head: HeadProps }) {
   const a = useStore(account)
   const [place] = useState(() => portfolioPlace(id))
   const [part, setPart] = useState(place.place.part)
@@ -586,6 +624,7 @@ function Portfolio({ id }: { id?: string }) {
   const scale = useTextScale()
   const loading = !a || a.loaded === false && !a.balances && !a.positions.length && !a.orders.length
   const positions = usePositions()
+  useQuoteSubs(positions.map(({ p }) => p.streamerSymbol))
   const choice = useStore(portfolioToShow)
   const requested = useStore(orderToShow)
   const sending = useStore(ticketPhase, (p) => p.kind === 'sending')
@@ -611,7 +650,7 @@ function Portfolio({ id }: { id?: string }) {
   }, [id, choice, place, requested])
   const header = (
     <>
-      <AccountHead positions={positions} loading={loading} />
+      <AccountHead positions={positions} loading={loading} {...head} />
       <div style={{ padding: '2px 14px 6px', flex: 'none' }}>
         <iOS.Picker
           label="Portfolio" selection={part} testID="portfolio-switch" style={{ height: 44 }}

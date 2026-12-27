@@ -7,7 +7,7 @@ import { ordersForChart } from '../lib/orderRows'
 import { noLegReports, legReports, option, neighbor, partialVertical, reports, thenLive } from '../../../packages/core/tests/orderReports'
 import { ChangePrice } from '../app/ChangePrice'
 import { ChainGrid, useChainMarks } from '../app/chain/Grid'
-import { AccountScreen, Orders } from '../app/Account'
+import { AccountScreen, AccountTitle, Orders } from '../app/Account'
 import { account } from '../lib/data'
 import { intents } from '../lib/intents'
 
@@ -16,7 +16,7 @@ const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.js
 const permissions = vi.hoisted(() => ({ now: ['modify'], readOnly: false }))
 
 // Render the screen with a paired device, synchronous snapshots and plain swipe controls.
-vi.mock('one', () => ({ One: {} }))
+vi.mock('one', () => ({ One: {}, useSystemScheme: () => 'dark' }))
 vi.mock('one/ios', () => ({ iOS: { Image: () => null, ContentUnavailableView: () => null, Gauge: () => null, Picker: () => null, Text: () => null } }))
 vi.mock('one/ui', () => ({
   Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' },
@@ -56,12 +56,26 @@ it('puts unknown sends with Check now above newer pending sends and working orde
   }
 })
 
+it('gives the native title the screen name and exact balance, keeping one copy of the figures', () => {
+  account.set({
+    accountNumber: 'A0001', accounts: [{ accountNumber: 'A0001' }, { accountNumber: 'B0002' }],
+    positions: [], orders: [], balances: { netLiq: 1234567.89, cash: 6543 }
+  })
+  const onDetails = () => {}
+  const title = renderToStaticMarkup(createElement(AccountTitle, { room: 266, onDetails }))
+  const body = renderToStaticMarkup(createElement(AccountScreen, { inBar: true, details: false, onDetails }))
+  expect(title).toContain('aria-label="Portfolio …0001, net liquidation $1,234,567.89, – today')
+  expect(title).toContain('>$1,234,568<')
+  expect(body).not.toContain('net-liq')
+  expect(body).toContain('>$6,543<')
+})
+
 it('shows only the last position size through a fill and waits for the account to confirm it', () => {
   const position: Position = { key: 'held', accountNumber: neighbor.accountNumber, symbol: 'AMD', underlying: 'AMD', instrumentType: 'Equity', quantity: 50, stale: true }
   const fill: Order = { ...neighbor, status: 'Filled', legs: [{ symbol: 'AMD', instrumentType: 'Equity', action: 'Buy to Open', quantity: 5 }] }
   const show = (p: Position) => {
     account.set({ accounts: [], positions: [p], orders: [fill] })
-    return renderToStaticMarkup(createElement(AccountScreen))
+    return renderToStaticMarkup(createElement(AccountScreen, { inBar: false, details: false, onDetails: () => {} }))
   }
   const pending = show(position)
   expect(pending).toContain('AMD, 50 shares, Size unconfirmed, No exits, average –, now –')

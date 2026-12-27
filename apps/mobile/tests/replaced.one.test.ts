@@ -115,14 +115,14 @@ for (const [what, changes, left, reads] of [
         await working(app, ...left)
         await until(app, shows(app, 'No stop loss is working for bracket #1000000 (JPM, …0001)'), 'the warning')
         expect(await shows(app, `${reads}#1000002 was replaced by #1000003; its end is not reported yet.`)()).toBe(true)
-        expect(await app.getByTestId('lost-exit').count()).toBe(1)
+        expect(await app.getByTestId('lost-exit-close').count()).toBe(1)
         // dismissed: the late report is no new loss
         await app.getByTestId('lost-exit-close').tap()
-        await until(app, async () => (await app.getByTestId('lost-exit').count()) === 0, 'dismissed')
+        await until(app, async () => (await app.getByTestId('lost-exit-close').count()) === 0, 'dismissed')
         await happens('release')
         await app.clock.advance(1500)
         await working(app, ...left)
-        expect(await app.getByTestId('lost-exit').count()).toBe(0)
+        expect(await app.getByTestId('lost-exit-close').count()).toBe(0)
       }),
     { targets: ['ios'] }
   )

@@ -86,6 +86,9 @@ test(
   'ticket: on the folded Duo the reason a Review failed comes into view, every time',
   async () => {
     const s = await testServer()
+    // one server for every test here: the ones before this have sent orders
+    const sends = () => s.audit(50).filter((x) => x.action === 'orders.submit').length
+    const before = sends()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
     await until(app, exists(app, 'ticket-limit'), 'an order to start with')
     await app.getByTestId('ticket-type-switch-stop-limit').tap()
@@ -109,7 +112,7 @@ test(
     await failReview()
     await type(app, 'ticket-stop', '1000')
     await until(app, async () => !(await shows(app, 'Enter a stop price')()), 'the reason gone after a second failure')
-    expect(s.audit(50).filter((a) => a.action === 'orders.submit').length).toBe(0)
+    expect(sends()).toBe(before)
   },
   { targets: ['ios'] }
 )

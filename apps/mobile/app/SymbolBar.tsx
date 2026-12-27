@@ -165,19 +165,22 @@ function More({ inst, room }: { inst: Instrument; room: number }) {
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   const earnings = useMetrics(inst.symbol)?.earnings?.date?.slice(0, 10)
-  const cells: [string, string][] = [
+  const cells: [string, string | false | undefined | ''][] = [
     ['Bid', px(q?.bid)],
     ['Ask', px(q?.ask)],
-    ['Range', `${px(q?.low)} to ${px(q?.high)}`],
+    ['Range', q?.low != null && q.high != null && `${px(q.low)} to ${px(q.high)}`],
     ['Volume', compact(q?.volume)],
-    ['Volatility', ivPct(q?.iv)],
-    ...(earnings && earnings >= easternDateOf(Date.now()) ? [['Next earnings', dayMonth(earnings)] as [string, string]] : [])
+    // not every symbol has these
+    ['Volatility', q?.iv != null && ivPct(q.iv)],
+    ['Next earnings', earnings && earnings >= easternDateOf(Date.now()) && dayMonth(earnings)]
   ]
   let left = room
   return (
     <>
       {cells
-        .filter(([k, v]) => {
+        .filter((c): c is [string, string] => {
+          const [k, v] = c
+          if (!v) return false
           left -= Math.max(ems(k) * 12, ems(v) * 13.5) + 24
           return left >= 0
         })

@@ -1,11 +1,11 @@
 import { Stack } from 'one'
-import { TabStack, titled } from '../../../app/header'
+import { TabStack, useTitle } from '../../../app/header'
 
 export default function PortfolioLayout() {
   return (
     <TabStack>
-      <Stack.Screen name="index" options={titled('Portfolio')} />
-      <Stack.Screen name="settings" options={titled('Settings')} />
+      <Stack.Screen name="index" options={useTitle('Portfolio')} />
+      <Stack.Screen name="settings" options={useTitle('Settings')} />
     </TabStack>
   )
 }

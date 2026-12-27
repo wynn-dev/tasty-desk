@@ -1,10 +1,10 @@
 import { Stack } from 'one'
-import { TabStack, titled } from '../../../app/header'
+import { TabStack, useTitle } from '../../../app/header'
 
 export default function ListsLayout() {
   return (
     <TabStack>
-      <Stack.Screen name="index" options={titled('Lists')} />
+      <Stack.Screen name="index" options={useTitle('Lists')} />
     </TabStack>
   )
 }

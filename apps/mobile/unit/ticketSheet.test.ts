@@ -38,7 +38,11 @@ describe('how tall the ticket is', () => {
 
   it('has one height where a second is as good as the same', () => {
     const room = sheetRoom(closed)
-    for (const needs of [room - 10, room, room + 200]) expect(ticketHeights(closed, needs, 0)).toMatchObject({ stops: [room], height: room, tight: needs > room })
+    for (const needs of [room - 10, room, room + 200]) expect(ticketHeights(closed, needs, 0)).toMatchObject({ stops: [room - 1], height: room, tight: needs > room })
+  })
+
+  it('goes back to its lowest height once smaller text gives it two: the only one is none of them', () => {
+    for (const w of [closed, iphone]) expect(ticketHeights(w, 330, 0).stops).not.toContain(ticketHeights(w, 900, 0).stops[0])
   })
 
   it('ends above the keyboard, its last button with it, and leaves its top in the window', () => {

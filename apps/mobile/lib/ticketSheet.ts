@@ -36,7 +36,9 @@ export function ticketHeights(w: LayoutInput, needs: number, keyboard: number): 
     const height = Math.min(needs, room)
     return { stops: [height], height, spare: 0 }
   }
-  const [stops, spare] = needs + STEP < room ? [[needs, room], 0] : [[room], Math.max(0, room - needs)]
+  // The only stop is a point lower than the pulled-up one. A sheet stays at a height it still has: it would rest
+  // pulled up, on half a row, once smaller text gives it a lower one again.
+  const [stops, spare] = needs + STEP < room ? [[needs, room], 0] : [[room - 1], Math.max(0, room - needs)]
   // iOS adds the home indicator's room to a height it is given: that shows too
   return { stops, height: room, spare: spare + w.insets.bottom, tight: needs > room }
 }

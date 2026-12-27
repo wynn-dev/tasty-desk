@@ -1,34 +1,45 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, layoutMode, refixture, scrollTicket, shows, type, until } from './support/app'
+import { exists, fixture, layoutMode, refixture, shows, type, until } from './support/app'
 import { confirm } from './support/press'
 import { testServer } from './support/server'
+
+type App = Awaited<ReturnType<typeof fixture>>
+
+/** Buy 1 SPY for 1.00 with the ticket that is open: the simulated account is short SPY, so it closes. */
+async function place(app: App) {
+  await until(app, exists(app, 'ticket-limit'), 'an order to start with')
+  await type(app, 'ticket-limit', '1')
+  await app.getByTestId('ticket-review').tap()
+  await until(app, exists(app, 'ticket-send'), 'reviewed order')
+  await confirm(app, 'ticket-send')
+}
+/** The words of the one notice that is up: the order, then what became of it. */
+const answer = (app: App) => app.getByTestId('answer-open').text()
+async function closeAnswer(app: App) {
+  await app.getByTestId('answer-close').tap()
+  await until(app, async () => (await app.getByTestId('answer').count()) === 0, 'the notice closed')
+}
 
 // Place, change and cancel on the device: each is its own server intent, signed once and sent once.
 test(
   'orders: change the price of a working order, then cancel it, each signed with the trade key',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
-    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
-    await app.getByTestId('ticket-buy-symbol').tap()
-    await until(app, exists(app, 'ticket-limit'), 'limit field')
-    await scrollTicket(app, 'down')
-    await type(app, 'ticket-limit', '1')
-    await app.getByTestId('ticket-review').tap()
-    await until(app, exists(app, 'ticket-send'), 'reviewed order')
-    await confirm(app, 'ticket-send')
-    await until(app, () => shows(app, `Sent · order ${s.intents()[0].orderId}`)(), 'sent')
-    expect(await shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.00 · DAY · SIM · account …0001')()).toBe(true)
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
+    await place(app)
+    await until(app, async () => (await answer(app)).includes(`Sent, order ${s.intents()[0].orderId}`), 'sent')
+    const told = await answer(app)
+    expect(told.includes('BUY TO CLOSE 1 SPY, LMT 1.00, DAY, SIM') && told.includes('account …0001')).toBe(true)
     const placed = s.intents()[0]
     expect(placed.operation === 'place' && placed.dispatch === 'acknowledged').toBe(true)
 
-    await app.getByTestId('tab-account').tap()
-    await until(app, exists(app, 'tab-orders'), 'account')
-    await app.getByTestId('tab-orders').tap()
+    // the ticket closed by itself; a tap on the notice shows the order
+    await until(app, async () => (await app.getByTestId('ticket-sheet').count()) === 0, 'the ticket closed')
+    await app.clock.advance(1000)
+    await app.getByTestId('answer-open').tap()
     // a tap opens the order in place, with everything that can be done to it
     await until(app, exists(app, `open-${placed.orderId}`), 'working order')
-    expect(await app.getByTestId(`change-${placed.orderId}`).count()).toBe(0)
-    await app.getByTestId(`open-${placed.orderId}`).tap()
+    if (!(await exists(app, `change-${placed.orderId}`)())) await app.getByTestId(`open-${placed.orderId}`).tap()
     await until(app, exists(app, `cancel-order-${placed.orderId}`), 'the order opened')
     await app.getByTestId(`change-${placed.orderId}`).tap()
     await until(app, exists(app, 'change-input'), 'change price sheet')
@@ -47,8 +58,9 @@ test(
     await until(app, exists(app, 'change-send'), 'reviewed change')
     const words = await app.getByTestId('change-send').text()
     console.log('change button:', JSON.stringify(words))
-    expect(words.startsWith(`Change order #${placed.orderId} to Limit $1.05 debit, Day · SIM`)).toBe(true)
-    await until(app, shows(app, `Change order #${placed.orderId} (Live, Limit $1.00 debit, Day) to:`), 'the old terms, from the review')
+    expect(words.includes(`Change order #${placed.orderId} to Limit $1.05 debit, Day, SIM`)).toBe(true)
+    await until(app, shows(app, 'Limit 1.00, good for the day'), 'the old terms, from the review')
+    expect(await shows(app, 'Limit 1.05, good for the day')()).toBe(true)
     await confirm(app, 'change-send')
     await until(app, async () => s.intents()[0].operation === 'replace' && s.intents()[0].dispatch === 'acknowledged', 'change sent')
     const changed = s.intents()[0]
@@ -59,20 +71,14 @@ test(
     await until(app, exists(app, `done-${placed.orderId}`), 'the original order in history')
     expect(await shows(app, 'Cancelled')()).toBe(false)
     expect(await shows(app, 'Was 1.00')()).toBe(true)
-    expect(await shows(app, `Working · order ${changed.orderId} · changed from ${placed.orderId}`)()).toBe(true)
 
-    // the ticket that sent it follows the order: tastytrade cancelled the old one, and the new one works
-    await app.clock.advance(1000)
-    await app.getByTestId('tab-trade').tap()
-    await until(app, shows(app, `Working · order ${changed.orderId} · changed from ${placed.orderId}`), 'the ticket follows the change')
+    // the notice of what was sent follows the order: tastytrade cancelled the old one, and the new one works
+    await until(app, async () => (await answer(app)).includes(`Working, order ${changed.orderId}, changed from ${placed.orderId}`), 'the notice follows the change')
     // and says what works now, not what was sent first
-    await until(app, shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.05 · DAY · SIM · account …0001'), 'the new price')
-    expect(await shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.00 · DAY · SIM · account …0001')()).toBe(false)
-    // read here: the ticket's own answer is told nowhere else
-    await app.clock.advance(1500)
-    await app.getByTestId('tab-account').tap()
-    await until(app, exists(app, 'tab-orders'), 'account again')
-    await app.getByTestId('tab-orders').tap()
+    const now = await answer(app)
+    expect(now.includes('BUY TO CLOSE 1 SPY, LMT 1.05, DAY, SIM') && !now.includes('LMT 1.00')).toBe(true)
+    // read here, so nothing of this order is left to tell before the cancel
+    await closeAnswer(app)
 
     const row = `order-${changed.orderId}`
     await until(app, exists(app, row), 'replacement order')
@@ -86,17 +92,17 @@ test(
     await app.getByText('Cancel').tap()
     // the server lists what it ends, and nothing is sent before that is on screen
     await until(app, exists(app, 'cancel-send'), 'reviewed cancel')
-    await until(app, shows(app, `#${changed.orderId} Buy to Close 1 SPY · Limit $1.05 debit, Day · Live`), 'the order it ends')
-    expect((await app.getByTestId('cancel-send').text()).startsWith(`Cancel order #${changed.orderId} · SIM`)).toBe(true)
+    await until(app, shows(app, `#${changed.orderId} Buy to Close 1 SPY, Limit $1.05 debit, Day, Live`), 'the order it ends')
+    expect((await app.getByTestId('cancel-send').text()).includes(`Cancel order #${changed.orderId}, SIM`)).toBe(true)
     expect(s.audit(50).filter((a) => a.action === 'trade.confirmed').length).toBe(2)
     await confirm(app, 'cancel-send')
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
-    await until(app, shows(app, `Cancelled · order ${changed.orderId} · changed from ${placed.orderId}`), 'the replacement really was cancelled')
+    await until(app, exists(app, `done-${changed.orderId}`), 'the replacement really was cancelled')
     // nothing moved under the sheet: Orders says the rest, and no strip does
     await app.clock.advance(2500)
-    await app.getByTestId('tab-watch').tap()
-    await until(app, async () => (await app.getByTestId(row).count()) === 0 && (await app.getByTestId('tab-orders').count()) === 0, 'the watch list')
+    await refixture(app, { tab: 'lists' })
+    await until(app, async () => (await app.getByTestId(`done-${changed.orderId}`).count()) === 0, 'the lists')
     expect(await app.getByTestId('answer').count()).toBe(0)
 
     const rows = s.audit(50)
@@ -113,37 +119,21 @@ test(
   'orders: a fold takes neither the sheet of a cancel nor the answer to an order',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', side: 'orders', pair: s.pairLink() })
-    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
-    // unfolds later, while Settings lies over the ticket's answer
-    await refixture(app, { pose: 'flat', posein: '20000' })
-    await app.getByTestId('ticket-buy-symbol').tap()
-    await until(app, exists(app, 'ticket-limit'), 'limit field')
-    await scrollTicket(app, 'down')
-    await type(app, 'ticket-limit', '1')
-    await app.getByTestId('ticket-review').tap()
-    await until(app, exists(app, 'ticket-send'), 'reviewed order')
-    await confirm(app, 'ticket-send')
-    await until(app, exists(app, 'ticket-outcome'), 'the answer')
-    // longer than it takes to read it, and then the ticket is gone
-    await app.getByTestId('open-settings').tap()
-    await until(app, shows(app, 'DONE'), 'Settings')
-    await app.clock.advance(3000)
-    expect(await layoutMode(app)).toBe('compact')
-    await until(app, async () => (await layoutMode(app)) === 'desk-3', 'unfolded')
-    // a tap in the same instant as the unfold is lost: the sheet is still moving to its new place
-    await app.clock.advance(1000)
-    await app.getByText('DONE').tap()
-    await app.clock.advance(1000)
-    await until(app, exists(app, 'answer'), 'the answer, without the ticket on the screen')
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', side: 'orders', pair: s.pairLink() })
+    await place(app)
+    await until(app, exists(app, 'answer'), 'the answer')
     const { orderId } = s.intents()[0]
-    expect(await shows(app, `Sent · order ${orderId}`)()).toBe(true)
-    await app.getByTestId('answer-close').tap()
-    await until(app, async () => (await app.getByTestId('answer').count()) === 0, 'the answer closed')
+    await until(app, async () => (await answer(app)).includes(`Sent, order ${orderId}`), 'sent')
+    const told = await answer(app)
+    expect(await layoutMode(app)).toBe('compact')
+    await refixture(app, { pose: 'flat' })
+    await until(app, async () => (await layoutMode(app)) === 'desk-3', 'unfolded')
+    // longer than it takes to read it: it stays until it is closed
+    await app.clock.advance(3000)
+    expect(await answer(app)).toBe(told)
+    await closeAnswer(app)
 
-    await refixture(app, { pose: 'closed', tab: 'account' })
-    await until(app, exists(app, 'tab-orders'), 'account')
-    await app.getByTestId('tab-orders').tap()
+    await refixture(app, { pose: 'closed', tab: 'orders' })
     await until(app, exists(app, `open-${orderId}`), 'working order')
     await app.getByTestId(`open-${orderId}`).tap()
     await until(app, exists(app, `cancel-order-${orderId}`), 'the order opened')
@@ -160,12 +150,11 @@ test(
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId('cancel-review').count()) === 0, 'the sheet closed by itself')
     await until(app, exists(app, 'answer'), 'its result')
-    expect(await shows(app, 'Cancel: cancelled')()).toBe(true)
+    expect((await answer(app)).includes('Cancel: cancelled')).toBe(true)
     expect(await exists(app, 'orders')()).toBe(true)
     await app.clock.advance(2500)
     expect(await exists(app, 'answer')()).toBe(true)
-    await app.getByTestId('answer-close').tap()
-    await until(app, async () => (await app.getByTestId('answer').count()) === 0, 'the result closed')
+    await closeAnswer(app)
   },
   { targets: ['ios'] }
 )

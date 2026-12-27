@@ -1,5 +1,6 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, scrollTicket, shows, type, until } from './support/app'
+import { exists, fixture, pickInMenu, refixture, scrollTicket, shows, type, until } from './support/app'
+import { pickSymbol } from './support/pick'
 import { confirm } from './support/press'
 import { testServer } from './support/server'
 
@@ -8,33 +9,37 @@ test(
   'ticket: dry run, exact send text, confirmed with the trade key',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
-    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
-    await app.getByTestId('ticket-buy-symbol').tap()
-    await until(app, exists(app, 'ticket-limit'), 'limit field')
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
+    // it starts with the symbol on the chart, and nothing is asked of the server for that
+    await until(app, exists(app, 'ticket-limit'), 'an order to start with')
+    expect(s.intents().length).toBe(0)
     // the prices to pick from are live
-    const mid = () => app.getByTestId('ticket-mid').text()
-    await until(app, exists(app, 'ticket-mid'), 'market prices')
+    await app.getByTestId('ticket-limit').tap()
+    const mid = () => app.getByTestId('ticket-keys-mid').text()
+    await until(app, exists(app, 'ticket-keys-mid'), 'market prices above the keyboard')
     const first = await mid()
     await until(app, async () => (await mid()) !== first, `a mid other than ${first}`)
-    await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     const sendText = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(sendText))
-    expect(sendText.includes('BUY TO CLOSE 1 SPY · LMT 1.00 · DAY · SIM')).toBe(true)
-    expect(sendText.includes('Confirm with')).toBe(true)
+    expect(sendText.includes('BUY TO CLOSE 1 SPY, LMT 1.00, DAY, SIM, account …0001')).toBe(true)
+    expect(sendText.includes('Send with')).toBe(true)
 
-    // an edit drops the review
-    await scrollTicket(app, 'up')
-    await type(app, 'ticket-limit', '1.01')
-    await until(app, exists(app, 'ticket-review'), 'review again')
+    // Edit goes back to the fields and drops the review
+    await app.getByTestId('ticket-edit').tap()
+    await until(app, exists(app, 'ticket-review'), 'the fields')
     expect(await app.getByTestId('ticket-send').count()).toBe(0)
+    await type(app, 'ticket-limit', '1.01')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed again')
+    expect((await app.getByTestId('ticket-send').text()).includes('LMT 1.01')).toBe(true)
     await confirm(app, 'ticket-send')
-    await until(app, () => shows(app, `Sent · order ${s.intents()[0].orderId}`)(), 'sent')
+    // it is the market's now: the ticket closes, and its notice tells the rest
+    await until(app, async () => (await app.getByTestId('answer-open').text()).includes(`Sent, order ${s.intents()[0].orderId}`), 'sent')
+    expect(await app.getByTestId('ticket-send').count()).toBe(0)
+    await until(app, async () => (await app.getByTestId('ticket-sheet').count()) === 0, 'the ticket closed')
 
     // the server checked one trade-key signature and sent one order
     const rows = s.audit(20)
@@ -47,27 +52,18 @@ test(
 )
 
 // What can be signed without scrolling says all that will be sent: on the folded
-// Duo the review comes into view, and Send names each exit with its own time in force.
+// Duo the review is in view, and Send names each exit with its own time in force.
 test(
   'ticket: on the folded Duo a bracket is reviewed and sent with both exits in view',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', grid: 'text', pose: 'closed', tab: 'watch', pair: s.pairLink() })
-    await until(app, exists(app, 'watch-add'), 'watchlist')
-    await app.getByTestId('watch-add').tap()
-    await until(app, exists(app, 'search-input'), 'search sheet')
-    await app.getByTestId('search-input').fill('JPM')
-    await until(app, exists(app, 'search-result-JPM'), 'JPM suggestion')
-    await app.getByTestId('search-result-JPM').tap()
-    await until(app, async () => (await app.getByTestId('symbol-strip').text()).includes('JPM'), 'JPM selected')
-    await app.clock.advance(1000)
-    await app.getByTestId('tab-trade').tap()
-    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
-    await app.getByTestId('ticket-buy-symbol').tap()
-    await until(app, exists(app, 'ticket-limit'), 'limit field')
-    await scrollTicket(app, 'down')
-    await app.getByTestId('ticket-bracket').tap()
-    await until(app, exists(app, 'ticket-sl'), 'exits')
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', grid: 'text', pose: 'closed', tab: 'lists', pair: s.pairLink() })
+    // the ticket starts with the symbol that was picked, wherever that was
+    await pickSymbol(app, 'JPM')
+    await app.getByTestId('bar-trade').tap()
+    await until(app, exists(app, 'ticket-sl'), 'a ticket with exits')
+    // the first quote brings its price
+    await until(app, async () => /\d/.test(await app.getByTestId('ticket-limit').text()), 'its price')
     await type(app, 'ticket-tp', '400')
     await type(app, 'ticket-sl', '200')
 
@@ -76,45 +72,41 @@ test(
     await app.clock.advance(1000)
     const sendText = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(sendText))
-    expect(/BUY 1 JPM · LMT [\d.]+ · DAY · TP 400.00 GTC \/ SL 200.00 GTC · SIM/.test(sendText)).toBe(true)
-    // Send is at the end of the review: this tap lands only if both came into view
+    expect(/BUY 1 JPM, LMT [\d.]+, DAY, TP 400.00 GTC \/ SL 200.00 GTC, SIM/.test(sendText)).toBe(true)
+    // Send is at the end of the review: this tap lands only if both are in view
     await confirm(app, 'ticket-send')
     await until(app, async () => s.intents()[0]?.dispatch === 'acknowledged', 'bracket sent')
   },
   { targets: ['ios'] }
 )
 
-// A Review that did not pass never looks like a dead tap: its reason comes into
-// view at the end of the form, also when the same Review fails twice in a row.
+// A Review that did not pass never looks like a dead tap: its reason is in view
+// above it, also when the same Review fails twice in a row.
 test(
   'ticket: on the folded Duo the reason a Review failed comes into view, every time',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
-    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
-    await app.getByTestId('ticket-buy-symbol').tap()
-    await until(app, exists(app, 'ticket-limit'), 'limit field')
-    await app.getByText('STP LMT').tap()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
+    await until(app, exists(app, 'ticket-limit'), 'an order to start with')
+    await pickInMenu(app, 'Order type, Limit', 'Stop limit')
     await until(app, exists(app, 'ticket-stop'), 'stop field')
 
-    // the bracket switch is right above the reason, below the fold until the
-    // form scrolls there: these taps land only if it did
     const failReview = async () => {
       await app.getByTestId('ticket-review').tap()
       await until(app, shows(app, 'Enter a stop price'), 'why it was not sent')
       await app.clock.advance(1000)
     }
     await failReview()
-    await app.getByTestId('ticket-bracket').tap()
-    await until(app, exists(app, 'ticket-tp'), 'bracket on')
-    await app.getByTestId('ticket-bracket').tap()
-    await until(app, async () => !(await exists(app, 'ticket-tp')()), 'bracket off')
+    // a field changes, and the reason for the order before it goes
+    await type(app, 'ticket-qty', '2')
+    await until(app, async () => !(await shows(app, 'Enter a stop price')()), 'the reason gone')
 
     await failReview()
     await scrollTicket(app, 'up')
     await failReview()
-    await app.getByTestId('ticket-bracket').tap()
-    await until(app, exists(app, 'ticket-tp'), 'bracket on after a second failure')
+    await type(app, 'ticket-stop', '1000')
+    await until(app, async () => !(await shows(app, 'Enter a stop price')()), 'the reason gone after a second failure')
+    expect(s.audit(50).filter((a) => a.action === 'orders.submit').length).toBe(0)
   },
   { targets: ['ios'] }
 )
@@ -123,35 +115,39 @@ test(
   'ticket: read-only disables sending and says why; review still works',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
-    await until(app, exists(app, 'open-settings'), 'app')
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'portfolio', pair: s.pairLink() })
+    await until(app, exists(app, 'page-portfolio'), 'app')
     const before = s.audit(50).filter((a) => a.action === 'orders.submit').length
-    await app.getByTestId('open-settings').tap()
+    await app.getByRole('button', { name: 'Settings' }).tap()
     await until(app, exists(app, 'readonly'), 'read-only control')
     await app.getByTestId('readonly').tap()
     // it asks first: nothing is on until the second tap
     await until(app, exists(app, 'readonly-confirm'), 'the question')
-    expect(await app.getByText('READ-ONLY').count()).toBe(0)
+    expect(await app.getByTestId('bar-read-only').count()).toBe(0)
+    expect(s.audit(50).some((a) => a.action === 'server.setReadOnly')).toBe(false)
     await confirm(app, 'readonly-confirm')
-    await until(app, async () => (await app.getByText('READ-ONLY').count()) > 0, 'read-only badge')
-    await app.getByText('DONE').tap()
-    await app.clock.advance(600)
+    await until(app, exists(app, 'bar-read-only'), 'the bar says so')
 
-    await app.getByTestId('ticket-buy-symbol').tap()
-    await until(app, shows(app, 'Read-only is on. An admin device can turn it off in Settings. Review still works.'), 'disabled reason')
-    await scrollTicket(app, 'down')
+    const why = 'Read-only is on. An admin device can turn it off in Settings. Review still works.'
+    await refixture(app, { tab: 'ticket' })
+    await until(app, exists(app, 'ticket-limit'), 'an order to start with')
+    await until(app, shows(app, why), 'disabled reason')
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
-    await until(app, exists(app, 'ticket-send'), 'review passes in read-only')
-    expect((await app.getByTestId('ticket-send').text()).includes('Trading disabled')).toBe(true)
-    await confirm(app, 'ticket-send')
-    await app.clock.advance(800)
+    await until(app, exists(app, 'review-bp-effect'), 'review passes in read-only')
+    // where Send would stand is why there is none
+    await app.clock.advance(1500)
+    expect(await app.getByTestId('ticket-send').count()).toBe(0)
+    expect(await shows(app, why)()).toBe(true)
     expect(s.audit(50).filter((a) => a.action === 'orders.submit').length).toBe(before)
 
     // turn it off again (this device holds admin)
-    await app.getByTestId('open-settings').tap()
-    await until(app, shows(app, 'Turn off'), 'turn off control')
-    await app.getByText('Turn off').tap()
+    await refixture(app, { tab: 'portfolio' })
+    if (!(await exists(app, 'readonly')())) await app.getByRole('button', { name: 'Settings' }).tap()
+    await until(app, exists(app, 'readonly'), 'read-only control again')
+    await app.getByTestId('readonly').tap()
+    await until(app, async () => s.audit(50).filter((a) => a.action === 'server.setReadOnly').length === 2, 'read-only off')
+    await until(app, async () => (await app.getByTestId('bar-read-only').count()) === 0, 'the bar offers Trade again')
   },
   { targets: ['ios'] }
 )

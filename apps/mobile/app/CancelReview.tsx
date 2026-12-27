@@ -11,10 +11,10 @@ import { account } from '../lib/data'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents, outcomeOf, unknownCancels } from '../lib/intents'
-import { sheetRoom } from '../lib/layout'
 import { cancelPhase, reviewCancel, sendCancel, type CancelTarget } from '../lib/orders'
 import { closeAnswered, closeOrderSheet, openCancel } from '../lib/orderSheet'
 import { useStore } from '../lib/store'
+import { askRoom } from '../lib/ticketSheet'
 import { cancelHeadline, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { useOrders } from '../lib/useOrders'
@@ -22,7 +22,7 @@ import { IntentNotice } from './IntentNotice'
 import { IntentOutcome, SendButton, Summary } from './IntentView'
 import { windowShape } from './reserve'
 import { SheetBody } from './SheetBody'
-import { Alert, SheetHead } from './TicketParts'
+import { Alert, LateSpinner, SheetHead } from './TicketParts'
 import { SaysOutcome } from './visible'
 
 /** `from`: the order whose bracket is listed. */
@@ -60,7 +60,7 @@ export function CancelReview({ target, from }: { target: CancelTarget; from?: st
     <UI.Sheet.Root open onOpenChange={(v) => !v && closeOrderSheet()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody testID="cancel-review" style={{ maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
+          <SheetBody testID="cancel-review" style={{ maxHeight: shape ? askRoom(shape) : '88vh', overflowY: 'auto' }}>
             <SaysOutcome />
             <SheetHead title={target.after ? 'Cancel again' : target.complexOrderId ? 'Cancel bracket' : 'Cancel order'} env={canSend(phase) || sending ? phase.intent.env : c.status?.env} account={target.accountNumber} />
             <div className="tkPart tkAsk">
@@ -81,7 +81,7 @@ export function CancelReview({ target, from }: { target: CancelTarget; from?: st
               ))}
               {phase.kind === 'reviewing' ? (
                 <div className="tkRow tkAsking">
-                  <UI.Spinner size="regular" />
+                  <LateSpinner />
                   <span className="tkNote">Asking the server what is open</span>
                 </div>
               ) : null}

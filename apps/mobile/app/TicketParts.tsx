@@ -1,7 +1,7 @@
 // What the ticket, a review, a change and a cancel are laid out with.
 import type { OrderIntent } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { money } from '../lib/format'
 import { tail } from '../lib/orderFlow'
 import { plainWords, type ShownEnv } from '../lib/ticket'
@@ -33,6 +33,18 @@ export function Figures({ intent }: { intent: OrderIntent }) {
   )
 }
 
+/** Most answers are here sooner than this: a spinner would only flash. */
+const LATE_MS = 300
+
+export function LateSpinner() {
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), LATE_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  return late ? <UI.Spinner size="regular" /> : null
+}
+
 export function Alert({ text, testID }: { text: string; testID?: string }) {
   return (
     <div className="tkAlert">
@@ -56,13 +68,15 @@ export function Why({ text }: { text: string }) {
 export function SheetHead({ title, env, account, children }: { title: string; env: ShownEnv; account?: string; children?: ReactNode }) {
   return (
     <div className="tkAsk tkHead">
-      <UI.Sheet.Title style={{ margin: 0, padding: 0 }}>
-        <span className="tkTitle">{title}</span>
-      </UI.Sheet.Title>
-      <EnvTag env={env} />
-      <span className="grow" />
-      {account ? <span className="tkNote">{`Account ${tail(account)}`}</span> : null}
-      {children}
+      <div className={account ? 'tkHeadIn tkHeadWraps' : 'tkHeadIn'}>
+        <UI.Sheet.Title style={{ margin: 0, padding: 0 }}>
+          <span className="tkTitle">{title}</span>
+        </UI.Sheet.Title>
+        <EnvTag env={env} />
+        <span className="grow" />
+        {account ? <span className="tkNote">{`Account ${tail(account)}`}</span> : null}
+        {children}
+      </div>
     </div>
   )
 }

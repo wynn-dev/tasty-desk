@@ -12,7 +12,6 @@ import { account } from '../lib/data'
 import { exactPx } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
-import { sheetRoom } from '../lib/layout'
 import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
@@ -22,8 +21,9 @@ import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
 import { changeHeadline, orderPrice, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
+import { askRoom } from '../lib/ticketSheet'
 import { stepOf, tickAt } from '../lib/ticks'
-import { useTextScale } from '../lib/textScale'
+import { pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
 import { IntentOutcome, SendButton, Summary } from './IntentView'
 import { PriceBox } from './PriceBox'
@@ -74,7 +74,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
 
   // with large text the box takes a line of its own, and the steps stand under it, both whole
   const large = useTextScale() > 1.3
-  const field = <PriceBox value={text} onChange={edit} label="New price" testID="change-input" className="tkNewIn" style={{ textAlign: 'center' }} />
+  const field = <PriceBox value={text} onChange={edit} label="New price" testID="change-input" className="tkNewIn" style={{ width: pt(Math.max(4, text.length) * 18 + 12) }} />
   const step = (to: typeof down, sign: string, name: string, id: string) => (
     <button type="button" className="tkBy" disabled={!to} aria-label={`${name} one tick${to ? `, ${exactPx(to.by)}` : ''}`} data-testid={id} onClick={() => to && edit(String(to.to))}>
       {sign}
@@ -88,9 +88,9 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
     <UI.Sheet.Root open onOpenChange={(v) => !v && closeOrderSheet()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody testID="change-price" style={{ maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
+          <SheetBody testID="change-price" style={{ maxHeight: shape ? askRoom(shape) : '88vh', overflowY: 'auto' }}>
             <SaysOutcome />
-            <SheetHead title="Change price" env={stored?.env ?? c.status?.env}>
+            <SheetHead title={stored ? (changeWords(stored)?.title ?? 'Change price') : `${head.title}${unconfirmedText(o)}`} env={stored?.env ?? c.status?.env}>
               {canSend(phase) ? (
                 <button type="button" className="tkHeadBtn" onClick={editChange} data-testid="change-edit">
                   Edit
@@ -102,10 +102,6 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
                 <Stored intent={stored} />
               ) : (
                 <>
-                  <span className="tkOrder">
-                    {head.title}
-                    {unconfirmedText(o)}
-                  </span>
                   <span className="tkTerms2">{head.terms}</span>
                   {phase.kind === 'reviewing' ? (
                     <Asked order={o} was={head.terms} />
@@ -113,7 +109,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
                     <>
                       <div className="tkNew">
                         {large ? null : less}
-                        {field}
+                        <div className="tkNewBox">{field}</div>
                         {large ? null : more}
                       </div>
                       {large ? (
@@ -166,7 +162,6 @@ function Stored({ intent: i }: { intent: OrderIntent }) {
   const w = changeWords(i)
   return (
     <>
-      {w ? <span className="tkOrder">{w.title}</span> : null}
       <div className="tkRows">
         <div data-testid="review-summary">
           {w ? (

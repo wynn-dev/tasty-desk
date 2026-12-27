@@ -4,7 +4,7 @@
 import { isOption } from '@tasty-desk/core/symbols'
 import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
-import { useEffect, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { account, positionQty } from '../lib/data'
 import { mistakesIn } from '../lib/draftErrors'
 import { gainAt } from '../lib/draftLines'
@@ -25,7 +25,7 @@ import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices } from '../lib/subs'
 import { draftOf, dropLeg, flipLeg, priceIn, ratioLeg, typeExit, typePrice, withOrderType, type PriceField, type TicketDraft } from '../lib/ticket'
-import { pt } from '../lib/textScale'
+import { pt, useTextScale } from '../lib/textScale'
 import { tickAt, ticks } from '../lib/ticks'
 import { Seg } from './bits'
 import { Glyph } from './Glyph'
@@ -66,6 +66,9 @@ export function TicketForm({ draft: d, first, onTyping, after, foot }: { draft: 
   )
 }
 
+/** From this text size on, side by side is too narrow. */
+const LARGE = 1.3
+
 // ------------------------------------------------------------------ one instrument
 
 function Single({ draft: d, onTyping }: { draft: TicketDraft; onTyping: (f: Typing) => void }) {
@@ -75,13 +78,16 @@ function Single({ draft: d, onTyping }: { draft: TicketDraft; onTyping: (f: Typi
   useStore(account)
   const noExits = !leg || type === 'Market' || (!d.bracket && isClosing(d, positionQty))
   const field = { draft: d, wrong, onTyping }
+  // with large text a price has half a line, so that it is never cut
+  const large = useTextScale() > LARGE
+  const four = type === 'Stop Limit'
   return (
     <>
-      <div className="tkRow">
+      <div className="tkTop">
         {leg ? <Side draft={d} /> : <Sides />}
         <Size draft={d} off={!leg} onTyping={onTyping} />
       </div>
-      <div className="tkFields">
+      <div className={four ? 'tkFields tkIn2' : large ? 'tkFields tkIn2 tkFirst' : 'tkFields tkIn3'}>
         {!leg ? (
           <NoField label="Entry" under="Limit" />
         ) : type === 'Market' ? (
@@ -156,20 +162,23 @@ function Size({ draft: d, off, onTyping, unit }: { draft: TicketDraft; off?: boo
     haptic.select()
     editTicket((x) => ({ ...x, quantity: Math.max(1, x.quantity + n) }))
   }
+  const box = useRef<HTMLInputElement | null>(null)
+  const text = String(d.quantity)
   return (
     <div className={unit ? 'tkSize tkSizeTall' : 'tkSize'}>
       <button type="button" className="tkStep" aria-label="Less" disabled={off || d.quantity <= 1} onClick={by(-1)}>
         <Glyph name="minus" size={15} tone="text" />
       </button>
-      <div className="tkCount">
+      <div className="tkCount" onClick={() => box.current?.focus()}>
         <input
+          ref={box}
           className="tkCountIn"
-          style={{ textAlign: 'center' }}
+          style={{ width: pt(Math.max(3, text.length) * 11.5 + 8), fontSize: pt(text.length > 5 ? 15 : 19) }}
           data-testid="ticket-qty"
           aria-label={off ? 'Quantity' : `Quantity, ${unitName(d, 2)}`}
           inputMode="numeric"
           disabled={off}
-          value={String(d.quantity)}
+          value={text}
           onFocus={() => onTyping('quantity')}
           onChange={(e) => {
             const v = parseQuantity((e.target as HTMLInputElement).value)
@@ -231,9 +240,15 @@ function Field({ label, tone, under, wrong, on, children }: { label: string; ton
 }
 
 const NoField = ({ label, under }: { label: string; under?: string }) => (
-  <Field label={label} under={under}>
-    <span className="tkValue tkNone">–</span>
-  </Field>
+  <div className="tkField tkNone">
+    <span className="tkValue">–</span>
+    <span className="tkLabel">{label}</span>
+    {under ? (
+      <div className="tkFoot">
+        <span className="tkUnder">{under}</span>
+      </div>
+    ) : null}
+  </div>
 )
 
 /** It has no price of its own: what the other side of the market asks for now stands there, as about what it will be. */
@@ -351,7 +366,7 @@ function Spread({ draft: d, onTyping }: { draft: TicketDraft; onTyping: (f: Typi
         ))}
       </div>
       <TicketRisk draft={d} />
-      <div className="tkFields">
+      <div className="tkFields tkIn2">
         <PriceFieldBox
           draft={d}
           field="limit"

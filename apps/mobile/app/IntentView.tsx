@@ -73,7 +73,10 @@ export function SendButton({ phase, canSend, onSend, testID, text }: { phase: Ex
         {sending ? <UI.Spinner size="regular" /> : canSend ? <Glyph name={name in SIGNS ? SIGNS[name as keyof typeof SIGNS] : 'lock.fill'} size={18} tone="ink" /> : null}
         <span>{sending ? 'Sending' : canSend ? `${DOES[intent.operation]} with ${name}` : 'Trading is off'}</span>
       </span>
-      <span className="sendSub">{`${(text ?? label).replaceAll(' · ', ', ')}, account ${tail(intent.accountNumber)}`}</span>
+      <span className="sendSub">
+        {`${(text ?? label).replaceAll(' · ', ', ')}, account `}
+        <span style={{ whiteSpace: 'nowrap' }}>{tail(intent.accountNumber)}</span>
+      </span>
     </ActButton>
   )
 }

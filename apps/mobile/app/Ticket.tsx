@@ -43,9 +43,11 @@ interface Props {
   close?: ReactNode
   /** in a sheet: how much height all that matters most takes. What is below it shows once the sheet is pulled up */
   onNeeds?: (height: number) => void
+  /** in a sheet that cannot be as tall as that: Review stays at its foot */
+  tight?: boolean
 }
 
-export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props) {
+export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight }: Props) {
   const d = useStore(ticket)
   const phase = useStore(ticketPhase)
   const c = useStore(conn)
@@ -64,7 +66,7 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
   const keys = useKeyboardHeight()
   const covered = keys ? `max(0px, calc(${keys}px - var(--below, 0px)))` : 'var(--foot, env(safe-area-inset-bottom, 0px))'
   // iOS shows only the top of a sheet that is not pulled up: Review follows the fields there, and is held in view beside a chart or above the keyboard
-  const held = !onNeeds || keys > 0
+  const held = !onNeeds || keys > 0 || !!tight
   const [typing, setTyping] = useState<Typing>()
   // and the field being typed in scrolls clear of them
   const field = useRef<HTMLElement | null>(null)
@@ -79,6 +81,11 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
   useEffect(() => {
     requestAnimationFrame(() => body.current?.scrollTo({ top: 0 }))
   }, [said])
+  // and so does the ticket once it is opened or its keyboard went, where only its top may show
+  const [up, inSheet] = [keys > 0, !!onNeeds]
+  useEffect(() => {
+    if (open && !up && inSheet) requestAnimationFrame(() => body.current?.scrollTo({ top: 0 }))
+  }, [open, up, inSheet])
 
   const head = useRef<HTMLDivElement | null>(null)
   const part = useRef<HTMLDivElement | null>(null)
@@ -89,6 +96,8 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
     if (headH && partH && open) onNeeds?.(needs)
   }, [needs, headH, partH, open, onNeeds])
 
+  // what follows the fields goes on under the home indicator; what is held ends above it
+  const end = <div style={{ height: covered, flex: 'none' }} />
   const bottom = (
     <div ref={foot} className="tkBottom">
       {keys && typing === 'limit' && (d.orderType === 'Limit' || d.orderType === 'Stop Limit') ? <MarketPrices draft={d} testID="ticket-keys" /> : null}
@@ -96,9 +105,11 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
     </div>
   )
   return (
-    <div className={onNeeds ? 'tk tkGlass' : 'tk'} data-testid={testID}>
+    <div className="tk" data-testid={testID}>
       <div ref={head} className="tkHead">
-        <Head draft={d} phase={phase} env={c.status?.env} />
+        <div className={view === 'form' ? 'tkHeadIn tkHeadWraps' : 'tkHeadIn'}>
+          <Head draft={d} phase={phase} env={c.status?.env} />
+        </div>
         {close}
       </div>
       <div
@@ -117,9 +128,10 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
         ) : phase.kind !== 'editing' ? (
           <TicketReview phase={phase} draft={d} gate={gate} part={part} />
         ) : null}
+        {held ? null : end}
       </div>
       {view === 'form' && held ? bottom : null}
-      <div style={{ height: covered, flex: 'none' }} />
+      {held ? end : null}
     </div>
   )
 }

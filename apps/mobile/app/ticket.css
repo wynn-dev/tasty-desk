@@ -32,10 +32,12 @@
 .sendSub {
   font-size: calc(12.5px * var(--fs));
   font-weight: 500;
+  text-wrap: balance;
 }
 
 /* ------------------------------------------------------------ the ticket */
 .tk {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -45,6 +47,13 @@
 }
 /* the system's glass, with enough of the app's own ground to read on */
 .tkGlass {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  /* it reaches below what stands on it: down to the keyboard, wherever that ends */
+  height: 2000px;
+  pointer-events: none;
   background-color: rgba(22, 22, 23, 0.84);
 }
 .td-light .tkGlass {
@@ -58,11 +67,21 @@
   flex: none;
   box-sizing: border-box;
   display: flex;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  min-height: 58px;
+  padding: 10px var(--edge-r) 4px var(--edge-l);
+}
+/* the button at its end stays on the first line, however long the name */
+.tkHeadIn {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
   align-items: center;
   column-gap: 8px;
-  min-height: 58px;
-  padding: 14px var(--edge-r) 6px var(--edge-l);
+}
+.tkHeadWraps {
+  flex-wrap: wrap;
 }
 .ticketPanel .tkHead {
   min-height: 54px;
@@ -125,7 +144,11 @@
   padding: 8px var(--edge-r) 12px var(--edge-l);
 }
 
-/* side and size */
+/* side and size, each a share of the line that no number in it can change */
+.tkTop {
+  display: flex;
+  justify-content: space-between;
+}
 .tkSides,
 .tkSize {
   display: flex;
@@ -136,11 +159,13 @@
   background-color: var(--quiet);
 }
 .tkSides {
-  flex: 1 0 calc(140px * var(--fs));
+  flex: none;
+  width: 42%;
   padding: 2px;
 }
 .tkSize {
-  flex: 1.35 0 calc(168px * var(--fs));
+  flex: none;
+  width: 55.5%;
   justify-content: space-between;
 }
 .tkSizeTall {
@@ -210,7 +235,6 @@
   align-items: center;
 }
 .tkCountIn {
-  width: 100%;
   min-height: 40px;
   padding: 0;
   border: 0;
@@ -229,13 +253,23 @@
 .tkFields {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  justify-content: space-between;
+  row-gap: 8px;
+}
+.tkIn3 > .tkField {
+  width: 32%;
+}
+.tkIn2 > .tkField,
+.tkIn2 > .tkSize {
+  width: 49%;
+}
+.tkFirst > .tkField:first-child {
+  width: 100%;
 }
 .tkField {
   position: relative;
   box-sizing: border-box;
-  flex: 1 1 calc(92px * var(--fs));
-  min-width: 0;
+  flex: none;
   height: calc(80px * var(--fs));
   border-radius: 18px;
   background-color: var(--quiet);
@@ -269,8 +303,9 @@
 .tkValue.muted {
   color: var(--muted);
 }
+/* there is none in this order: nothing to tap */
 .tkNone {
-  color: var(--faint);
+  opacity: 0.45;
 }
 .tkLabel {
   position: absolute;
@@ -522,16 +557,13 @@
   --edge-r: 20px;
 }
 .tkPart.tkAsk {
-  gap: 12px;
+  gap: 8px;
   padding-bottom: 12px;
 }
-.tkOrder {
-  color: var(--text-strong);
-  font-size: calc(18px * var(--fs));
-  font-weight: 600;
-}
-.tkOrder + .tkTerms2 {
-  margin-top: -8px;
+.tkNewBox {
+  flex: 1;
+  display: flex;
+  justify-content: center;
 }
 .tkBecomes {
   font-weight: 700;
@@ -546,8 +578,6 @@
   background-color: var(--quiet);
 }
 .tkNewIn {
-  flex: 1;
-  min-width: 0;
   min-height: 60px;
   padding: 0;
   border: 0;

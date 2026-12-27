@@ -3,7 +3,6 @@
 // nobody knows yet what became of it. Neither can be written in: Edit goes back.
 import { orderNow } from '@tasty-desk/core/changed'
 import type { OrderIntent } from '@tasty-desk/core/types'
-import * as UI from 'one/ui'
 import { useEffect, useState, type RefObject } from 'react'
 import { everyOrder, positionQty } from '../lib/data'
 import type { Gate } from '../lib/gate'
@@ -17,7 +16,7 @@ import { useStore } from '../lib/store'
 import { buildOrder, describeChanged, envLabel, plainWords, type TicketDraft } from '../lib/ticket'
 import type { Phase, Sent } from '../lib/ticketMachine'
 import { IntentOutcome, SendButton, Summary } from './IntentView'
-import { Alert, Figures, Row, Why } from './TicketParts'
+import { Alert, Figures, LateSpinner, Row, Why } from './TicketParts'
 
 type InReview = Extract<Phase, { kind: 'reviewing' | 'reviewed' | 'sending' | 'failed' }>
 
@@ -63,7 +62,7 @@ export function TicketReview({ phase: p, draft, gate, part }: { phase: InReview;
           <span className="grow" />
           <span className="tkNote"> </span>
           <div className="tkWait">
-            <UI.Spinner size="regular" />
+            <LateSpinner />
           </div>
         </>
       ) : null}

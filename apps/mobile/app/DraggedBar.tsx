@@ -32,9 +32,9 @@ function DraggedBar({ order, price }: Dragged) {
       >
         <Sign name="xmark" size={14} tone="muted" />
       </button>
-      <span className="barLines tkDragged">
-        <span className="barName">{`${orderHead(order).title} at ${priceText(price)}`}</span>
-        <span className="barPrice muted">{`It was ${priceText(orderPrice(order)!)}`}</span>
+      <span className="barLines tkDragged" aria-label={`${orderHead(order).title} at ${priceText(price)}. It was ${priceText(orderPrice(order)!)}`}>
+        <span className="barName">{`${order.orderType === 'Stop Limit' ? 'Stop limit' : order.orderType} ${priceText(price)}`}</span>
+        <span className="barPrice muted">{`was ${priceText(orderPrice(order)!)}`}</span>
       </span>
       <button
         type="button"

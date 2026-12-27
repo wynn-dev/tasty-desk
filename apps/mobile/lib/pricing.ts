@@ -56,9 +56,16 @@ export function pinEffect(d: TicketDraft): TicketDraft {
 /** Take a net price as the limit: its amount, and for a spread whether it is paid or received. */
 export const atPrice = (d: TicketDraft, n: NetPrice): TicketDraft => ({ ...typePrice(d, 'limit', '', n.price), priceEffect: d.legs.length > 1 ? n.effect : undefined })
 
-/** Fill in a limit price at mid when the ticket has none. */
+/**
+ * The limit at mid, where the ticket has none or only offers one. What it offers
+ * goes along with the market, and goes away when that is worth nothing. Without
+ * a live quote, or while the price step is not known, it stays as it is.
+ */
 export function withMid(d: TicketDraft): TicketDraft {
-  if (d.limit !== undefined || d.orderType === 'Market' || d.orderType === 'Stop') return d
+  if ((d.limit !== undefined && !d.offered) || d.orderType === 'Market' || d.orderType === 'Stop') return d
   const n = netPrices(d)
-  return n?.onTick && n.mid.price ? atPrice(d, n.mid) : d
+  if (!n?.onTick) return d
+  if (!n.mid.price) return d.limit === undefined ? d : { ...d, limit: undefined }
+  const next = atPrice(d, n.mid)
+  return next.limit === d.limit && next.priceEffect === d.priceEffect ? d : { ...next, offered: d.offered }
 }

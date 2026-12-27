@@ -6,7 +6,7 @@ import { ticketPhase } from '../lib/orders'
 import { orderSheet } from '../lib/orderSheet'
 import { aside, tapStrike, undoNewOrder, waiting } from '../lib/staging'
 import { ticket, ui } from '../lib/state'
-import { draftOf } from '../lib/ticket'
+import { draftOf, typePrice } from '../lib/ticket'
 import { intentOf } from './intents'
 
 const calls = vi.hoisted(() => [] as string[])
@@ -91,7 +91,7 @@ describe('the ticket for one instrument', () => {
 
   it('opening the same order again keeps what was typed in it', () => {
     openTrade(SPY, { side: 'buy' })
-    ticket.set((d) => ({ ...d, quantity: 7, limit: 180 }))
+    ticket.set((d) => typePrice({ ...d, quantity: 7 }, 'limit', '180', 180))
     openTrade(SPY, { side: 'buy' })
     expect(ticket.get()).toMatchObject({ quantity: 7, limit: 180 })
   })

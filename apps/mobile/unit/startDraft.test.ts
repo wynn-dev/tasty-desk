@@ -80,7 +80,7 @@ describe('the ticket opened for the symbol on the chart', () => {
     expect([ticketPhase.get().kind, at.calls]).toEqual(['editing', []])
   })
 
-  it('takes its price from the first live quote, once', async () => {
+  it('takes its price from the first live quote, and follows the market from there', async () => {
     at.quotes = {}
     await open()
     expect(ticket.get().limit).toBeUndefined()
@@ -88,10 +88,7 @@ describe('the ticket opened for the symbol on the chart', () => {
     quoteTick.set(1 as never)
     await tick()
     expect(ticket.get().limit).toBe(190.05)
-    at.quotes = { NVDA: { bid: 200, ask: 200.1 } }
-    quoteTick.set(2 as never)
-    await tick()
-    expect(ticket.get().limit).toBe(190.05)
+    expect(ticket.get()).toBe(startedDraft.get())
   })
 
   it('follows the symbol until somebody changes it, and then never', async () => {

@@ -25,7 +25,7 @@ import { lastExit, priced } from '../lib/startDraft'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices } from '../lib/subs'
-import { draftOf, dropLeg, flipLeg, priceIn, ratioLeg, typeExit, typePrice, withOrderType, type PriceField, type TicketDraft } from '../lib/ticket'
+import { draftOf, dropLeg, flipLeg, priceIn, ratioLeg, standStill, typeExit, typePrice, withOrderType, type PriceField, type TicketDraft } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { tickAt, ticks } from '../lib/ticks'
 import { Seg } from './bits'
@@ -251,10 +251,10 @@ const pickType = (t: OrderType) => editTicket((x) => withMid(withOrderType(x, t)
 const TypeMenu = ({ draft: d }: { draft: TicketDraft }) => <Pick value={d.orderType} options={TYPES} onPick={pickType} testID="ticket-type" name="Order type" className="tkPick tkPickIn" />
 
 /** A label over its value, and one line that is always there: what it comes to, or what is wrong with it. */
-function Field({ label, tone, under, wrong, on, children }: { label: string; tone?: string; under?: ReactNode; wrong?: string; on?: boolean; children: ReactNode }) {
+function Field({ label, tone, under, wrong, on, onTouch, children }: { label: string; tone?: string; under?: ReactNode; wrong?: string; on?: boolean; onTouch?: () => void; children: ReactNode }) {
   return (
     <div className={on ? 'tkField tkFieldOn' : 'tkField'}>
-      {children}
+      <div onPointerDown={onTouch}>{children}</div>
       <span className={`tkLabel ${tone ?? 'muted'}`}>{label}</span>
       <div className="tkFoot">{wrong ? <span className="tkUnder down">{wrong}</span> : typeof under === 'string' ? <span className="tkUnder">{under}</span> : under}</div>
     </div>
@@ -322,18 +322,21 @@ function PriceFieldBox({
   }, [value, said])
   const exit = field === 'takeProfit' || field === 'stopLoss' ? field : undefined
   const gain = exit && gainAt(d, value)
+  // from the first touch the prices are the person's: nothing moves under the finger or the caret
+  const still = () => editTicket(standStill)
   return (
-    <Field label={label} tone={tone} wrong={wrong[field]} under={under ?? (gain === undefined ? undefined : pnl(gain, 0))} on={here || !exit}>
+    <Field label={label} tone={tone} wrong={wrong[field]} under={under ?? (gain === undefined ? undefined : pnl(gain, 0))} on={here || !exit} onTouch={still}>
       <PriceBox
         value={text}
         label={label}
         testID={testID}
         className="tkInput"
         style={{ fontSize: sizeOf(text) }}
-        placeholder={exit ? 'Add' : '0.00'}
+        placeholder={exit ? 'Add' : 'Price'}
         onFocus={() => {
           setHere(true)
           onTyping(field)
+          still()
           // an exit that is added starts as far away as the last one was
           if (exit && value === undefined) editTicket((x) => (x.bracket?.[exit] === undefined ? typeExit(x, exit, '', lastExit(x, exit)) : x))
         }}
@@ -403,7 +406,7 @@ function Spread({ draft: d, onTyping }: { draft: TicketDraft; onTyping: (f: Typi
                 { id: 'Credit', label: 'Credit' },
                 { id: 'Debit', label: 'Debit' }
               ]}
-              onPick={(e) => editTicket((x) => ({ ...x, priceEffect: e }))}
+              onPick={(e) => editTicket((x) => ({ ...standStill(x), priceEffect: e }))}
               testID="ticket-effect"
               name="Credit or debit"
               className="tkPick tkPickIn"

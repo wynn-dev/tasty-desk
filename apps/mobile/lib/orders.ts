@@ -32,7 +32,7 @@ import { dropSent, isSent, noteNotSent, noteSent, noteTold, saveSent, sent, sent
 import { multiLeg, ticket } from './state'
 import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
 import { createStore } from './store'
-import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
+import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, standStill, validateDraft, type TicketDraft } from './ticket'
 import { canSend, type Phase } from './ticketMachine'
 import { learnTick } from './ticks'
 
@@ -275,7 +275,8 @@ let reviewedFrom = ''
 /** Have the server check and store the current draft as an intent for the chosen account. */
 export async function review(): Promise<void> {
   goOn(ticketPhase.get())
-  ticket.set(pinEffect)
+  // what was on the screen at this tap is the order: the market moves neither its price nor its effect any more
+  ticket.set((x) => pinEffect(standStill(x)))
   const d = ticket.get()
   const errs = validateDraft(d, positionQty)
   if (errs.length) return ticketFlow.fail(errs)

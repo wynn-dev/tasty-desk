@@ -56,10 +56,14 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, 
   const phase = useStore(ticketPhase)
   const c = useStore(conn)
   const symbol = useStore(ui, (s) => s.symbol)
+  const contract = useStore(ui, (s) => s.contract)
+  const positions = useStore(account, (a) => a?.positions)
   const gate = tradeGate(c)
   const view = viewOf(phase)
-  useQuoteSubs(d.legs.map((l) => l.instrument.streamerSymbol))
-  useTicks([symbol]) // Buy and Sell fill in its mid
+  // Buy and Sell start at the mid of what is offered, so its quotes and its price step are asked for before
+  const offered = contract ? tradable(contract, positions) : symbol
+  useQuoteSubs(d.legs.length ? d.legs.map((l) => l.instrument.streamerSymbol) : [offered?.streamerSymbol])
+  useTicks([symbol, contract])
 
   // what it says of an order counts as seen here, while somebody can read it
   const visible = useVisible()

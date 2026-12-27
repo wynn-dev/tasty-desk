@@ -7,7 +7,7 @@ import { ticketOpen } from './nav'
 import { editTicket, ticketPhase } from './orders'
 import { ticket, ui } from './state'
 import { stepPrice } from './ticks'
-import { typePrice, type PriceField, type TicketDraft } from './ticket'
+import { standStill, typePrice, type PriceField, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 import { viewOf } from './ticketView'
 import { pnl } from './format'
@@ -85,7 +85,9 @@ export function moveDraftLine(id: DraftLineId, price: number) {
   editTicket((d) => {
     const to = stepPrice(d.legs[0].instrument, price, 0)
     const field = fieldOf(d, id)
-    if (!real(to) || to === (field === 'limit' || field === 'stop' ? d[field] : d.bracket?.[field])) return d
+    if (!real(to)) return d
+    // left where it was: that is where somebody wants it
+    if (to === (field === 'limit' || field === 'stop' ? d[field] : d.bracket?.[field])) return standStill(d)
     return typePrice(d, field, '', to)
   })
 }

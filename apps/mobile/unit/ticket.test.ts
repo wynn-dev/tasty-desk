@@ -143,7 +143,7 @@ describe('ticket', () => {
     expect(stageLeg({ ...two, limit: 1, priceEffect: 'Debit' }, C605, 'buy', true)).toMatchObject({ ...bare, legs: [{ side: 'buy' }, { side: 'buy' }] })
     expect(dropLeg({ ...two, limit: 1, priceEffect: 'Debit' }, 1)).toMatchObject({ ...bare, legs: [{ instrument: C600 }] })
     // other legs instead of these are a new order: 3 contracts are not 3 of the next one
-    expect(stageLeg(priced, C605, 'sell', false)).toEqual({ ...emptyDraft(), legs: [{ instrument: C605, side: 'sell', ratio: 1 }] })
+    expect(stageLeg(priced, C605, 'sell', false)).toEqual({ ...emptyDraft(), offered: true, legs: [{ instrument: C605, side: 'sell', ratio: 1 }] })
     expect(dropLeg(priced, 0)).toEqual(emptyDraft())
   })
 
@@ -190,6 +190,9 @@ describe('ticket', () => {
     expect(validateDraft({ ...d, limit: 100, bracket: { takeProfit: 110, stopLoss: 95 } }, flat)).toEqual([])
     // a price that could not be read stops the order, it is never left out
     expect(validateDraft({ ...d, limit: NaN }, flat)).toEqual(['Enter a limit price'])
+    // nor is one instrument ever ordered at 0.00: only a spread can come to nothing
+    expect(validateDraft({ ...d, limit: 0 }, flat)).toEqual(['Enter a limit price'])
+    expect(validateDraft({ ...d, legs: [{ instrument: C600, side: 'buy', ratio: 1 }, { instrument: C605, side: 'sell', ratio: 1 }], limit: 0 }, flat)).toEqual([])
     expect(validateDraft({ ...d, limit: 100, bracket: { takeProfit: 110, stopLoss: NaN } }, flat)[0]).toMatch(/Stop-loss must be a positive price/)
     expect(validateDraft({ ...d, limit: 100, bracket: {} }, flat)[0]).toMatch(/turn the bracket off/)
   })

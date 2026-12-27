@@ -1,13 +1,14 @@
-// Keeps the ticket started: what nobody wrote follows the symbol on the chart and
-// takes its first price from the market. Whatever somebody changed stays, and is
+// Keeps the ticket started: what nobody wrote follows the symbol on the chart, and
+// a price nobody set follows the market. Whatever somebody changed stays, and is
 // never replaced. Nothing here reviews or sends.
 import { account, positionQty } from './data'
 import { writeFor } from './draftAccount'
 import { isClosing } from './draftWords'
 import { closeTicket, ticketOpen } from './nav'
 import { editTicket, showTicketAccount, ticketPhase, wasSent } from './orders'
+import { withMid } from './pricing'
 import { freshTick, quoteTick } from './quotes'
-import { bothSides, firstDraft, priced, remember, startedDraft, untouched, withoutExits } from './startDraft'
+import { bothSides, firstDraft, remember, startedDraft, untouched, withLastExits, withoutExits } from './startDraft'
 import { ticket, ui } from './state'
 import { draftOf, type TicketDraft } from './ticket'
 import { ticks } from './ticks'
@@ -49,12 +50,31 @@ ticketOpen.subscribe(() => {
 })
 ui.subscribe(start)
 
-/** Its price comes with the first quote, once: it never runs after the market. */
+/** The offered price goes along with the market this often at most: it is there to be read. */
+export const FOLLOW_MS = 500
+let rests: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Until somebody sets a price, the limit is the ticket's own offer: the mid as
+ * it is now, and the exits of the last order as far away from it. Only while the
+ * order is written: from the tap on Review on it stands still (lib/orders.ts).
+ */
 function price() {
   const d = ticket.get()
-  if (!untouched() || !d.legs.length || d.limit !== undefined || d.orderType !== 'Limit') return
-  const next = priced(d)
-  if (next !== d) put(next)
+  if (!d.offered || !d.legs.length || ticketPhase.get().kind !== 'editing') return
+  // the first one is waited for
+  if (rests && d.limit !== undefined) return
+  const at = withMid(d)
+  if (at === d) return
+  clearTimeout(rests)
+  rests = setTimeout(() => {
+    rests = undefined
+    price()
+  }, FOLLOW_MS)
+  const first = untouched() && d.limit === undefined
+  const now = at.limit !== undefined && (first || d.bracket) ? withLastExits(at) : at
+  if (untouched()) put(now)
+  else editTicket(() => now)
 }
 for (const s of [quoteTick, freshTick, ticks]) s.subscribe(price)
 

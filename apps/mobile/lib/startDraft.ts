@@ -9,7 +9,7 @@ import { positionQty } from './data'
 import { isClosing } from './draftWords'
 import { wasSent } from './orders'
 import { readJson, writeJson } from './persist'
-import { netPrices, withMid } from './pricing'
+import { withMid } from './pricing'
 import { ticket } from './state'
 import { createStore } from './store'
 import { draftOf, type TicketDraft } from './ticket'
@@ -65,10 +65,13 @@ export function firstDraft(instrument: Instrument): TicketDraft {
   const d = draftOf([{ instrument, side: 'buy', ratio: 1 }])
   return priced({ ...d, quantity: lastOf(instrument.symbol)?.quantity ?? 1 })
 }
-/** At mid, once there is one, with the exits of the last order for it, unless it only brings a position down: the server refuses exits there. */
+/** At mid, once there is one, with the exits of the last order for it. */
 export function priced(d: TicketDraft): TicketDraft {
-  const p = netPrices(d) ? withMid(d) : d
-  if (p.limit === undefined) return d
+  const p = withMid(d)
+  return p.limit === undefined ? d : withLastExits(p)
+}
+/** None for an order that only brings a position down: the server refuses exits there. */
+export function withLastExits(p: TicketDraft): TicketDraft {
   if (isClosing(p, positionQty)) return withoutExits(p)
   const [takeProfit, stopLoss] = [lastExit(p, 'takeProfit'), lastExit(p, 'stopLoss')]
   return takeProfit || stopLoss ? { ...p, bracket: { takeProfit, stopLoss } } : p

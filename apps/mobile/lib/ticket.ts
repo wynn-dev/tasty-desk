@@ -38,6 +38,8 @@ export interface TicketDraft {
   tif: TimeInForce
   /** limit price: per share/contract, or the spread's net price (always >= 0) */
   limit?: number
+  /** nobody has set a price yet: `limit` is what the ticket offers, and follows the mid (lib/followSymbol.ts). It never reaches the server */
+  offered?: true
   stop?: number
   /** multi-leg limit orders: whether the net price is paid or received */
   priceEffect?: PriceEffect
@@ -55,11 +57,14 @@ export function priceIn(d: TicketDraft, field: PriceField): { value?: number; te
   return { value, text: Number.isNaN(value) ? (d.refused?.[field] ?? '') : fieldText(value) }
 }
 
-/** `text` typed as this price, and what it was read as. */
+/** The price stands where it is from here on, whatever the market does. */
+export const standStill = (d: TicketDraft): TicketDraft => (d.offered ? { ...d, offered: undefined } : d)
+
+/** `text` typed as this price, and what it was read as. Somebody set a price: none of the order's follows the market any more. */
 export function typePrice(d: TicketDraft, field: PriceField, text: string, value: number | undefined): TicketDraft {
   const refused = { ...d.refused, [field]: Number.isNaN(value) ? text : undefined }
   return {
-    ...d,
+    ...standStill(d),
     ...(field === 'limit' || field === 'stop' ? { [field]: value } : { bracket: { ...d.bracket, [field]: value } }),
     refused: Object.values(refused).some((t) => t !== undefined) ? refused : undefined
   }
@@ -140,7 +145,8 @@ export function validateDraft(d: TicketDraft, position: PositionLookup): string[
   if (!d.legs.length) return ['Pick a symbol, or tap a bid or ask in the chain']
   const errs: string[] = []
   if (!(d.quantity > 0) || !Number.isInteger(d.quantity)) errs.push('Quantity must be a whole number above 0')
-  if (needsLimit(d.orderType) && !(d.limit !== undefined && d.limit >= 0)) errs.push('Enter a limit price')
+  // only what a spread comes to can be nothing: one instrument at 0.00 is a price nobody gave
+  if (needsLimit(d.orderType) && !(d.limit !== undefined && (d.legs.length > 1 ? d.limit >= 0 : d.limit > 0))) errs.push('Enter a limit price')
   if (needsStop(d.orderType) && !(d.stop !== undefined && d.stop > 0)) errs.push('Enter a stop price')
   if (d.bracket && d.orderType !== 'Market' && d.bracket.takeProfit === undefined && d.bracket.stopLoss === undefined)
     errs.push('Enter a take-profit or a stop-loss, or turn the bracket off')
@@ -179,8 +185,8 @@ function lowest(d: TicketDraft): TicketDraft {
   return g === 1 ? d : { ...d, quantity: d.quantity * g, legs: d.legs.map((l) => ({ ...l, ratio: l.ratio / g })) }
 }
 
-/** Prices and exits belong to exactly these legs: other legs start without any, as a plain limit order. */
-const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, stop: undefined, priceEffect: undefined, bracket: undefined, refused: undefined })
+/** Prices and exits belong to exactly these legs: other legs start without any, as a plain limit order at what is offered. */
+const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, offered: true, stop: undefined, priceEffect: undefined, bracket: undefined, refused: undefined })
 
 /** The ticket of an order that was sent, with the terms that order has since a change of it. */
 export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Changed): TicketDraft {
@@ -205,8 +211,8 @@ export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Chang
   return (Object.keys(next) as (keyof TicketDraft)[]).every((k) => next[k] === d[k]) ? d : next
 }
 
-/** A new order for these legs: nothing of the one before (size, prices, exits, time in force) carries over. */
-export const draftOf = (legs: TicketLeg[]): TicketDraft => ({ ...emptyDraft(), legs })
+/** A new order for these legs: nothing of the one before (size, prices, exits, time in force) carries over. Its price is offered until somebody sets one. */
+export const draftOf = (legs: TicketLeg[]): TicketDraft => ({ ...emptyDraft(), legs, offered: true })
 
 export function flipLeg(d: TicketDraft, index: number, side: 'buy' | 'sell'): TicketDraft {
   return d.legs[index].side === side ? d : withLegs(d, d.legs.map((l, i) => (i === index ? { ...l, side } : l)))

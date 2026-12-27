@@ -10,7 +10,7 @@ import { useKeyboardHeight } from '../lib/keyboard'
 import { offered, opened } from '../lib/openedLink'
 import { pairWith } from '../lib/pairForm'
 import { useStore } from '../lib/store'
-import { pt } from '../lib/textScale'
+import { pt, useTextScale } from '../lib/textScale'
 import { PairingArt } from './PairingArt'
 import { pairingError } from './PairingError'
 import { Sign } from './Sign'
@@ -46,6 +46,7 @@ export function Pairing() {
   const result = useRef<HTMLDivElement | null>(null)
   const showField = () => field.current?.scrollIntoView({ block: 'center' })
   const scan = canScan()
+  const scale = useTextScale()
 
   useEffect(() => {
     if (keys) requestAnimationFrame(showField)
@@ -147,11 +148,11 @@ export function Pairing() {
                 </button>
               ) : null}
               <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-                <div style={{ flex: `1 1 ${pt(110)}`, height: pt(46) }}>
+                <div style={{ flex: `0 1 ${scale > 1.3 ? 250 : 108}px`, height: scale > 1.3 ? 78 : 36 }}>
                   <iOS.PasteButton
                     testID="pair-paste"
                     style={{ width: '100%', height: '100%' }}
-                    swiftStyle={{ controlSize: 'large', buttonBorderShape: 'capsule', buttonSizing: 'flexible', tint: '#E8A93A', foregroundStyle: '#120D02', disabled: busy }}
+                    swiftStyle={{ controlSize: 'large', buttonBorderShape: 'capsule', tint: '#8F5E07', disabled: busy }}
                     onPaste={(values) => showLink(values[0] ?? '')}
                   />
                 </div>

@@ -5,6 +5,7 @@ import type { RowItem } from '../app/GlassRow'
 import { removeAlerts } from '../lib/alerts'
 import { barTakes, firstTake } from '../lib/barTakes'
 import { chartHere } from '../lib/chartHere'
+import { dragged } from '../lib/draggedOrder'
 import { draftLines, moveDraftLine } from '../lib/draftLines'
 import { setInterval } from '../lib/intervals'
 import { ui } from '../lib/state'
@@ -58,6 +59,10 @@ vi.mock('../lib/haptics', () => ({ haptic: { select() {}, tap() {}, warn() {}, e
 vi.mock('../lib/quotes', () => ({}))
 vi.mock('../lib/orderSheet', () => ({ orderSheet: { get: () => null } }))
 vi.mock('../lib/orderEntry', () => ({ changePrice: world.changePrice, openTrade: world.openTrade, openPosition() {}, cancelOrder() {} }))
+vi.mock('../lib/draggedOrder', async () => {
+  const dragged = (await import('../lib/store')).createStore<unknown>(null)
+  return { dragged, dropDragged: () => dragged.set(null) }
+})
 vi.mock('../lib/draftLines', async () => ({ draftLines: (await import('../lib/store')).createStore<unknown[]>([]), moveDraftLine: vi.fn() }))
 vi.mock('../lib/settling', () => ({ useSettling: () => undefined, SETTLING_WORDS: {} }))
 vi.mock('../lib/useOrders', () => ({ useOrders: () => ({ working: world.working }) }))
@@ -317,13 +322,28 @@ it('a working order dragged fills in a change at that price, and the chart sends
       legs: [{ symbol, instrumentType: 'Equity', action: 'Buy to Open', quantity: 100, remainingQuantity: 100, fills: [] }]
     }
   ]
-  open()
+  const panel = open()
   world.candles(bars(0, 100), true)
   reports().onOrderDragPreview!('w1', 89)
   expect(world.changePrice).not.toHaveBeenCalled()
   reports().onOrderDrag!('w1', 88, ['w1'])
   expect(world.changePrice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'w1', price: 90 }), 88)
   expect(world.openTrade).not.toHaveBeenCalled()
+  // it stands there while the change waits for its review, also when the account is read again
+  const at = () => (engine() as unknown as { orders: { id: string; price: number }[] }).orders.map((o) => [o.id, o.price])
+  dragged.set({ order: world.working[0] as never, price: 88 })
+  for (let i = 0; i < 2; i++) {
+    panel.render()
+    expect(at()).toEqual([['w1', 88]])
+    world.working = [...world.working]
+  }
+  // the line still in hand keeps it, a tap elsewhere drops it
+  reports().onLineSelect!('w1')
+  expect(dragged.get()).not.toBeNull()
+  reports().onLineSelect!(null)
+  expect(dragged.get()).toBeNull()
+  panel.render()
+  expect(at()).toEqual([['w1', 90]])
   world.working = []
 })
 

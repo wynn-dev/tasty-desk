@@ -19,6 +19,7 @@ import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
 import { conn } from '../lib/conn'
 import { connWords } from '../lib/connWords'
+import { dragged, dropDragged } from '../lib/draggedOrder'
 import { dragFeel, ticker } from '../lib/dragFeel'
 import { useStrikeScale } from '../lib/followed'
 import { haptic } from '../lib/haptics'
@@ -218,6 +219,8 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       },
       onLineSelect: (id) => {
         if (!id) setTouched((t) => (t?.kind === 'alert' ? null : t))
+        // a tap elsewhere: the order keeps its price
+        if (id !== dragged.get()?.order.id) dropDragged()
       },
       onCrosshairMove: (at) => {
         if (at && !pointing.current && !drawing.armed) haptic.tap('light')

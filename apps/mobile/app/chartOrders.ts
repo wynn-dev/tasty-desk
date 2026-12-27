@@ -1,7 +1,7 @@
 // The lines of what is held, what works and what is being written, on one
 // chart, and what a drag or a tap on one opens (lib/orderEntry.ts). A working
-// order's line dragged only fills in a change, which is reviewed and signed in
-// its own sheet; a line of the ticket's draft moves that price in the ticket.
+// order's line dragged only fills in a change (lib/draggedOrder.ts), which is
+// reviewed and signed in its own sheet; a line of the ticket's draft moves that price in the ticket.
 import type { ChartEngine, OrderLine } from '@tasty-desk/charts'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { orderPrice } from '@tasty-desk/core/orderWords'
@@ -13,6 +13,7 @@ import { brackets } from '../lib/brackets'
 import { orderTags, positionTags } from '../lib/chartLines'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
+import { dragged } from '../lib/draggedOrder'
 import { draftLines, moveDraftLine, type DraftLine, type DraftLineId } from '../lib/draftLines'
 import { tradeGate } from '../lib/gate'
 import { intents } from '../lib/intents'
@@ -63,12 +64,11 @@ export function useChartOrders(engine: ChartEngine, symbol: Instrument) {
   const known = useStore(intents)
   const settling = useSettling(symbol.symbol)
   const drafts = useStore(draftLines)
-  // a dragged line stays where it was let go until its sheet closes; then the account's prices are drawn again
-  const asked = useStore(orderSheet, (s) => s?.kind === 'change')
+  // a dragged line stays where it was let go while its change waits or is open, whatever the account reports meanwhile
+  const waits = useStore(dragged)
+  const asked = useStore(orderSheet, (s) => (s?.kind === 'change' && s.price !== undefined ? s : null))
+  const moved = waits ?? asked
   const [redraw, setRedraw] = useState(0)
-  useEffect(() => {
-    if (!asked) setRedraw((n) => n + 1)
-  }, [asked])
   const [lines, setLines] = useState<readonly OrderLine[]>([])
   const [positions, setPositions] = useState<readonly { id: string; words?(last?: number): string }[]>([])
   useEffect(() => {
@@ -80,9 +80,12 @@ export function useChartOrders(engine: ChartEngine, symbol: Instrument) {
     engine.setPositions(mine)
     setPositions(mine)
     setLines(orderTags(here, held, gate.canModify && snaps))
-  }, [engine, acct, working, here, symbol, table, followed, known, settling, c.pairing?.serverId, c.status?.env, gate.canModify, redraw])
+  }, [engine, acct, working, here, symbol, table, followed, known, settling, c.pairing?.serverId, c.status?.env, gate.canModify])
   // the draft's last, on top of what works at the same price
-  useEffect(() => engine.setOrders([...lines, ...drafts.map(draftTag)]), [engine, lines, drafts])
+  useEffect(
+    () => engine.setOrders([...lines.map((l) => (moved && l.id === moved.order.id ? { ...l, price: moved.price! } : l)), ...drafts.map(draftTag)]),
+    [engine, lines, drafts, moved, redraw]
+  )
 
   const orderOf = (id: string | undefined) => here.find((x) => x.id === id)
   const change = (id: string | undefined, price?: number) => {
@@ -110,17 +113,12 @@ export function useChartOrders(engine: ChartEngine, symbol: Instrument) {
       if (isDraft(id)) moveDraftLine(id.slice(DRAFT.length) as DraftLineId, price)
     },
     dragged(id: string, price: number, at: string[]) {
-      if (isDraft(id)) {
-        moveDraftLine(id.slice(DRAFT.length) as DraftLineId, price)
-        // where the draft has it, which may be on a step of its own
-        return setRedraw((n) => n + 1)
-      }
+      // back to where the draft or the account has it, unless a change waits now
+      setRedraw((n) => n + 1)
+      if (isDraft(id)) return moveDraftLine(id.slice(DRAFT.length) as DraftLineId, price)
       const others = several(at)
       if (others.length < 2) return change(id, price)
-      void ask(others).then((picked) => {
-        if (picked) now.current.change(picked, price)
-        else setRedraw((n) => n + 1)
-      })
+      void ask(others).then((picked) => picked && now.current.change(picked, price))
     },
     tappedPosition(id: string) {
       const p = acct?.positions.find((x) => x.key === id)

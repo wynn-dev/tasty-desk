@@ -10,7 +10,7 @@ export type RenderOp =
   | { op: 'fill'; color: string; segments: number }
   | { op: 'stroke'; color: string; width: number; dash: readonly number[]; segments: number }
   | { op: 'text'; text: string; x: number; y: number; align: TextAlign; baseline: TextBaseline; color: string; size: number }
-  | { op: 'clip'; x: number; y: number; w: number; h: number }
+  | { op: 'clip' | 'clipOut'; x: number; y: number; w: number; h: number }
   | { op: 'save' }
   | { op: 'restore' }
 
@@ -49,6 +49,9 @@ export class RecordingPainter implements Painter {
   translate(): void {}
   clipRect(x: number, y: number, w: number, h: number): void {
     this.ops.push({ op: 'clip', x, y, w, h })
+  }
+  clipOutRect(x: number, y: number, w: number, h: number): void {
+    this.ops.push({ op: 'clipOut', x, y, w, h })
   }
   setFillColor(c: string): void {
     this.fillColor = c
@@ -120,6 +123,7 @@ export class NullPainter implements Painter {
   restore(): void {}
   translate(): void {}
   clipRect(): void {}
+  clipOutRect(): void {}
   setFillColor(): void {}
   setFillLinearGradient(): void {}
   setStrokeColor(): void {}

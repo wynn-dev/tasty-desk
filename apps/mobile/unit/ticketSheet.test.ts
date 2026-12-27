@@ -16,22 +16,33 @@ describe('how tall the ticket is', () => {
     }
   })
 
+  it('shows nothing but Review at its lower edge where it rests: no half of the row after it', () => {
+    for (const w of [closed, iphone]) {
+      const room = sheetRoom(w)
+      expect(ticketHeights(w, 330, 0).spare).toBe(w.insets.bottom)
+      // one height, a little taller than what matters most
+      expect(ticketHeights(w, room - 10, 0).spare).toBe(w.insets.bottom + 10)
+      // above the keyboard Review stands at the foot of the sheet
+      expect(ticketHeights(w, 330, 291).spare).toBe(0)
+    }
+  })
+
   it('has one height where a second is as good as the same', () => {
     const room = sheetRoom(closed)
-    for (const needs of [room - 10, room, room + 200]) expect(ticketHeights(closed, needs, 0)).toEqual({ stops: [room], height: room, tight: needs > room })
+    for (const needs of [room - 10, room, room + 200]) expect(ticketHeights(closed, needs, 0)).toMatchObject({ stops: [room], height: room, tight: needs > room })
   })
 
   it('ends above the keyboard, its last button with it, and leaves its top in the window', () => {
     for (const w of [closed, iphone]) {
       const free = w.height - 291 - (w.hinge ? EDGE : w.insets.top)
-      expect(ticketHeights(w, 330, 291)).toEqual({ stops: [Math.min(330, free)], height: Math.min(330, free) })
+      expect(ticketHeights(w, 330, 291)).toMatchObject({ stops: [Math.min(330, free)], height: Math.min(330, free) })
       expect(ticketHeights(w, 900, 291).height).toBe(free)
     }
   })
 
   it('is the whole of a window too low for a sheet, less the keyboard', () => {
-    expect(ticketHeights(iphoneSide, 330, 0)).toEqual({ stops: [402], height: 402 })
-    expect(ticketHeights(iphoneSide, 330, 200)).toEqual({ stops: [402], height: 202 })
+    expect(ticketHeights(iphoneSide, 330, 0)).toMatchObject({ stops: [402], height: 402 })
+    expect(ticketHeights(iphoneSide, 330, 200)).toMatchObject({ stops: [402], height: 202 })
   })
 })
 

@@ -45,13 +45,15 @@ interface Props {
   close?: ReactNode
   /** in a sheet: how much height all that matters most takes. What is below it shows once the sheet is pulled up */
   onNeeds?: (height: number) => void
+  /** in a sheet: what shows under that where it rests, which stays empty */
+  spare?: number
   /** in a sheet that cannot be as tall as that: Review stays at its foot */
   tight?: boolean
   /** the most height it can have here, above the keyboard */
   room?: number
 }
 
-export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, room }: Props) {
+export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, tight, room }: Props) {
   const d = useStore(ticket)
   const phase = useStore(ticketPhase)
   const c = useStore(conn)
@@ -143,7 +145,7 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, 
         }}
       >
         {view === 'form' ? (
-          <TicketForm draft={d} first={part} risk={risk} riskBox={riskBox} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : bottom} />
+          <TicketForm draft={d} first={part} risk={risk} riskBox={riskBox} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : <>{bottom}<div style={{ height: spare, flex: 'none' }} /></>} />
         ) : phase.kind === 'sent' ? (
           <TicketSent phase={phase} part={part} />
         ) : phase.kind !== 'editing' ? (

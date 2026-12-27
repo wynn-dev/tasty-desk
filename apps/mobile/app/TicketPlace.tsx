@@ -43,7 +43,7 @@ function TicketSheet({ open }: { open: boolean }) {
   const sending = useStore(ticketPhase, (p) => p.kind === 'sending')
   const [needs, setNeeds] = useState(300)
   const onNeeds = useCallback((h: number) => setNeeds((was) => (Math.abs(h - was) < STEP ? was : h)), [])
-  const { stops, height, tight } = shape ? ticketHeights(shape, needs, keys) : { stops: [needs], height: needs, tight: false }
+  const { stops, height, spare, tight } = shape ? ticketHeights(shape, needs, keys) : { stops: [needs], height: needs, spare: 0, tight: false }
   // the keyboard is over the chart, not in place of it: the chart stays as it is
   const covers = open && shape && !keys ? stops[0] + shape.insets.bottom + EDGE : open ? undefined : 0
   useEffect(() => {
@@ -61,7 +61,7 @@ function TicketSheet({ open }: { open: boolean }) {
         <UI.Sheet.Popup>
           <SheetBody tall open={open} testID="ticket-sheet" style={{ flex: 'none', height: keys ? height : height + foot, position: 'relative', backgroundColor: 'transparent', '--foot': `${foot}px`, '--below': fills ? '0px' : `${keys}px` }}>
             <div className="tkGlass" />
-            <Ticket open={open} onNeeds={onNeeds} tight={tight} room={shape ? ticketRoom(shape, keys) : undefined} />
+            <Ticket open={open} onNeeds={onNeeds} spare={spare} tight={tight} room={shape ? ticketRoom(shape, keys) : undefined} />
           </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>

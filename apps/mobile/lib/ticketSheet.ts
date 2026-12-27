@@ -15,6 +15,8 @@ export interface TicketHeights {
   stops: number[]
   /** what its content is laid out in */
   height: number
+  /** what is left under Review where it rests: kept empty, so that no half row looks out there */
+  spare: number
   /** not even its tallest shows all that matters most: Review is held at its foot then */
   tight?: boolean
 }
@@ -28,13 +30,15 @@ export const ticketRoom = (w: LayoutInput, keyboard: number) =>
 
 /** `needs`: all that matters most, name and Review with it. It is never pulled up into a clock or housing; with the keyboard up it is as tall as that leaves room for. */
 export function ticketHeights(w: LayoutInput, needs: number, keyboard: number): TicketHeights {
-  if (sheetFills(w)) return { stops: [w.height], height: w.height - keyboard }
+  if (sheetFills(w)) return { stops: [w.height], height: w.height - keyboard, spare: 0 }
   const room = ticketRoom(w, keyboard)
   if (keyboard) {
     const height = Math.min(needs, room)
-    return { stops: [height], height }
+    return { stops: [height], height, spare: 0 }
   }
-  return { stops: needs + STEP < room ? [needs, room] : [room], height: room, tight: needs > room }
+  const [stops, spare] = needs + STEP < room ? [[needs, room], 0] : [[room], Math.max(0, room - needs)]
+  // iOS adds the home indicator's room to a height it is given: that shows too
+  return { stops, height: room, spare: spare + w.insets.bottom, tight: needs > room }
 }
 
 /** How much of the window's height the sheet covers where it opens; 0 while there is none. A chart keeps its prices above it. */

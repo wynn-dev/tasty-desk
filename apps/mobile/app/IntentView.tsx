@@ -88,7 +88,7 @@ export function IntentOutcome({ intent, testID }: { intent: OrderIntent; testID?
   const o = outcomeOf(intent, { orders, intents: known })
   return (
     <span className={TONE[o.tone]} style={{ fontSize: pt(12.5), fontWeight: 600 }} data-testid={testID}>
-      {o.text}
+      {o.text.replaceAll(' · ', ', ')}
     </span>
   )
 }

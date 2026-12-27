@@ -101,7 +101,11 @@ function FixtureControl() {
     return () => clearInterval(t)
   }, [watching, shape])
   // mid-left edge: away from the status bar (system touches) and the tab bar
-  const tiny = { position: 'absolute', width: 14, height: 14, opacity: 0.02, fontSize: 1, zIndex: 100, padding: 0, border: 0 } as const
+  // Keep the controls hittable by the simulator runner without painting them.
+  const tiny = {
+    position: 'absolute', width: 14, height: 14, opacity: 0.02, fontSize: 1, zIndex: 100,
+    backgroundColor: 'transparent', color: 'transparent', padding: 0, border: 0
+  } as const
   return (
     <div data-audit="skip" style={{ position: 'absolute', left: 0, top: 300 }}>
       <input data-testid="fixture-cmd" aria-label="fixture" value={cmd} onChange={(e) => setCmd((e.target as HTMLInputElement).value)} style={{ ...tiny, left: 0, top: 0 }} />

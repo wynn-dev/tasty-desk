@@ -83,7 +83,8 @@ test(
     const before = devices(s)
 
     openLink(s.pairLink())
-    const unused = 'A pairing link was opened, but this iPhone is already paired with Test desk. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.'
+    const unused = 'This iPhone is already paired with Test desk. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.'
+    await until(app, shows(app, 'The pairing link was not used'), 'the unused link notice')
     await until(app, shows(app, unused), 'the note of a link that was not used')
     expect(await app.getByTestId('link-unused').count()).toBe(1)
     expect(await app.getByTestId('page-lists').count()).toBe(1)

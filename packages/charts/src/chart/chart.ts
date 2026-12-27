@@ -923,6 +923,13 @@ export class ChartEngine {
 
   resize(width: number, height: number): void {
     if (width === this.width && height === this.height) return
+    const move = this.transition
+    if (move && width !== this.width) {
+      // another place altogether (the Duo folds): the bars keep their distance from the edge, not their spot
+      this.timeScale.moveRightEdge(this.insets.right - move.from.right)
+      this.insets = move.to
+      this.transition = undefined
+    }
     this.width = width
     this.height = height
     this.invalidate(LAYER_ALL)
@@ -983,6 +990,7 @@ export class ChartEngine {
   private sync(): void {
     this.layout()
     this.prepare()
+    this.timeScale.keepLatest()
     if (this.pendingShowLast > 0 && this.width > 0) {
       const last = this.series.length - 1
       this.timeScale.setVisibleRange(Math.max(0, last - this.pendingShowLast + 1), last + this.timeScale.rightMargin)

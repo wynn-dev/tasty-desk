@@ -35,6 +35,35 @@ const drag = (chart: ChartEngine, x: number, from: number, to: number) => {
 const stop = (price: number) => ({ id: 's', price, side: 'sell' as const, quantity: 100, name: 'Stop', tone: 'down' as const, words: (at: number) => `Stop 100 at ${at.toFixed(1)}` })
 
 describe('the phone look', () => {
+  it('keeps the latest bars when the Duo folds and its pane and what covers it change at once', () => {
+    for (const first of ['insets', 'size']) {
+      const { chart, p, paint } = phone({ insets: { ...INSETS, right: 480 } })
+      chart.resize(951, 669)
+      paint()
+      const gap = chart.timeScale.rightIndex
+      let now = (T0 + 499 * 60 + 15) * 1000
+      const run = () => {
+        for (let k = 0; k < 6; k++) chart.render(p, (now += 100))
+      }
+      if (first === 'insets') {
+        chart.setInsets({ top: 14 })
+        chart.render(p, now)
+        chart.render(p, (now += 100))
+        chart.resize(455, 669)
+      } else {
+        chart.resize(455, 669)
+        chart.render(p, now)
+        chart.setInsets({ top: 14 })
+      }
+      run()
+      expect(chart.animating).toBe(false)
+      const x = chart.timeScale.x(499)
+      expect(x).toBeGreaterThan(0)
+      expect(x).toBeLessThan(chart.plotWidth)
+      if (first === 'insets') expect(chart.timeScale.rightIndex).toBeCloseTo(gap, 6)
+    }
+  })
+
   it('gives the bars at least 466 of the folded Duo’s 678 points', () => {
     const { chart } = phone()
     expect(chart.mainPane.height).toBeGreaterThanOrEqual(466)

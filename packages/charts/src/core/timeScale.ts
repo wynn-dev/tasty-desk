@@ -53,6 +53,11 @@ export class TimeScale {
     this.rightIndex = Math.max(this.followLatest ? this.lastIndex : 1, this.rightIndex + dx / this.barSpacing)
   }
 
+  /** The latest bar is followed: a plot that got narrower, or was moved, still has it. */
+  keepLatest(): void {
+    if (this.followLatest && this.lastIndex >= 0 && this.x(this.lastIndex) < 0) this.rightIndex = this.lastIndex + Math.min(this.rightMargin, this.visibleBars / 2)
+  }
+
   /** Pan by dx media px (positive = drag right = look into the past). */
   scrollBy(dx: number): void {
     this.rightIndex = this.right - dx / this.barSpacing

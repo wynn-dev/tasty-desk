@@ -1,9 +1,8 @@
-// The app has one screen, and it lives here: whatever tastydesk:// link is
-// opened, the router goes to a route that draws nothing and the app stays as it
-// was, with its ticket, its sheets and what it is sending. A pairing link is
-// read from the link itself (lib/openedLink.ts); any other link does nothing.
-// Only a test build (TD_TEST_HOOKS=1) has routes that draw, in place of the
-// app: /bench, and /fixture until it has run.
+// The app around every route: pairing, the lock, the order sheets, and the
+// system's tabs once this iPhone is set up. No outside link moves the router
+// (router.linking in one.config.ts); lib/openedLink.ts reads a pairing link.
+// Only a test build (TD_TEST_HOOKS=1) has routes that draw in place of the app:
+// /bench, and /fixture until it has run.
 import '../app/boot'
 import { Slot, usePathname } from 'one'
 import { App } from '../app/App'

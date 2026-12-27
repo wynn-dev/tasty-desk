@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { asChanged, bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, ratioLeg, rowWords, stageLeg, strategyOf, tifLabel, typeExit, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { asChanged, bracketWords, buildBracket, buildOrder, askedWords, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, ratioLeg, rowWords, stageLeg, strategyOf, tifLabel, typeExit, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { px } from '../lib/format'
 import { intentOf } from './intents'
 
@@ -315,6 +315,15 @@ describe('changes, cancels and requests of agents in words', () => {
     const i = intentOf({ operation: 'replace', targetOrderId: '77', request })
     expect(changeHeadline(i)).toBe(`Change order #77 to ${terms} · SIM`)
     expect(intentPrice(i)).toBe(price)
+  })
+
+  it('the notice of a change or a cancel says what its button said, not every line that was signed', () => {
+    const { legs: _legs, ...request } = toApiOrder(order() as unknown as OrderRequest)
+    const change = intentOf({ operation: 'replace', targetOrderId: '77', request, summary: ['Change order #77 (Live, Limit $99.00 debit, Day) to:', 'Buy to Open 4 AAPL (Equity)', 'Account SIM0001'] })
+    expect(askedWords(change)).toBe(changeHeadline(change))
+    expect(askedWords(change)).not.toContain(' to:')
+    const cancel = intentOf({ operation: 'cancel', request: undefined, summary: ['Cancel order #77', '#77 stop loss of OTOCO 9', 'Account SIM0001'] })
+    expect(askedWords(cancel)).toBe('Cancel order #77 · SIM')
   })
 
   it('a working row names the order and the bracket a swipe would cancel', () => {

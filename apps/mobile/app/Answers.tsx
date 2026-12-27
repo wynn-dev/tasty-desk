@@ -15,7 +15,7 @@ import { orderSheet } from '../lib/orderSheet'
 import { noteTold, sent, sentTo } from '../lib/sent'
 import { showOrder } from '../lib/state'
 import { useStore } from '../lib/store'
-import { cancelHeadline, changeHeadline, describeIntent, describeSummary, plainWords, wordsNow } from '../lib/ticket'
+import { askedWords, plainWords, wordsNow } from '../lib/ticket'
 import { sentWords, UnansweredOutcome } from './IntentNotice'
 import { NoticeStrip } from './NoticeStrip'
 
@@ -25,13 +25,6 @@ function useAnswers(): Answer[] {
   const shown = useStore(ticketShown)
   const sheet = useStore(orderSheet, (s) => !!s)
   return list.filter((a) => !(a.sheet ? sheet : shown && inTicket(a, phase)))
-}
-
-/** What was sent, as short as the ticket and the sheets say it: the outcome under it stays in view. */
-function asked(i: OrderIntent): string {
-  if (i.operation === 'cancel') return cancelHeadline(i)
-  if (!i.request) return describeSummary(i)
-  return i.operation === 'replace' ? changeHeadline(i) : describeIntent(i)
 }
 
 function useUntold(): Untold[] {
@@ -57,7 +50,7 @@ export function useResults(): Notice[] {
   const old = useUntold().map(({ sent: a, intent: i, state }) => ({
     key: a.id,
     node: i ? (
-      <Result intent={i} title={asked(i)} onClose={() => noteTold(a.id, state)} />
+      <Result intent={i} title={askedWords(i)} onClose={() => noteTold(a.id, state)} />
     ) : (
       <NoticeStrip sign={a.notSent ? 'bad' : 'wait'} title={commas(sentWords(a))} onClose={() => noteTold(a.id, state)} testID="answer">
         <UnansweredOutcome sent={a} />
@@ -90,7 +83,8 @@ const commas = (words: string) => words.replaceAll(' · ', ', ')
 function AnswerStrip({ answer: a }: { answer: Answer }) {
   const id = a.intent.id
   const i = useStore(intents, (l) => l.find((x) => x.id === id)) ?? a.intent
-  const title = a.words.split(' · account ')[0]
+  // a change or a cancel as its button said it; an order as it was signed
+  const title = i.operation === 'replace' || i.operation === 'cancel' ? askedWords(i) : a.words.split(' · account ')[0]
   if (!a.notSent) return <Result intent={i} title={title} onClose={() => answerSeen(id)} />
   return (
     <NoticeStrip sign="bad" title={commas(title)} onClose={() => answerSeen(id)} testID="answer">

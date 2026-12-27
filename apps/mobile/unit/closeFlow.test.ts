@@ -3,12 +3,14 @@
 import { toApiSingle } from '@tasty-desk/core/orders'
 import type { AccountSnapshot, Order, OrderIntent, OrderRequest, Position, Quote } from '@tasty-desk/core/types'
 import { ERR, RpcError } from '@tasty-desk/protocol'
+import { createRequire } from 'node:module'
+import { createElement } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { unseen } from '../lib/answers'
 import { SAY } from '../lib/closePosition'
 import { applyAccounts, chooseAccount, markAccountsStale } from '../lib/data'
 import { clearIntents, intents, intentsListed, putIntents } from '../lib/intents'
-import { closePosition, whyNoClose } from '../lib/orderEntry'
+import { closePosition, useWhyNoClose, whyNoClose } from '../lib/orderEntry'
 import { closePhase, sendClose } from '../lib/orders'
 import { closeOrderSheet, orderSheet } from '../lib/orderSheet'
 import { sent } from '../lib/sent'
@@ -33,6 +35,7 @@ const h = vi.hoisted(() => ({
   serverId: 's1',
   env: 'production',
   features: [] as string[],
+  conn: {} as object,
   quote: undefined as object | undefined,
   fresh: true
 }))
@@ -62,7 +65,7 @@ vi.mock('../lib/conn', () => {
       return { ...intentOf({ id: `c${h.previews.length}`, env: h.env as never, accountNumber, createdAt: now, expiresAt: Date.now() + 120_000, updatedAt: Date.now(), request: toApiSingle(order), alone: alone as never, effects: effects as never }), ...h.stored }
     },
     onServer: (name: string, fn: () => void) => h.listeners.push([name, fn]),
-    conn: { get: () => ({ state: 'ready', status: { env: h.env }, features: h.features, device: { id: 'dev_1' } }), subscribe: () => () => {} },
+    conn: { get: () => ({ pairing: {}, state: 'ready', tradeKey: 'ready', status: { env: h.env, api: 'connected', hasCredentials: true }, features: h.features, device: { id: 'dev_1', permissions: ['read', 'preview', 'trade'] }, ...h.conn }), subscribe: () => () => {} },
     getClient: client,
     signingClient: () => ({
       ...client(),
@@ -98,7 +101,7 @@ const refused = (why: string) => {
 
 beforeEach(async () => {
   vi.useFakeTimers()
-  Object.assign(h, { previews: [], out: [], prompts: 0, atPrompt: undefined, stored: {}, answer: undefined, resolve: undefined, reviewing: undefined, serverId: 's1', env: 'production', features: ['orders.alone'], quote: { bid: 185.88, ask: 185.92 }, fresh: true })
+  Object.assign(h, { previews: [], out: [], prompts: 0, atPrompt: undefined, stored: {}, answer: undefined, resolve: undefined, reviewing: undefined, serverId: 's1', env: 'production', features: ['orders.alone'], conn: {}, quote: { bid: 185.88, ask: 185.92 }, fresh: true })
   orderSheet.set(null)
   closePhase.set({ kind: 'editing' })
   clearIntents()
@@ -366,4 +369,41 @@ it('leaving the server ends it, also while Face ID is up', async () => {
   await sendClose()
   expect(h.out).toEqual([])
   expect(closePhase.get().kind).toBe('editing')
+})
+
+it('its button comes and goes by itself: with an order in the symbol, and when the market closes', async () => {
+  const { act, create } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-test-renderer')
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true })
+  const Row = ({ p }: { p: Position }) => createElement('i', null, useWhyNoClose(p) ?? 'Close')
+  let row!: { toJSON(): { children: string[] }; unmount(): void }
+  await act(() => void (row = create(createElement(Row, { p: position() }))))
+  const says = () => row.toJSON().children[0]
+  expect(says()).toBe('Close')
+  await act(async () => show([position()], [working]))
+  expect(says()).toBe(SAY.working)
+  await act(async () => show([position()]))
+  expect(says()).toBe('Close')
+  // nothing arrives any more, only time passes
+  at('2026-12-28T20:59:58Z')
+  await act(async () => void vi.advanceTimersByTime(1000))
+  expect(says()).toBe('Close')
+  await act(async () => void vi.advanceTimersByTime(1000))
+  expect(says()).toBe(SAY.closed)
+  const timers = vi.getTimerCount()
+  await act(async () => row.unmount())
+  expect(vi.getTimerCount()).toBe(timers - 1)
+})
+
+it.each([
+  ['read-only', { status: { env: 'production', api: 'connected', hasCredentials: true, readOnly: true } }],
+  ['offline', { state: 'connecting' }],
+  ['without a trade key', { tradeKey: 'setup' }],
+  ['a device that may not trade', { device: { id: 'dev_1', permissions: ['read', 'preview'] } }],
+  ['a device that may not review', { device: { id: 'dev_1', permissions: ['read', 'trade'] } }]
+])('is not there %s: a tap opens nothing', async (_, conn) => {
+  h.conn = conn
+  expect(whyNoClose(position())).toBeTruthy()
+  await tap()
+  expect(orderSheet.get()).toBeNull()
+  expect(h.previews).toEqual([])
 })

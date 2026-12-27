@@ -10,16 +10,20 @@
 //   changePrice(order)                       types a new price
 //   changePrice(order, price)                its line was dragged there: the bar has Review
 //   cancelOrder(order), cancelBracket(order)
-//   whyNoClose(p), closePosition(p)          one stock position, with nothing else working on it
+//   useWhyNoClose(p), closePosition(p)       one stock position, with nothing else working on it
 //
 // An order that was being written is never lost to a new one: it waits behind
 // it, for Undo in the ticket (lib/staging.ts).
 import { isOption } from '@tasty-desk/core/symbols'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
+import { useSyncExternalStore } from 'react'
 import { barTakes } from './barTakes'
 import { closeTarget, SAY, touches, whyNotClose } from './closePosition'
-import { call } from './conn'
+import { call, conn } from './conn'
+import { account, accountLive } from './data'
 import { dragOrder } from './draggedOrder'
+import { tradeGate } from './gate'
+import { intents, intentsListed } from './intents'
 import { openTicket, ticketOpen } from './nav'
 import { openContract } from './openContract'
 import { closeFacts } from './orders'
@@ -27,6 +31,7 @@ import { openCancel, openChange, openClose } from './orderSheet'
 import type { NetPrice } from './pricing'
 import { clearForNew, priceStaged, stageStrategy, startOrder } from './staging'
 import { selectSymbol, showOrder, ui } from './state'
+import { sent } from './sent'
 import { bothSides } from './startDraft'
 import type { TicketLeg } from './ticket'
 import { stepPrice } from './ticks'
@@ -113,16 +118,27 @@ export function openPosition(p: Position, working: readonly Order[]) {
   else if (offered.kind === 'trade') openTrade({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? '', multiplier: p.multiplier })
 }
 
-/**
- * Why a position has no Close of its own; undefined: offer it. Read it while
- * drawing the row, and leave the button out for any reason: `positionOffer`
- * says what there is instead.
- */
+/** Why a position has no Close of its own, or this phone may not send one now. Undefined: offer it. */
 export function whyNoClose(p: Position): string | undefined {
+  const gate = tradeGate(conn.get())
+  if (!gate.canPreview || !gate.canTrade) return gate.previewReason ?? gate.reason ?? 'Trading is off.'
   const facts = closeFacts()
   const target = closeTarget(p, facts)
   return target ? whyNotClose(target, facts) : SAY.kind
 }
+
+const DECIDES = [account, accountLive, conn, intents, intentsListed, sent]
+/** Whatever decides about a Close changed; its hours pass with nothing to tell it. */
+function onDecided(fn: () => void) {
+  const stops = DECIDES.map((s) => s.subscribe(fn))
+  const timer = setInterval(fn, 1000)
+  return () => {
+    clearInterval(timer)
+    for (const stop of stops) stop()
+  }
+}
+/** The same for the row or detail that has the button. For any reason leave it out: `positionOffer` says what there is instead. */
+export const useWhyNoClose = (p: Position): string | undefined => useSyncExternalStore(onDecided, () => whyNoClose(p))
 
 /** Review the one order that ends it, for confirming. Nothing is sent. */
 export function closePosition(p: Position) {

@@ -5,6 +5,7 @@
 // it, or could: also when that cannot be told.
 import { isDone, isUnconfirmed, quantityText } from '@tasty-desk/core/orderStatus'
 import type { AccountSnapshot, Instrument, Order, OrderIntent } from '@tasty-desk/core/types'
+import { useSyncExternalStore } from 'react'
 import { ARRIVES_MS, arrived, mayTouch, touches } from './closePosition'
 import { conn } from './conn'
 import { account, accountLive } from './data'
@@ -15,7 +16,6 @@ import { sent } from './sent'
 import { settlingOf, SETTLING_WORDS, useSettling } from './settling'
 import { stageClose } from './staging'
 import { ticket, ui } from './state'
-import { useStore } from './store'
 import type { TicketDraft } from './ticket'
 
 export interface Held {
@@ -98,17 +98,21 @@ function factsNow(): HeldFacts {
 }
 const heldNow = () => heldOf(ticket.get(), offeredNow(), factsNow())
 
-/** For the ticket: it follows the account that is shown, its orders and what was sent. */
+const FROM = [ticket, ui, account, accountLive, conn, intents, intentsListed, sent]
+const onChange = (changed: () => void) => {
+  const offs = FROM.map((s) => s.subscribe(changed))
+  return () => offs.forEach((off) => off())
+}
+// words, so that it is the same until something of it changes
+const heldWords = () => JSON.stringify(heldNow() ?? null)
+
+/**
+ * For the ticket: it follows the account that is shown, its orders, the draft
+ * and what was sent. It is read as a store: the built app keeps what a render
+ * works out from other stores' .get(), and the button would stay as it was.
+ */
 export function useHeld(): Held | undefined {
-  useStore(ticket)
-  useStore(ui)
-  useStore(account)
-  useStore(accountLive)
-  useStore(conn)
-  useStore(intents)
-  useStore(intentsListed)
-  useStore(sent)
-  const now = heldNow()
+  const now = (JSON.parse(useSyncExternalStore(onChange, heldWords)) as Held | null) ?? undefined
   useSettling(now?.symbol ?? '') // also when it takes long
   return now
 }

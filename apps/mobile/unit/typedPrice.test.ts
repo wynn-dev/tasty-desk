@@ -58,6 +58,7 @@ vi.mock('../lib/orders', async () => {
     editTicket: (fn: (d: never) => never) => ticket.set(fn as never),
     reviewChange: (_: Order, price: number) => void reviewed.push(price),
     wasSent: () => false,
+    showTicketAccount() {},
     editChange() {},
     newTicket() {},
     review() {},

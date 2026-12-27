@@ -20,9 +20,10 @@ import { call, conn, getClient, onServer, signingClient, takeIntents } from './c
 import { account, accountLive, chooseAccount, everyOrder, ordersOf, positionQty } from './data'
 import { brackets, dropBracket, followBracket, judged, listedOf, recorded, saveBrackets } from './brackets'
 import { confirmTrade } from './device'
+import { accountFor, writeFor, wrote } from './draftAccount'
 import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome, stateOf } from './intents'
 import { withGtd } from './gtd'
-import { createOrderFlow, isLostAnswer, type OrderApi, type OrderFlow } from './orderFlow'
+import { createOrderFlow, isLostAnswer, tail, type OrderApi, type OrderFlow } from './orderFlow'
 import { pinEffect } from './pricing'
 import { dropSent, isSent, noteNotSent, noteSent, noteTold, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
@@ -222,6 +223,7 @@ export function editTicket(fn: (d: TicketDraft) => TicketDraft) {
   const before = ticket.get()
   ticket.set((d) => withGtd(fn(d)))
   if (ticket.get() === before) return
+  wrote(ticket.get())
   goOn(ticketPhase.get())
   ticketFlow.edit()
 }
@@ -272,6 +274,10 @@ export async function review(): Promise<void> {
   const accountNumber = account.get()?.accountNumber
   // positions decide whether each leg opens or closes: never guess them from the cache
   if (!accountNumber || !accountLive.get()) return ticketFlow.fail(['Still loading the account from the server. Try again in a moment.'])
+  const own = accountFor(d)
+  if (own && own !== accountNumber) return ticketFlow.fail([`This order was written for account ${tail(own)}, and account ${tail(accountNumber)} is shown now. Choose the account it is for.`])
+  // asked for as it stands, it is for this account from here on
+  wrote(d)
   const params = paramsFor(d, accountNumber)
   reviewedFrom = JSON.stringify(params)
   await ticketFlow.review({ ...params, clientRequestId: requestId() }, describeIntent)
@@ -308,6 +314,19 @@ export function selectAccount(accountNumber: string) {
   if (ticketPhase.get().kind === 'sending') return
   chooseAccount(accountNumber)
   call('account.select', { accountNumber }).catch((e) => console.warn('account.select', e))
+}
+
+/** The order in the ticket is for this account from now on, which is shown too. */
+export function selectTicketAccount(accountNumber: string) {
+  if (ticketPhase.get().kind === 'sending') return
+  writeFor(ticket.get(), accountNumber)
+  selectAccount(accountNumber)
+}
+
+/** The account the order in the ticket was written for is shown again, so that the ticket says and reviews what its writer meant. */
+export function showTicketAccount() {
+  const own = accountFor(ticket.get())
+  if (own && own !== account.get()?.accountNumber) selectAccount(own)
 }
 
 // ------------------------------------------------------------------ price changes

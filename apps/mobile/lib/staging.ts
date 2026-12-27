@@ -3,7 +3,7 @@
 // order it took the place of waits here, whole, for Undo in the staged order's bar.
 import { underlyingSymbol } from '@tasty-desk/core/symbols'
 import { contractWords } from './options'
-import { editTicket, newTicket, wasSent } from './orders'
+import { editTicket, newTicket, showTicketAccount, wasSent } from './orders'
 import { atPrice, withMid, type NetPrice } from './pricing'
 import { ticket } from './state'
 import { createStore } from './store'
@@ -196,5 +196,7 @@ export function undoNewOrder() {
   const before = waiting(a, was)
   if (!a || !before) return
   editTicket(() => before)
-  if (ticket.get() !== was) aside.set(a.behind)
+  if (ticket.get() === was) return
+  aside.set(a.behind)
+  showTicketAccount()
 }

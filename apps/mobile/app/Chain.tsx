@@ -287,8 +287,11 @@ function Volatility({ und, exp, metrics, width, height, foot }: { und: Instrumen
 function Risk() {
   const open = useStore(riskShown)
   const draft = useStore(ticket)
+  const { height } = useWindowSize()
+  // as high as the graph and its figures, which grow with the text
+  const high = 80 + 200 * barText(useTextScale())
   return (
-    <TallSheet open={open} title="Risk" share={0.5} onClose={() => riskShown.set(false)} closeID="risk-close">
+    <TallSheet open={open} title="Risk" share={Math.min(0.6, high / height)} onClose={() => riskShown.set(false)} closeID="risk-close">
       <div style={{ padding: '4px 20px 20px' }}>
         <LiveRisk draft={draft} />
       </div>

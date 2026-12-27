@@ -1,6 +1,7 @@
 import { expect, test } from 'one/test'
 import { exists, fixture, layoutMode, openTab, pickInMenu, refixture, scrollTicket, shows, type, until } from './support/app'
 import { testServer } from './support/server'
+import { simExpirations } from '../../server/src/sim/market'
 
 type App = Awaited<ReturnType<typeof fixture>>
 
@@ -11,6 +12,13 @@ async function stageVertical(app: App): Promise<void> {
 }
 /** The page has its strikes: the menu can build from them. */
 const ready = (app: App) => until(app, exists(app, 'chain-expirations'), 'chain')
+/** Pull the ticket down, as a person does to get back to the strikes. */
+async function closeTicket(app: App): Promise<void> {
+  const locator = app.getByTestId('ticket-sheet')
+  await app.swipe({ locator, x: 180, y: 12 }, { locator, x: 180, y: 420 }, { durationMs: 200 })
+  await until(app, async () => (await locator.count()) === 0, 'the ticket closed')
+  await app.clock.advance(500)
+}
 /** SPY's price as the navigation bar gives it. */
 const priceShown = async (app: App) => (await app.getByTestId('options-price').text()).trim()
 
@@ -29,8 +37,11 @@ test(
     await until(app, async () => (await app.getByText('Most you make').count()) === 0, 'risk sheet closed')
     await app.getByTestId('open-ticket').tap()
     await until(app, exists(app, 'ticket-review'), 'ticket')
-    console.log('ticket button:', await app.getByTestId('ticket-review').text())
-    expect((await app.getByTestId('ticket-review').text()).includes('VERTICAL')).toBe(true)
+    // the vertical, leg by leg
+    const legs = [await app.getByTestId('leg-side-0').text(), await app.getByTestId('leg-side-1').text()]
+    console.log('ticket legs:', JSON.stringify(legs))
+    expect(legs.filter((l) => /^Buy 1 .* call$/.test(l)).length).toBe(1)
+    expect(legs.filter((l) => /^Sell 1 .* call$/.test(l)).length).toBe(1)
   },
   { targets: ['ios'] }
 )
@@ -47,6 +58,9 @@ test(
     await pickInMenu(app, 'Strategies', 'Show risk')
     await until(app, exists(app, 'risk-graph'), 'quote of the underlying')
     await until(app, exists(app, 'risk-plot'), 'risk graph drawn')
+    // it would stand over the next test's app
+    await app.getByTestId('risk-close').tap()
+    await until(app, async () => (await app.getByTestId('risk-graph').count()) === 0, 'risk sheet closed')
   },
   { targets: ['ios'] }
 )
@@ -60,12 +74,17 @@ test(
     await ready(app)
     await refixture(app, { leg: '-SPXW  270108C06850000,-SPXW  270108P06850000,SPX   270115C06850000,SPX   270115P06850000' })
     await until(app, exists(app, 'staged-count'), 'the count')
-    const count = await app.getByTestId('staged-legs').text()
+    // the runner sees no words inside a button: its spoken name starts with those on it
+    const count = await app.getByTestId('staged-count').text()
     console.log('count:', JSON.stringify(count))
-    expect(/SPX 4 legs/.test(count)).toBe(true)
+    expect(/^SPX 4 legs: Sell SPXW 6850 call/.test(count)).toBe(true)
     await app.getByTestId('staged-count').tap()
     await until(app, exists(app, 'ticket-review'), 'ticket')
-    for (const leg of ['SPXW 01/08/27 6850C', 'SPXW 01/08/27 6850P', 'SPX 01/15/27 6850C', 'SPX 01/15/27 6850P']) await until(app, shows(app, leg), leg)
+    const legs = await Promise.all([0, 1, 2, 3].map((n) => app.getByTestId(`leg-side-${n}`).text()))
+    console.log('ticket legs:', JSON.stringify(legs))
+    // two dates and two roots: every leg says its own
+    expect(legs.slice(0, 2).every((l) => /SPXW/.test(l) && /Jan 8|01\/08/.test(l))).toBe(true)
+    expect(legs.slice(2).every((l) => /SPX\b/.test(l) && /Jan 15|01\/15/.test(l))).toBe(true)
   },
   { targets: ['ios'] }
 )
@@ -81,14 +100,13 @@ test(
     await until(app, exists(app, 'open-ticket'), 'staged leg')
     await app.getByTestId('open-ticket').tap()
     await until(app, exists(app, 'ticket-limit'), 'ticket')
-    await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     await until(app, shows(app, 'Buy 1 IBM 01/08/27 375C'), 'the review names it in words')
     const button = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(button))
-    expect(/^BUY( TO OPEN)? 1 IBM 01\/08\/27 375C, LMT 1\.00, DAY, SIM/.test(button)).toBe(true)
+    expect(/^Send with Face ID BUY( TO OPEN)? 1 IBM 01\/08\/27 375C, LMT 1\.00, DAY, SIM/.test(button)).toBe(true)
   },
   { targets: ['ios'] }
 )
@@ -122,8 +140,7 @@ test(
     await app.getByTestId('open-ticket').tap()
     await until(app, exists(app, 'ticket-limit'), 'ticket')
     expect(await legsIn(app)).toBe(2)
-    await refixture(app, { tab: 'options' })
-    await ready(app)
+    await closeTicket(app)
     for (const [pose, mode] of [
       ['flat', 'desk-3'],
       ['upright', 'desk-2'],
@@ -143,8 +160,8 @@ test(
     expect(await legsIn(app)).toBe(3)
 
     // the order cleared: the next one starts without it
-    await app.getByTestId('ticket-clear').tap()
-    await refixture(app, { tab: 'options' })
+    await closeTicket(app)
+    await pickInMenu(app, 'Strategies', 'Clear legs')
     await until(app, async () => !(await exists(app, 'staged-bar')()), 'chain, nothing staged')
     await stageVertical(app)
     await app.getByTestId(await putAtTheMoney(app)).tap()
@@ -163,10 +180,13 @@ test(
     await stageVertical(app)
     await app.getByTestId('open-ticket').tap()
     await until(app, exists(app, 'ticket-limit'), 'ticket')
+    // a spread's legs and risk graph stand above its price
     await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1.23')
-    // the number pad covers the tabs
-    await refixture(app, { tab: 'options' })
+    // the number pad covers what the fixture is typed in
+    await app.getByTestId('ticket-keys-close').tap()
+    await app.clock.advance(600)
+    await closeTicket(app)
     await until(app, exists(app, 'open-ticket'), 'chain again')
     await app.clock.advance(1000)
     await app.getByTestId(await putAtTheMoney(app)).tap()
@@ -180,7 +200,7 @@ test(
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     const button = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(button))
-    expect(/^BUY 1 SPY [\d/]+ [\d.]+\/[\d.]+C VERTICAL, LMT 1\.23 DB, DAY, SIM/.test(button)).toBe(true)
+    expect(/^Send with Face ID BUY 1 SPY [\d/]+ [\d.]+\/[\d.]+C VERTICAL, LMT 1\.23 DB, DAY, SIM/.test(button)).toBe(true)
   },
   { targets: ['ios'] }
 )
@@ -190,8 +210,11 @@ test(
   'chain: out of view, the price stands in the heading and no strike is covered',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', grid: 'canvas', pose: 'iphone', tab: 'options', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', grid: 'canvas', pose: 'iphone', tab: 'options', symbol: 'NVDA', pair: s.pairLink() })
     await until(app, exists(app, 'chain-canvas-centre'), 'chain')
+    // one with enough strikes to scroll the price out of view
+    await app.getByTestId(`exp-${simExpirations('NVDA')[3].date}`).tap()
+    await app.clock.advance(1500)
     expect(await app.getByTestId('chain-price-away').count()).toBe(0)
     for (let i = 0; i < 4; i++) {
       await app.swipe({ x: 200, y: 400 }, { x: 200, y: 640 }, { durationMs: 250 })

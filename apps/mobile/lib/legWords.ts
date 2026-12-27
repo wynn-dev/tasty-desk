@@ -54,13 +54,14 @@ export interface LegWords {
 /** `followed`: the underlying the screens show; legs on another one name theirs. */
 export function legWords({ legs, quantity }: Pick<TicketDraft, 'legs' | 'quantity'>, followed: string, today?: string): LegWords {
   const all = legs.map((l) => wordsOf(l, legs.length > 1 ? 1 : quantity, today))
-  const shared = (k: 'right' | 'date' | 'symbol') => (all.every((w) => w[k] !== undefined && w[k] === all[0][k]) ? all[0][k] : undefined)
+  const shared = (k: 'right' | 'date' | 'symbol') => (all.every((w) => w[k] !== undefined && w[k] === all[0][k]) ? all[0]?.[k] : undefined)
   const [right, date, symbol] = [shared('right'), shared('date'), shared('symbol')]
   const said = all.map((w) => [`${w.side} ${w.count}${!symbol && w.right ? `${w.symbol} ` : ''}${w.what}`, !right && w.right, !date && w.date].filter(Boolean).join(' '))
   const lead = symbol && symbol !== followed ? `${symbol} ` : ''
   const line = said.join(', ') + (right ? ` ${right}` : '')
+  if (!all.length) return { legs: '', short: '', date }
   // legs of two roots each say theirs; counted, they go by what the roots share
-  const under = underlyingSymbol(legs[0]?.instrument.symbol ?? '')
+  const under = underlyingSymbol(legs[0].instrument.symbol)
   const counted = symbol ? lead : under !== followed ? `${under} ` : ''
   const strikes = all.filter((w) => w.right).map((w) => Number(w.what))
   const [lo, hi] = [Math.min(...strikes), Math.max(...strikes)]

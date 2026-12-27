@@ -19,6 +19,11 @@ const words = (legs: TicketLeg[], followed = 'NVDA', quantity = 1) => legWords({
 const spread = [leg('NVDA  261231C00190000', 'sell'), leg('NVDA  261231C00195000', 'buy')]
 
 describe('the picked legs in the bar', () => {
+  // the bar still stands for a moment after an order is cleared or sent
+  it('an order with no legs says nothing, and does not fail', () => {
+    expect(words([])).toEqual({ legs: '', short: '', date: undefined })
+  })
+
   it('say what they share once', () => {
     expect(words(spread)).toEqual({ legs: 'Sell 190, buy 195 call', short: '2 legs, 190 to 195', date: 'Dec 31' })
     expect(words([leg('NVDA  261231C00190000', 'buy')])).toEqual({ legs: 'Buy 190 call', short: 'Buy 190 call', date: 'Dec 31' })

@@ -57,9 +57,11 @@ export function LegsBar() {
     haptic.tap()
     openLegs()
   }
+  // cleared or sent: the bar is the symbol's again in a moment
+  if (!draft.legs.length) return null
   return (
     <div ref={box} className="barRow" style={{ padding: `0 ${BAR.right}px 0 ${BAR.left}px`, gap: BAR.gap }} data-testid="staged-bar">
-      <button type="button" className="barSymbol" onClick={toTicket} aria-label={`${said.legs}. ${second}. Show in the ticket`} data-testid="staged-count">
+      <button type="button" className="barSymbol" onClick={toTicket} aria-label={`${first === said.legs ? '' : `${first}: `}${said.legs}. ${second}. Show in the ticket`} data-testid="staged-count">
         <span className="barLines" style={{ maxWidth: room }}>
           <span className="barName legsLine" style={w ? { fontSize: lineSize(first, 16.5 * text, room) } : undefined} data-testid="staged-legs">
             {first}

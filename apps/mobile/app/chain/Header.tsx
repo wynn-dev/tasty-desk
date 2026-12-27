@@ -93,7 +93,11 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
             menu: {
               title: 'Strategies',
               items: [
+                // what the picked legs offer comes first: the strategies alone fill the menu's height
+                ...(picked ? [{ type: 'action' as const, label: 'Show risk', icon: { type: 'sfSymbol' as const, name: 'chart.xyaxis.line' as const }, onClick: () => riskShown.set(true) }] : []),
                 { type: 'action', label: 'Pick several legs', state: several ? 'on' : 'off', onClick: () => (haptic.select(), multiLeg.set((m) => !m)) },
+                ...(undo ? [{ type: 'action' as const, label: 'Undo new order', icon: { type: 'sfSymbol' as const, name: 'arrow.uturn.backward' as const }, onClick: () => (haptic.warn(), undoNewOrder()) }] : []),
+                ...(picked ? [{ type: 'action' as const, label: 'Clear legs', destructive: true, icon: { type: 'sfSymbol' as const, name: 'xmark' as const }, onClick: () => (haptic.select(), clearForNew()) }] : []),
                 {
                   type: 'submenu',
                   label: 'At the money',
@@ -104,10 +108,7 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
                     disabled: !s.legs.length,
                     onClick: () => (haptic.select(), stageStrategy(s.legs))
                   }))
-                },
-                ...(undo ? [{ type: 'action' as const, label: 'Undo new order', icon: { type: 'sfSymbol' as const, name: 'arrow.uturn.backward' as const }, onClick: () => (haptic.warn(), undoNewOrder()) }] : []),
-                ...(picked ? [{ type: 'action' as const, label: 'Show risk', icon: { type: 'sfSymbol' as const, name: 'chart.xyaxis.line' as const }, onClick: () => riskShown.set(true) }] : []),
-                ...(picked ? [{ type: 'action' as const, label: 'Clear legs', destructive: true, icon: { type: 'sfSymbol' as const, name: 'xmark' as const }, onClick: () => (haptic.select(), clearForNew()) }] : [])
+                }
               ]
             }
           },
@@ -151,7 +152,7 @@ export function OptionsTitle({ inst, room }: { inst: Instrument; room: number })
       <div className={oneLine ? 'optQuote' : 'optQuote optTwo'}>
         <span className="optName">{name}</span>
         <span className="optPrice">
-          <span className={fresh ? '' : 'stale'} data-testid="options-price">
+          <span className={fresh ? '' : 'stale'} aria-label={last.text} data-testid="options-price">
             {last.text}
           </span>
           <span className={fresh ? `optMove ${dir(dayChange(q))}` : 'optMove stale'}>{percent.text}</span>

@@ -67,7 +67,7 @@ describe('an unknown cancel', () => {
     const filled = { ...unknown, updatedAt: 6000, acknowledgements: [{ by: ME, at: 9999, seen: 0 }], broker: broker({ updatedAt: 6000, orders: orders(['Live', 5]) }) }
     putIntents(filled)
     expect(open()).toEqual(['c'])
-    expect(outcomeOf(filled)).toEqual({ text: 'Outcome unknown. The server is checking; it is never resent. · #7 filled 5 of 10 (Live)', tone: 'wait' })
+    expect(outcomeOf(filled)).toEqual({ text: 'Outcome unknown. The server is checking; it is never resent. · #7 filled 5 of 10 (Working)', tone: 'wait' })
   })
 
   it('whose answer was lost and which never went out says so until it was seen', () => {
@@ -176,6 +176,6 @@ describe('its words', () => {
   })
 
   it('a rejected one says what became of the order', () => {
-    expect(outcomeOf(cancel({ outcome: 'rejected', error: 'Order is not cancellable', broker: broker({ orders: orders(['Live', 5]) }) }))).toEqual({ text: 'Rejected: Order is not cancellable · #7 filled 5 of 10 (Live)', tone: 'bad' })
+    expect(outcomeOf(cancel({ outcome: 'rejected', error: 'Order is not cancellable', broker: broker({ orders: orders(['Live', 5]) }) }))).toEqual({ text: 'Rejected: Order is not cancellable · #7 filled 5 of 10 (Working)', tone: 'bad' })
   })
 })

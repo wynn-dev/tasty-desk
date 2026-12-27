@@ -159,7 +159,7 @@ it.each(noLegReports)('legs $how on first report, replacement $replacement, keep
   const html = screen(order, other)
   expect(html).toContain('#81')
   expect(html).toContain('(legs unknown)')
-  expect(html).toContain('Live, unconfirmed')
+  expect(html).toContain('Working, unconfirmed')
   expect(html).toContain('#80')
   expect(html.match(/>Cancel</g)).toHaveLength(2)
   if (replacement) expect(html).toContain('change #81 unconfirmed')

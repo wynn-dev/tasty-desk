@@ -97,3 +97,6 @@ export function ago(ms: number, now = Date.now()): string {
   if (s < 86400) return `${Math.round(s / 3600)}h`
   return `${Math.round(s / 86400)}d`
 }
+
+/** An order's state, or what a cancel says of one, as this app words it: "Live" beside the SIM tag would read as real money. Never for what is signed, which keeps the server's own words. */
+export const asWorking = (state: string) => state.replace(/\bLive\b/g, 'Working')

@@ -1,5 +1,5 @@
 import { isOption, nameOf } from '@tasty-desk/core/symbols'
-import { filledNothing, isUnconfirmed, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { filledNothing, isUnconfirmed } from '@tasty-desk/core/orderStatus'
 import { leftOf, orderListNotice, doubtText } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
 import type { Order, Position } from '@tasty-desk/core/types'
@@ -29,7 +29,7 @@ import { useQuoteBook } from '../lib/quotes'
 import { selectSymbol, ui, type PortfolioPart } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { bracketWords, orderWords, plainWords, rowWords, tifWords } from '../lib/ticket'
+import { bracketWords, orderWords, plainWords, rowWords, stateText, tifWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
 import { orderStream, orderDistance } from '../lib/orderDistance'
@@ -277,7 +277,7 @@ export function PositionDetail({ row, working, exits, id }: { row: PositionView;
           <div className={live ? 'row pfWrap' : 'row pfWrap muted'} style={{ gap: 8 }} key={o.id}>
             <div className="col" style={{ flex: '1 1 124px' }}>
               <span>{exit ? exit.kind : legs(o)} {value(priceHeld(o, known))}</span>
-              <span className="muted">{exit ? (p.quantity < 0 ? 'Buy ' : 'Sell ') + (o.legs[0].quantity ? leftOf(o, o.legs[0]) : '–') + ', ' + exit.state.toLowerCase() : orderStatusText(o)}</span>
+              <span className="muted">{exit ? (p.quantity < 0 ? 'Buy ' : 'Sell ') + (o.legs[0].quantity ? leftOf(o, o.legs[0]) : '–') + ', ' + exit.state.toLowerCase() : stateText(o)}</span>
             </div>
             <OrderActions order={o} compact />
           </div>
@@ -517,7 +517,7 @@ export function Orders({ testID = 'orders', scroller, header }: { testID?: strin
         const type = o.orderType || 'Type unknown'
         const action = o.legs.length === 1 ? o.legs[0].action : undefined
         const effect = action?.endsWith(' to Close') ? 'To close' : action?.endsWith(' to Open') ? 'To open' : ''
-        const terms = [type, effect.toLowerCase(), tifWords(o) === 'DAY' ? 'day' : tifWords(o), state || (o.status !== 'Live' || isUnconfirmed(o) ? orderStatusText(o) : '')].filter(Boolean).join(', ')
+        const terms = [type, effect.toLowerCase(), tifWords(o) === 'DAY' ? 'day' : tifWords(o), state || (o.status !== 'Live' || isUnconfirmed(o) ? stateText(o) : '')].filter(Boolean).join(', ')
         const row = (
           <div ref={open ? focus : undefined} className={open ? 'pfBlock pfOpen' : 'pfBlock'} data-testid={'order-' + o.id}>
             <div className="row pfWrap" style={{ columnGap: 8 }}>
@@ -539,7 +539,7 @@ export function Orders({ testID = 'orders', scroller, header }: { testID?: strin
             {open ? (
               <div className="col pfMore">
                 <OrderFacts order={o} working={working} />
-                <span className="muted">{value([state ?? orderStatusText(o), doubtText(o)].filter(Boolean).join(', '))}</span>
+                <span className="muted">{value([state ?? stateText(o), doubtText(o)].filter(Boolean).join(', '))}</span>
                 {gate.modifyReason ? <span className="muted">{c.tradeKey === 'setup' ? 'Turn on the trade key' : gate.modifyReason}</span> : null}
                 <OrderActions order={o} />
               </div>

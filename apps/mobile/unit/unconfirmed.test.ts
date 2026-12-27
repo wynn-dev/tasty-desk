@@ -61,7 +61,7 @@ const SURFACES: [string, (d: Doubt) => unknown, confirmed: unknown, uncertain: u
   ['the original Mac ticket', (d) => changedLine(live, latest(d)), undefined,
     { text: 'Sent #1 · Status unknown, unconfirmed', tone: 'wait' }, { text: 'Sent #1 · Live, unconfirmed', tone: 'wait' }],
   ['the original iPhone ticket', (d) => outcomeOf(live, latest(d)),
-    { text: 'Sent · order 1', tone: 'ok' }, { text: 'Status unknown, unconfirmed · order 1', tone: 'wait' }, { text: 'Live, unconfirmed · order 1', tone: 'wait' }],
+    { text: 'Sent · order 1', tone: 'ok' }, { text: 'Status unknown, unconfirmed · order 1', tone: 'wait' }, { text: 'Working, unconfirmed · order 1', tone: 'wait' }],
   ['the Mac result after unlocking', (d) => orderResults([{ id: live.id, at: 1, accountNumber: live.accountNumber, intent: live, unseen: true }], new Map(), latest(d).orders)[0]?.text,
     'Sent #1', 'Sent #1 · Status unknown, unconfirmed', 'Sent #1 · Live, unconfirmed'],
   ['the other order in a bracket', (d) => bracketWords(part('2', 'Live'), [part('1', 'Live', d)]),

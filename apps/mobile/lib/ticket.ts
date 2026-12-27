@@ -6,6 +6,7 @@ import { orderNow } from '@tasty-desk/core/changed'
 import { cancelHeadline, changeHeadline, describeChanged, describeIntent, describeRequest, describeSummary, doubtText, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import type { Changed } from '@tasty-desk/core/orderWords'
+import { asWorking } from './format'
 import { fieldText } from './priceText'
 
 export * from '@tasty-desk/core/orderWords'
@@ -173,8 +174,10 @@ function roleWords(o: Order): string[] {
   return role === 'entry' || (role === 'part' && o.complexOrderTag?.startsWith('OTO') && isEntry(wholeOrder(o))) ? ['Entry'] : []
 }
 
-/** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · Stop loss · STOP · GTC · Live". Then what its reports disagree in. */
-export const rowWords = (o: Order, state: string = orderStatusText(o)) => [`#${o.id}`, ...roleWords(o), o.orderType?.toUpperCase() ?? 'TYPE UNKNOWN', tifWords(o), state, doubtText(o)].filter(Boolean).join(' · ')
+export const stateText = (o: Order) => asWorking(orderStatusText(o))
+
+/** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · Stop loss · STOP · GTC · Working". Then what its reports disagree in. */
+export const rowWords = (o: Order, state: string = stateText(o)) => [`#${o.id}`, ...roleWords(o), o.orderType?.toUpperCase() ?? 'TYPE UNKNOWN', tifWords(o), state, doubtText(o)].filter(Boolean).join(' · ')
 
 /** An agent's request in words: every line the server wrote about the exact intent. */
 export const describeApproval = (a: AgentApproval) => `APPROVE on ${a.env}: ${[a.title, ...a.lines].join(' · ')}`

@@ -79,8 +79,8 @@ describe('order rows', () => {
     const uncertain = 'the order type is Limit in the last one'
     const doubt = "Tastytrade's reports of it disagree: the order type is Limit in the last one"
     const stop = { id: '77', orderType: 'Stop', stopTrigger: 95, price: undefined } as const
-    expect(rowWords(order(stop))).toBe('#77 · STOP · DAY · Live')
-    expect(rowWords(order({ ...stop, uncertain }))).toBe(`#77 · STOP · DAY · Live, unconfirmed · ${doubt}`)
+    expect(rowWords(order(stop))).toBe('#77 · STOP · DAY · Working')
+    expect(rowWords(order({ ...stop, uncertain }))).toBe(`#77 · STOP · DAY · Working, unconfirmed · ${doubt}`)
     expect(rowWords(order({ ...stop, uncertain }), 'May be replaced')).toBe(`#77 · STOP · DAY · May be replaced · ${doubt}`)
     const over = { status: 'Rejected', rejectReason: 'Exchange closed' } as const
     expect(doneStatus(order(over))).toBe('Rejected · Exchange closed')

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WatchEntry: Codable, Equatable {
   let symbol: String
+  let label: String
   let name: String
   let detail: String
   let spread: String
@@ -124,6 +125,8 @@ public struct WatchEditor: View {
   let scale: Double
   let editing: Bool
   let writable: Bool
+  let first: String
+  let onScroll: (String) -> Void
   let onSelect: (String) -> Void
   let onShown: (String) -> Void
   let onReorder: (String, String, Bool) -> Void
@@ -135,6 +138,14 @@ public struct WatchEditor: View {
   }
 
   public var body: some View {
+    ScrollViewReader { reader in
+      list.onAppear {
+        if !first.isEmpty { reader.scrollTo(first, anchor: .top) }
+      }
+    }
+  }
+
+  private var list: some View {
     List {
       ForEach(Array(rows.enumerated()), id: \.element.symbol) { index, row in
         Button { if !editing { onSelect(row.symbol) } } label: {
@@ -142,9 +153,22 @@ public struct WatchEditor: View {
         }
         .buttonStyle(.plain)
         .onAppear { onShown(row.symbol) }
-        .accessibilityLabel([row.name, row.detail].filter { !$0.isEmpty }.joined(separator: " "))
+        .accessibilityLabel(row.label)
         .accessibilityValue("\(index + 1) of \(rows.count), \(row.price), \(row.points), \(row.percent), \(row.spread)")
         .accessibilityIdentifier("watch-row-\(row.symbol)")
+        .accessibilityActions {
+          if editing && index > 0 {
+            Button("Move up") { move(index, to: index - 1) }
+          }
+          if editing && index + 1 < rows.count {
+            Button("Move down") { move(index, to: index + 1) }
+          }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+          if writable && !editing {
+            Button("Remove", systemImage: "trash", role: .destructive) { onRemove(row.symbol) }
+          }
+        }
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
         .listRowSeparator(.hidden)
@@ -153,9 +177,16 @@ public struct WatchEditor: View {
         guard let source = indices.first else { return }
         move(source, to: destination > source ? destination - 1 : destination)
       } : nil)
-      .onDelete(perform: writable ? { indices in
+      .onDelete(perform: editing && writable ? { indices in
         for index in indices { onRemove(rows[index].symbol) }
       } : nil)
+    }
+    .onScrollPhaseChange { _, phase, context in
+      // Only a settled list updates the bookmark. No bridge calls per frame.
+      guard phase == .idle else { return }
+      let top = max(0, context.geometry.contentOffset.y + context.geometry.contentInsets.top)
+      let index = Int(top / max(48, 53 * scale))
+      if rows.indices.contains(index) { onScroll(rows[index].symbol) }
     }
     .listStyle(.plain)
     .ignoresSafeArea(.container, edges: .horizontal)

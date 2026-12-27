@@ -1,3 +1,4 @@
+import { nameOfSymbol } from '@tasty-desk/core/symbols'
 import type { WatchItem } from '@tasty-desk/core/types'
 import { Stack } from 'one'
 import * as UI from 'one/ui'
@@ -10,6 +11,7 @@ import { EDIT, editNames, watchName } from '../lib/gridFit'
 import { haptic } from '../lib/haptics'
 import { listsLocked, moveSymbol, removeSymbol } from '../lib/lists'
 import type { Tab } from '../lib/nav'
+import { readJson, writeJson } from '../lib/persist'
 import { useQuoteBook } from '../lib/quotes'
 import { ensureSparks, sparkShown, sparkTick, sparkline } from '../lib/sparks'
 import { selectSymbol, ui } from '../lib/state'
@@ -69,6 +71,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     <WatchRows
       key={JSON.stringify([list.name, refused])}
       items={list.items}
+      listName={list.name}
       editing={editing}
       onSelect={(item) => {
         haptic.select()
@@ -116,6 +119,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
 
 interface RowProps {
   items: WatchItem[]
+  listName?: string
   onSelect: (item: WatchItem) => void
   editing?: boolean
   onRemove?: (symbol: string) => void
@@ -123,7 +127,8 @@ interface RowProps {
 }
 
 /** Find shares the list and its quote subscriptions, without editing. */
-export function WatchRows({ items, onSelect, editing = false, onRemove, onReorder }: RowProps) {
+export function WatchRows({ items, listName, onSelect, editing = false, onRemove, onReorder }: RowProps) {
+  const [bookmark] = useState(() => listName ? readJson<{ listName: string; first: string }>('td.listTop') : undefined)
   const selected = useStore(ui, s => s.symbol.symbol)
   const online = useStore(conn, c => c.state === 'ready')
   const bySymbol = useMemo(() => new Map(items.map(item => [item.symbol, item])), [items])
@@ -142,7 +147,7 @@ export function WatchRows({ items, onSelect, editing = false, onRemove, onReorde
     const q = book.quote(streamerSymbol)
     const { name, sub } = watchName(symbol)
     return {
-      symbol, name, detail: sub ?? '',
+      symbol, label: nameOfSymbol(symbol), name, detail: sub ?? '',
       spread: sub ? '' : `${px(q?.bid)} × ${px(q?.ask)}`,
       last: q?.last ?? null, base: q?.prevClose ?? null,
       price: px(q?.last), points: signed(dayChange(q)), percent: pct(dayChangePct(q)),
@@ -159,6 +164,10 @@ export function WatchRows({ items, onSelect, editing = false, onRemove, onReorde
       scale={useTextScale()}
       editing={editing}
       writable={!!onRemove}
+      first={bookmark && bookmark.listName === listName ? bookmark.first : ''}
+      onScroll={first => {
+        if (listName) writeJson('td.listTop', { listName, first })
+      }}
       onSelect={symbol => {
         const item = bySymbol.get(symbol)
         if (item) onSelect(item)

@@ -3,6 +3,6 @@ import type { ReactElement } from 'react'
 
 import type { InlineStyle } from 'one/style'
 
-export interface WatchEntry { symbol: string; name: string; detail: string; spread: string; last: number | null; base: number | null; price: string; points: string; percent: string; fresh: boolean; loading: boolean; line: number[]; }
+export interface WatchEntry { symbol: string; label: string; name: string; detail: string; spread: string; last: number | null; base: number | null; price: string; points: string; percent: string; fresh: boolean; loading: boolean; line: number[]; }
 
-export declare function WatchEditor(props: { rows: WatchEntry[]; selected: string; dark: boolean; scale: number; editing: boolean; writable: boolean; onSelect: (value0: string) => void; onShown: (value0: string) => void; onReorder: (value0: string, value1: string, value2: boolean) => void; onRemove: (value0: string) => void; style?: InlineStyle }): ReactElement
+export declare function WatchEditor(props: { rows: WatchEntry[]; selected: string; dark: boolean; scale: number; editing: boolean; writable: boolean; first: string; onScroll: (value0: string) => void; onSelect: (value0: string) => void; onShown: (value0: string) => void; onReorder: (value0: string, value1: string, value2: boolean) => void; onRemove: (value0: string) => void; style?: InlineStyle }): ReactElement

@@ -184,6 +184,7 @@
 }
 .tkSide {
   flex: 1;
+  padding: 0;
   align-self: stretch;
   display: flex;
   align-items: center;

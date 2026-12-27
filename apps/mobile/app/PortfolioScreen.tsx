@@ -6,7 +6,7 @@ import { account } from '../lib/data'
 import { tail } from '../lib/orderFlow'
 import { selectAccount } from '../lib/orders'
 import { useStore } from '../lib/store'
-import { AccountLine, AccountScreen } from './Account'
+import { AccountScreen } from './Account'
 import { Desk } from './Desk'
 
 export function PortfolioScreen() {
@@ -36,17 +36,7 @@ export function PortfolioScreen() {
           ]
         }}
       />
-      <Desk
-        tab="portfolio"
-        own={
-          <>
-            <div className="row headLine">
-              <AccountLine />
-            </div>
-            <AccountScreen />
-          </>
-        }
-      />
+      <Desk tab="portfolio" own={<AccountScreen />} />
     </>
   )
 }

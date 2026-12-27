@@ -16,6 +16,7 @@ const permissions = vi.hoisted(() => ({ now: ['modify'], readOnly: false }))
 
 // Render the screen with a paired device, synchronous snapshots and plain swipe controls.
 vi.mock('one', () => ({ One: {} }))
+vi.mock('one/ios', () => ({ iOS: { ContentUnavailableView: () => null } }))
 vi.mock('one/ui', () => ({
   Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' },
   Scroll: ({ children }: { children: ReactNode }) => children,
@@ -25,6 +26,7 @@ vi.mock('../lib/persist', () => ({ readJson: () => undefined, stored: (key: stri
 vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { id: 'dev_1', permissions: permissions.now }, tradeKey: 'ready', status: { hasCredentials: true, api: 'connected', readOnly: permissions.readOnly } }) } }))
 vi.mock('../lib/store', async (real) => ({ ...await real(), useStore: (store: { get(): unknown }, select = (x: unknown) => x) => select(store.get()) }))
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet: () => {} }))
+vi.mock('../lib/orderEntry', () => ({}))
 vi.mock('../lib/orders', () => ({ bracketMates: () => [], changePhase: { get: () => ({ kind: 'editing' }) } }))
 vi.mock('../lib/openContract', () => ({}))
 vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))

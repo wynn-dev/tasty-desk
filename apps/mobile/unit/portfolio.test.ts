@@ -1,0 +1,63 @@
+import { expect, it, vi } from 'vitest'
+import type { Order, Position } from '@tasty-desk/core/types'
+import type { SentBracket } from '../lib/brackets'
+import { portfolioKey, portfolioPlace } from '../lib/portfolio'
+import { exitsOf, trackOf } from '../lib/positionTrack'
+
+vi.mock('../lib/persist', () => {
+  const values = new Map<string, unknown>()
+  return { writeJson: (k: string, v: unknown) => values.set(k, structuredClone(v)), readJson: (k: string) => values.get(k) }
+})
+
+const p: Position = { key: 'p', accountNumber: 'one', symbol: 'ABC', underlying: 'ABC', quantity: 10, instrumentType: 'Equity' }
+const stop: Order = { id: 's', accountNumber: 'one', legs: [{ instrumentType: 'Equity', symbol: 'ABC', quantity: 10, action: 'Sell to Close' }], underlying: 'ABC', status: 'Live', orderType: 'Stop', stopTrigger: 90, cancellable: true, editable: false }
+const target: Order = { ...stop, id: 't', orderType: 'Limit', stopTrigger: undefined, price: 110 }
+const exits = (...orders: Order[]) => exitsOf(p, orders, [], () => false)
+
+it('plots the stop trigger, average, mark and target on one scale, including a mark beyond the target', () => {
+  const result = exits({ ...stop, orderType: 'Stop Limit', price: 89 }, target)
+  expect(result.warning).toBeUndefined()
+  expect(trackOf(95, 100, result.exits)).toMatchObject({ average: 29.5, mark: 50, ticks: [{ at: 9 }, { at: 91 }] })
+  expect(trackOf(100, 120, result.exits).mark).toBe(91)
+  expect(trackOf(undefined, undefined, [])).toEqual({ average: undefined, mark: undefined, ticks: [] })
+  expect(trackOf(11, 11, [])).toEqual({ average: 50, mark: 50, ticks: [] })
+})
+
+it('only a working exit for this side, account and contract has a tick', () => {
+  const leg = stop.legs[0]
+  for (const change of [{ accountNumber: 'two' }, { legs: [leg, leg] }, { legs: [{ ...leg, symbol: 'XYZ' }] }, { legs: [{ ...leg, action: 'Sell to Open' as const }] }]) {
+    expect(exits({ ...stop, ...change }).warning).toBe('No exits')
+  }
+  expect(exits(target).warning).toBe('No stop')
+  for (const change of [{ status: 'Contingent' as const }, { uncertain: 'unknown' }, { stopTrigger: undefined }]) {
+    const result = exits({ ...stop, ...change })
+    expect(result.warning).toBe('Check stop')
+    expect(trackOf(90, 100, result.exits).ticks).toEqual([])
+  }
+  expect(exitsOf(p, [stop], [], () => true).warning).toBe('Check stop')
+  const short = { ...p, quantity: -10 }
+  const cover = { ...stop, stopTrigger: 120, legs: [{ ...leg, action: 'Buy to Close' as const }] }
+  expect(trackOf(100, 95, exitsOf(short, [stop, cover], [], () => false).exits).ticks).toEqual([{ kind: 'Stop', id: 's', at: 91 }])
+})
+
+it('distinguishes a lost stop from an uncertain or absent stop', () => {
+  const entry = { symbol: 'ABC', 'instrument-type': 'Equity', action: 'Buy to Open' }
+  const lost = { accountNumber: 'one', record: { request: { 'trigger-order': { legs: [entry] } } }, lost: [{ exit: 'stop loss' }] } as unknown as SentBracket
+  expect(exitsOf(p, [target], [lost], () => false).warning).toBe('Stop lost')
+  expect(exitsOf({ ...p, quantity: -1 }, [], [lost], () => false).warning).toBe('No exits')
+  expect(exitsOf({ ...p, accountNumber: 'two' }, [], [lost], () => false).warning).toBe('No exits')
+  lost.lost[0].unconfirmed = true
+  expect(exitsOf(p, [], [lost], () => false).warning).toBe('Stop unconfirmed')
+})
+
+it('restores both scroll positions and the segment for each account, server and environment', () => {
+  const key = portfolioKey('a', 'mock', 'one')
+  const first = portfolioPlace(key)
+  first.scroll('positions', 285)
+  first.select('orders')
+  first.scroll('orders', 147)
+  for (const other of [portfolioKey('a', 'mock', 'two'), portfolioKey('b', 'mock', 'one'), portfolioKey('a', 'production', 'one')]) {
+    expect(portfolioPlace(other).place).toEqual({ part: 'positions', positions: 0, orders: 0 })
+  }
+  expect(portfolioPlace(key).place).toEqual({ part: 'orders', positions: 285, orders: 147 })
+})

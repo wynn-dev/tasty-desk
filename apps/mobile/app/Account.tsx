@@ -1,237 +1,194 @@
-// Account line, positions (grouped by underlying, P/L day/open, greeks) and
-// orders (alarms and unresolved actions first, working with swipe-to-cancel and
-// change-price, then filled today).
-import { nameOf } from '@tasty-desk/core/symbols'
+import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import { filledNothing, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
 import { orderListNotice } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
-import type { Instrument, Order, Position } from '@tasty-desk/core/types'
+import type { Order, Position } from '@tasty-desk/core/types'
+import { iOS } from 'one/ios'
 import * as UI from 'one/ui'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { brackets, lostOf } from '../lib/brackets'
 import { call, conn } from '../lib/conn'
 import { account, accountLive, instrumentOf } from '../lib/data'
-import { compact, dir, money, pnl, px } from '../lib/format'
+import { dir, exactPx, money, pnl, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { alarms, cancelOf, intents, isOpen, replacementOf, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { openCancel, openChange } from '../lib/orderSheet'
+import { changePrice, cancelOrder, cancelBracket } from '../lib/orderEntry'
+import { SETTLING_WORDS, useSettling } from '../lib/settling'
 import { sent, sentTo } from '../lib/sent'
 import { openContract } from '../lib/openContract'
-import { bracketMates, selectAccount } from '../lib/orders'
+import { bracketMates } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
-import { groupPositions, headingOf, totals, viewOf } from '../lib/pnl'
+import { groupPositions, headingOf, totals, viewOf, type PositionView } from '../lib/pnl'
+import { portfolioKey, portfolioPlace } from '../lib/portfolio'
+import { exitsOf, trackOf, type Exit } from '../lib/positionTrack'
 import { useQuoteBook } from '../lib/quotes'
-import { daySlot, moneySlot } from '../lib/slots'
 import { selectSymbol, ui, type PortfolioPart } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
-import { Empty, KV } from './bits'
+import { Empty } from './bits'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
+import { TallSheet } from './SheetBody'
 import { useSize } from './size'
 
+const value = (s: string) => s.replace(/—/g, '–').replace(/ · /g, ', ')
+const dollars = (v?: number) => value(money(v, 0))
+const profit = (v?: number) => value(pnl(v, 0))
+const greek = (v?: number) => v === undefined ? '–' : String(Math.round(v)).replace('-', '−')
+const tone = (v: number | undefined, stale: boolean) => stale ? 'muted' : dir(v, 0)
+
 const NONE: Position[] = []
-function usePositions(ms: number) {
+function usePositions() {
   const positions = useStore(account, (a) => a?.positions ?? NONE)
   const live = useStore(accountLive)
   const streaming = useStore(conn, (c) => c.state === 'ready' && c.status?.marketData === 'connected')
   useQuoteSubs(positions.map((p) => p.streamerSymbol))
-  const book = useQuoteBook(ms)
+  const book = useQuoteBook()
   return positions.map((p) => {
     const s = p.streamerSymbol
     return viewOf(p, book.quote(s), live && streaming && !!s && book.fresh(s))
   })
 }
 
-/** Net liq, day P/L and buying power, as many as the line takes. Day P/L is summed from live marks. */
-export function AccountLine() {
+function Figure({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="col pfFigure"><span className="lbl">{label}</span><span>{children}</span></div>
+}
+
+function AccountHead({ positions, loading }: { positions: PositionView[]; loading: boolean }) {
+  const [details, setDetails] = useState(false)
   const a = useStore(account)
   const live = useStore(accountLive)
-  const { day, stale: old } = totals(usePositions(500), a?.closedToday)
-  const stale = old || (day !== undefined && !live)
+  const { day, open, stale } = totals(positions, a?.closedToday)
+  const old = stale || !live
   const b = a?.balances
-  const balanceClass = live ? '' : 'stale'
+  const who = a?.accounts.find((x) => x.accountNumber === a.accountNumber)
+  const suffix = a?.accountNumber ? tail(a.accountNumber) : ''
+  const powers = [['Option power', b?.derivativeBp], ['Stock power', b?.equityBp], ['Cash', b?.cash]] as const
+  const figures = [['Net liquidation', b?.netLiq], ...powers, ['Day trading power', b?.dayTradingBp], ['Maintenance requirement', b?.maintenanceReq], ['Maintenance excess', b?.maintenanceExcess], ['Pending cash', b?.pendingCash]] as const
+  if (loading) return <div className="col pfHead" style={{ gap: 12 }}><div className="pfPlaceholder" style={{ height: pt(36), width: '70%' }} /><div className="pfPlaceholder" style={{ height: pt(34) }} /></div>
   return (
-    <div className="drop" style={{ flex: '1 1 0', columnGap: 16 }} data-testid="account-line">
-      <KV k="Net liq" v={moneySlot(b?.netLiq)} cls={balanceClass} testID="net-liq" />
-      <KV k="Day P/L" v={daySlot(day, b?.netLiq)} cls={stale ? 'stale' : dir(day, 0)} testID={stale ? 'day-pl-stale' : 'day-pl'} />
-      <KV k="Option BP" v={moneySlot(b?.derivativeBp)} cls={balanceClass} />
-      <KV k="Stock BP" v={moneySlot(b?.equityBp)} cls={balanceClass} />
-      {a?.accountNumber ? <KV k="Account" v={tail(a.accountNumber)} /> : null}
-    </div>
-  )
-}
-
-/** Points at 100% text a table with every column takes; below it each position takes two lines. */
-const COLUMNS = 430
-const COL = { mark: 64, day: 74, open: 78, delta: 48 }
-
-export function Positions({ testID = 'positions' }: { testID?: string }) {
-  const positions = usePositions(250)
-  const box = useRef<HTMLDivElement | null>(null)
-  const { w } = useSize(box)
-  const text = useTextScale()
-  const groups = groupPositions(positions)
-  const table = w >= COLUMNS * text
-  const Row = table ? TableRow : TwoLines
-  return (
-    <div ref={box} className="col scroll grow" data-testid={testID}>
-      {!positions.length ? (
-        <Empty>No open positions.</Empty>
-      ) : (
-        <>
-          <div className="thead">
-            <span className="th" style={{ flex: 1, textAlign: 'left' }}>
-              Position
-            </span>
-            {table ? (
-              <>
-                <span className="th" style={{ width: pos(COL.mark, text) }}>Mark</span>
-                <span className="th" style={{ width: pos(COL.day, text) }}>Day</span>
-                <span className="th" style={{ width: pos(COL.open, text) }}>Open</span>
-                <span className="th" style={{ width: pos(COL.delta, text) }}>Δ</span>
-              </>
-            ) : (
-              <span className="th">Open, day P/L</span>
-            )}
+    <>
+      <button type="button" className={live ? 'pfHead' : 'pfHead muted'} onClick={() => setDetails(true)} data-testid="account-line">
+        <div className="row pfWrap" style={{ columnGap: 12 }}>
+          <span className="pfTotal" aria-label={'Net liquidation ' + value(money(b?.netLiq))} data-testid="net-liq">{dollars(b?.netLiq)}</span>
+          <div className="row pfWrap" style={{ gap: 6 }}>
+            <span className={'pfMain ' + tone(day, old)} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
+            <span className="muted">{a && a.accounts.length > 1 ? 'today ' + suffix : 'today'}</span>
           </div>
-          {w > 0
-            ? groups.map((g) => (
-                <div key={g.underlying}>
-                  <Row
-                    group
-                    text={text}
-                    name={g.underlying}
-                    stale={g.stale}
-                    day={g.day}
-                    open={g.open}
-                    delta={g.delta}
-                    testID={`held-${g.underlying}`}
-                    onPress={opening(headingOf(g))}
-                  />
-                  {g.rows.map((v, n) => (
-                    <Row
-                      key={v.p.key}
-                      testID={`held-${g.underlying}-${n}`}
-                      text={text}
-                      name={`${v.p.quantity > 0 ? '+' : ''}${signedQty(v.p.quantity)} ${nameOf(v.p.symbol, v.p.instrumentType)}`}
-                      old={v.p.stale}
-                      short={v.p.quantity < 0}
-                      average={v.p.averageOpenPrice}
-                      stale={v.stale}
-                      mark={v.mark}
-                      day={v.day}
-                      open={v.open}
-                      delta={v.delta}
-                      theta={v.theta}
-                      onPress={() => openPosition(v.p)}
-                    />
-                  ))}
-                </div>
-              ))
-            : null}
-        </>
-      )}
+        </div>
+        <div className="row pfWrap" style={{ columnGap: 18 }}>
+          {powers.map(([k, v]) => <Figure key={k} label={k}>{dollars(v)}</Figure>)}
+        </div>
+      </button>
+      {details ? (
+        <TallSheet open title={(who?.nickname || 'Account') + ' ' + suffix} share={0.76} onClose={() => setDetails(false)} testID="account-details">
+          <div className="col" style={{ padding: '6px 18px 22px' }}>
+            {who ? <span className="muted">{[who.accountType, who.marginOrCash, who.authorityLevel].filter(Boolean).join(', ')}</span> : null}
+            {figures.map(([k, v]) => <div key={k} className="row pfDetail"><span className="muted">{k}</span><span className={live ? '' : 'muted'}>{value(money(v))}</span></div>)}
+            <div className="row pfDetail"><span className="muted">Day P/L</span><span className={tone(day, old)}>{value(pnl(day))}</span></div>
+            <div className="row pfDetail"><span className="muted">Open P/L</span><span className={tone(open, old)}>{value(pnl(open))}</span></div>
+            {b?.updatedAt ? <span className="muted">{new Date(b.updatedAt).toLocaleString()}</span> : null}
+          </div>
+        </TallSheet>
+      ) : null}
+    </>
+  )
+}
+
+/** An unconfirmed size stays the server's last report, even after the refresh. */
+function PendingSize({ symbol }: { symbol: string }) {
+  const state = useSettling(symbol)
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    const spin = setTimeout(() => setShow(true), 300)
+    return () => clearTimeout(spin)
+  }, [])
+  return state === 'late' ? <span className="muted">{SETTLING_WORDS.late}</span> : <span aria-label="Size unconfirmed" style={{ width: 18 }}>{show ? <UI.Spinner size="regular" /> : null}</span>
+}
+
+function Track({ row, exits }: { row: PositionView; exits: Exit[] }) {
+  const { average, mark, ticks } = trackOf(row.p.averageOpenPrice, row.mark, exits)
+  return (
+    <div className="pfTrack" aria-hidden="true">
+      <div className="pfLine" />
+      {average !== undefined && mark !== undefined ? <div className="pfGain" style={{ left: Math.min(average, mark) + '%', width: Math.abs(average - mark) + '%', backgroundColor: row.stale || row.open === undefined ? 'var(--muted)' : row.open < 0 ? 'var(--down)' : 'var(--up)' }} /> : null}
+      {average !== undefined ? <div className="pfTick" style={{ left: average + '%' }} /> : null}
+      {ticks.map((tick) => <div className="pfTick" key={tick.id} style={{ left: tick.at + '%', backgroundColor: row.stale ? 'var(--muted)' : tick.kind === 'Stop' ? 'var(--down)' : 'var(--up)' }} />)}
+      {mark !== undefined ? <div className="pfDot" style={{ left: mark + '%', backgroundColor: row.stale ? 'var(--muted)' : 'var(--text)' }} /> : null}
     </div>
   )
 }
 
-const opening = (own?: Instrument) => own && (() => selectSymbol(own))
+function sizeOf(p: Position) {
+  const unit = p.instrumentType === 'Equity' ? 'share' : 'contract'
+  return p.quantity < 0 ? String(-p.quantity) + ' short' : p.quantity + ' ' + unit + (p.quantity === 1 ? '' : 's')
+}
 
-/** An option opens its underlying's chain at that contract; anything else is followed itself. */
+function Positions({ positions, width }: { positions: PositionView[]; width: number }) {
+  const a = useStore(account)
+  const live = useStore(accountLive)
+  const c = useStore(conn)
+  const followed = sentTo(useStore(brackets), c.pairing?.serverId, c.status?.env)
+  const { working } = useOrders()
+  const known = useStore(intents)
+  const { maybeReplacedBy } = replacements({ orders: a?.orders ?? [], intents: known })
+  return (
+    <div className="col" data-testid="positions">
+      {!positions.length ? <iOS.ContentUnavailableView title="No positions" systemImage="briefcase" actions={[]} style={{ height: 210 }} /> : null}
+      {groupPositions(positions).map((g) => {
+        const heading = headingOf(g)
+        return (
+          <div key={g.underlying} className="col">
+            {g.rows.length > 1 ? (
+              <button type="button" className="row pfGroup pfWrap" disabled={!heading} onClick={() => heading && selectSymbol(heading, 'chart')} data-testid={'held-' + g.underlying}>
+                <span className="strong">{g.underlying}</span><span>Δ {greek(g.delta)}</span><span>θ {greek(g.theta)}</span>
+                <span className={tone(g.open, g.stale)}>{profit(g.open)} open</span><span className={tone(g.day, g.stale)}>{profit(g.day)} day</span>
+              </button>
+            ) : null}
+            {g.rows.map((v, n) => {
+              const { p, mark, stale, open, day } = v
+              const name = nameOf(p.symbol, p.instrumentType)
+              const { exits, warning } = exitsOf(p, working, followed, (o) => !!maybeReplacedBy(o))
+              const avg = value(px(p.averageOpenPrice))
+              const now = value(px(mark))
+              const exitText = (kind: Exit['kind']) => exits.filter((e) => e.kind === kind).map((e) => kind + ' ' + (e.price === undefined ? 'unknown' : exactPx(e.price)) + ' ' + e.state)
+              const label = [name, sizeOf(p), p.stale && 'Size unconfirmed', warning, ...exitText('Stop'), 'average ' + avg, 'now ' + now, ...exitText('Target'), 'open ' + profit(open), 'day ' + profit(day), 'delta ' + greek(v.delta), isOption(p.instrumentType) && 'theta ' + greek(v.theta)].filter(Boolean).join(', ')
+              const testID = 'held-' + g.underlying + '-' + n
+              return (
+                <button key={p.key} type="button" className={live ? 'pfPosition' : 'pfPosition muted'} aria-label={label} data-testid={testID} onClick={() => openPosition(p)}>
+                  <div className="row pfWrap" style={{ columnGap: 8 }}>
+                    <span className="pfMain">{name}</span>
+                    <span className="muted">{sizeOf(p)}</span>
+                    {p.stale ? <PendingSize symbol={p.symbol} /> : null}
+                    {warning ? <span className={live && warning === 'Stop lost' ? 'down' : 'muted'}>{warning}</span> : null}
+                    <span className="grow" />
+                    {width >= 440 ? <span className="muted">Δ {greek(v.delta)}{isOption(p.instrumentType) ? '   θ ' + greek(v.theta) : ''}</span> : null}
+                    <span className={'pfMain ' + tone(open, stale)}>{profit(open)}</span>
+                  </div>
+                  <div className="row pfWrap" style={{ columnGap: 6 }}>
+                    <span className="muted pfPrice">{avg}</span>
+                    <Track row={v} exits={exits} />
+                    <span className={stale ? 'muted pfPrice' : 'pfPrice'} style={{ textAlign: 'right' }}>{now}</span>
+                    <span className={'pfDay ' + tone(day, stale)}>{profit(day)}</span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
 function openPosition(p: Position) {
   if (openContract(p, (input) => call('symbols.resolve', { input }))) haptic.select()
   else if (p.streamerSymbol) selectSymbol(instrumentOf({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol }))
 }
-
-const signedQty = (n: number) => String(n).replace('-', '−')
-const pos = (width: number, text: number) => Math.round(width * text)
-
-interface RowProps {
-  name: string
-  /** the underlying's own line, with its totals */
-  group?: boolean
-  stale: boolean
-  /** the position itself is not current, whatever its price is */
-  old?: boolean
-  short?: boolean
-  average?: number
-  mark?: number
-  day?: number
-  open?: number
-  delta?: number
-  theta?: number
-  text: number
-  testID?: string
-  /** none: only a heading */
-  onPress?: () => void
-}
-
-function RowBox({ group, testID, onPress, gap, children }: Pick<RowProps, 'group' | 'testID' | 'onPress'> & { gap?: number; children: ReactNode }) {
-  const className = group ? 'tr posRow posGroup' : 'tr posRow'
-  if (!onPress)
-    return (
-      <div className={className} style={{ gap }} data-testid={testID}>
-        {children}
-      </div>
-    )
-  return (
-    <button type="button" className={className} style={{ gap }} data-testid={testID} onClick={onPress}>
-      {children}
-    </button>
-  )
-}
-
-function TableRow({ name, group, old, short, average, mark, stale, day, open, delta, theta, text, testID, onPress }: RowProps) {
-  const weight = group ? 700 : 500
-  return (
-    <RowBox group={group} testID={testID} onPress={onPress}>
-      <span className="col" style={{ flex: 1, gap: 1 }}>
-        <span className={group ? 'sym' : old ? 'posName stale' : short ? 'posName down' : 'posName'}>{name}</span>
-        {!group ? (
-          <span className={stale ? 'posLine stale' : 'posLine faint'}>
-            avg {px(average)}
-            {theta !== undefined ? ` · θ ${plain(theta)}` : ''}
-          </span>
-        ) : null}
-      </span>
-      <span className={stale ? 'c stale' : 'c'} style={{ width: pos(COL.mark, text) }}>{group ? '' : px(mark)}</span>
-      <span className={`c ${stale ? 'stale' : dir(day, 0)}`} style={{ width: pos(COL.day, text), fontWeight: weight }}>{pnl(day, 0)}</span>
-      <span className={`c ${stale ? 'stale' : dir(open, 0)}`} style={{ width: pos(COL.open, text), fontWeight: weight }}>{pnl(open, 0)}</span>
-      <span className={stale ? 'c stale' : 'c muted'} style={{ width: pos(COL.delta, text) }}>{plain(delta)}</span>
-    </RowBox>
-  )
-}
-
-/** For a narrow pane or large text: the name over the marks, open P/L over the day's. θ goes first, then Δ, then the average. */
-function TwoLines({ name, group, old, short, average, mark, stale, day, open, delta, theta, testID, onPress }: RowProps) {
-  return (
-    <RowBox group={group} testID={testID} onPress={onPress} gap={10}>
-      <span className="col" style={{ flex: 1, gap: 2 }}>
-        <span className={group ? 'sym' : old ? 'posName stale' : short ? 'posName down' : 'posName'}>{name}</span>
-        <span className={stale ? 'drop posLine stale' : 'drop posLine muted'} style={{ columnGap: 8 }}>
-          {!group ? <span>{px(mark)}</span> : null}
-          {!group ? <span className="faint">avg {px(average)}</span> : null}
-          <span className={stale ? 'stale' : 'faint'}>Δ {plain(delta)}</span>
-          {theta !== undefined ? <span className={stale ? 'stale' : 'faint'}>θ {plain(theta)}</span> : null}
-        </span>
-      </span>
-      <span className="col" style={{ flex: 'none', alignItems: 'flex-end', gap: 2 }}>
-        <span className={stale ? 'stale' : dir(open, 0)} style={{ fontWeight: group ? 700 : 600, fontSize: pt(13) }}>{pnl(open, 0)}</span>
-        <span className={`posLine ${stale ? 'stale' : dir(day, 0)}`}>{pnl(day, 0)}</span>
-      </span>
-    </RowBox>
-  )
-}
-
-/** A greek as a whole number, never "-0". */
-const plain = (v: number | undefined) => (v === undefined ? '—' : String(Math.round(v) || 0).replace('-', '−'))
-
 /** What this phone sent this server, and has not heard the result of since it was opened. */
 function useUnanswered() {
   const sends = useStore(sent)
@@ -306,7 +263,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const { maybeReplacedText } = replacements({ orders, intents: known })
   const done = over.slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
   return (
-    <div className="col scroll grow" data-testid={testID}>
+    <div className="col" data-testid={testID}>
       {warning ? <div className="banner bannerWarn">{warning}</div> : null}
       <Unresolved />
       {gate.modifyReason && working.length ? <div className="banner bannerWarn">{gate.modifyReason}</div> : null}
@@ -346,19 +303,19 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
               <LostState order={o} />
               <CancelState order={o} />
             </div>
-            <button type="button" className="chip" style={{ margin: '6px 0', whiteSpace: 'normal', maxWidth: '100%' }} disabled={!can.change} onClick={() => openChange(o)} aria-label={priceName(o, price)} data-testid={`price-${o.id}`}>
+            <button type="button" className="chip" style={{ margin: '6px 0', whiteSpace: 'normal', maxWidth: '100%' }} disabled={!can.change} onClick={() => changePrice(o)} aria-label={priceName(o, price)} data-testid={`price-${o.id}`}>
               {price}
             </button>
             {open ? (
               <div className="row" style={{ flex: '1 0 100%', gap: 8, flexWrap: 'wrap', paddingBottom: 10 }}>
-                <button type="button" className="btn" style={ACTION} disabled={!can.change} onClick={() => openChange(o)} data-testid={`change-${o.id}`}>
+                <button type="button" className="btn" style={ACTION} disabled={!can.change} onClick={() => changePrice(o)} data-testid={`change-${o.id}`}>
                   Change price
                 </button>
-                <button type="button" className="btn btnDanger" style={ACTION} disabled={!can.cancel} onClick={() => openCancel({ accountNumber: o.accountNumber, orderId: o.id })} data-testid={`cancel-order-${o.id}`}>
+                <button type="button" className="btn btnDanger" style={ACTION} disabled={!can.cancel} onClick={() => cancelOrder(o)} data-testid={`cancel-order-${o.id}`}>
                   Cancel order
                 </button>
                 {can.bracket ? (
-                  <button type="button" className="btn btnDanger" style={ACTION} disabled={can.bracket === 'off'} onClick={() => openCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })} data-testid={`cancel-bracket-${o.id}`}>
+                  <button type="button" className="btn btnDanger" style={ACTION} disabled={can.bracket === 'off'} onClick={() => cancelBracket(o)} data-testid={`cancel-bracket-${o.id}`}>
                     Cancel bracket
                   </button>
                 ) : null}
@@ -371,12 +328,12 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             {row}
             <UI.Swipeable.Actions edge="trailing">
               {o.complexOrderId ? (
-                <UI.Swipeable.Action destructive onAction={() => openCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}>
+                <UI.Swipeable.Action destructive onAction={() => cancelBracket(o)}>
                   Cancel bracket
                 </UI.Swipeable.Action>
               ) : null}
               {o.cancellable ? (
-                <UI.Swipeable.Action destructive onAction={() => openCancel({ accountNumber: o.accountNumber, orderId: o.id })}>
+                <UI.Swipeable.Action destructive onAction={() => cancelOrder(o)}>
                   Cancel
                 </UI.Swipeable.Action>
               ) : null}
@@ -410,30 +367,87 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   )
 }
 
-export function AccountScreen() {
-  const tab = useStore(ui, (s) => s.portfolio)
-  const setTab = (portfolio: PortfolioPart) => ui.set((s) => ({ ...s, portfolio }))
-  const a = useStore(account)
-  const working = useOrders().working.length
-  const deviceId = useStore(conn, (c) => c.device?.id)
-  const open = useStore(intents, (l) => l.some((i) => isOpen(i, deviceId)))
-  const unresolved = useUnanswered().length > 0 || open
+type Place = ReturnType<typeof portfolioPlace>
+
+function List({ place, part, children }: { place: Place; part: PortfolioPart; children: ReactNode }) {
+  const scroller = useRef<{ scrollTo(o: { x: number; y: number; animated: boolean }): void } | null>(null)
+  const restoring = useRef(true)
+  const offset = useRef(place.place[part])
+  useEffect(() => () => place.scroll(part, offset.current), [place, part])
   return (
-    <div className="panel grow">
-      <div className="paneHead">
-        <button type="button" role="tab" aria-selected={tab === 'positions'} className={tab === 'positions' ? 'chip chipOn' : 'chip'} data-testid="tab-positions" onClick={() => setTab('positions')}>
-          Positions {a?.positions.length ?? 0}
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'orders'} className={tab === 'orders' ? 'chip chipOn' : 'chip'} onClick={() => setTab('orders')} data-testid="tab-orders">
-          Orders {working}
-          {unresolved ? ' !' : ''}
-        </button>
-        <span className="grow" />
-        <span className="faint" style={{ fontSize: pt(11) }}>
-          {a?.balances ? `cash ${compact(a.balances.cash)}` : ''}
-        </span>
+    <UI.Scroll
+      ref={scroller as never}
+      style={{ flex: 1 }}
+      onContentLayout={() => {
+        if (restoring.current && offset.current > 0) scroller.current?.scrollTo({ x: 0, y: offset.current, animated: false })
+      }}
+      onScroll={(e) => {
+        if (e.phase === 'drag-start' || e.phase === 'scroll-to-top') restoring.current = false
+        if (restoring.current) return
+        offset.current = Math.max(0, Math.min(e.offset.y, e.content.height - e.viewport.height))
+        if (e.phase === 'drag-end' || e.phase === 'momentum-end' || e.phase === 'scroll-to-top') place.scroll(part, offset.current)
+      }}
+    >
+      {children}
+    </UI.Scroll>
+  )
+}
+
+export function AccountScreen() {
+  const a = useStore(account)
+  const c = useStore(conn)
+  const id = portfolioKey(c.pairing?.serverId, c.status?.env, a?.accountNumber)
+  return <Portfolio key={id} id={id} />
+}
+
+function Portfolio({ id }: { id?: string }) {
+  const a = useStore(account)
+  const [place] = useState(() => portfolioPlace(id))
+  const [part, setPart] = useState(place.place.part)
+  const ref = useRef<HTMLDivElement | null>(null)
+  const { w, h } = useSize(ref)
+  const scale = useTextScale()
+  const loading = !a || a.loaded === false && !a.balances && !a.positions.length && !a.orders.length
+  const positions = usePositions()
+  const choice = useStore(ui, (s) => s.portfolio)
+  const previous = useRef(choice)
+  useEffect(() => {
+    if (previous.current !== choice) {
+      previous.current = choice
+      place.select(choice)
+      setPart(choice)
+    }
+  }, [choice, place])
+  const header = (
+    <>
+      <AccountHead positions={positions} loading={loading} />
+      <div style={{ padding: '2px 14px 6px', flex: 'none' }}>
+        <iOS.Picker
+          label="Portfolio" selection={part} testID="portfolio-switch" style={{ height: 44 }}
+          swiftStyle={{ pickerStyle: 'segmented' }}
+          onSelectionChange={(next) => {
+            if (next !== 'positions' && next !== 'orders') return
+            haptic.select()
+            place.select(next)
+            setPart(next)
+            ui.set((s) => ({ ...s, portfolio: next }))
+          }}
+        >
+          <iOS.Text text="Positions" swiftStyle={{ tag: 'positions' }} />
+          <iOS.Text text="Orders" swiftStyle={{ tag: 'orders' }} />
+        </iOS.Picker>
       </div>
-      {tab === 'positions' ? <Positions /> : <Orders />}
+    </>
+  )
+  const small = h > 0 && (h < 320 * scale || w < 310 * scale)
+  return (
+    <div className="col grow" ref={ref}>
+      {!small ? header : null}
+      <List key={part} part={part} place={place}>
+        {small ? header : null}
+        {loading ? [0, 1, 2].map((n) => <div key={n} className="pfPosition"><div className="pfPlaceholder" style={{ height: pt(20), width: '52%' }} /><div className="pfPlaceholder" style={{ height: pt(14) }} /></div>) :
+          part === 'positions' ? <Positions positions={positions} width={w / scale} /> : <Orders />}
+      </List>
     </div>
   )
 }

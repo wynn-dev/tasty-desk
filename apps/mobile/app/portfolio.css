@@ -10,29 +10,6 @@
   color: var(--text-strong);
 }
 
-.posRow {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 42px;
-  padding: 5px 10px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  color: var(--text);
-  font-size: calc(13px * var(--fs));
-  text-align: left;
-}
-.posGroup {
-  min-height: 36px;
-  background-color: var(--panel-2);
-}
-.posName {
-  font-size: calc(12.5px * var(--fs));
-  font-weight: 600;
-}
-.posLine {
-  --row: calc(14px * var(--fs));
-  font-size: calc(10.5px * var(--fs));
-}
 .picker {
   flex: none;
   flex-wrap: wrap;
@@ -41,3 +18,51 @@
   border-bottom: 1px solid var(--line);
   background-color: var(--panel);
 }
+
+.pfHead, .pfPosition, .pfGroup {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  flex: none;
+  border: 0;
+  background-color: transparent;
+  text-align: left;
+  font-size: calc(13px * var(--fs));
+  line-height: 1.2;
+}
+.pfHead, .pfPosition {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 7px 18px;
+}
+.pfHead {
+  gap: 7px;
+  padding-top: 12px;
+}
+.pfTotal {
+  font-size: calc(32px * var(--fs));
+  font-weight: 600;
+}
+.pfWrap { flex-wrap: wrap; row-gap: 3px; }
+.pfFigure { font-size: calc(15px * var(--fs)); font-weight: 500; gap: 1px; }
+.pfDetail {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: calc(16px * var(--fs));
+  font-weight: 500;
+  min-height: 44px;
+}
+.pfPosition { min-height: 53px; justify-content: center; }
+.pfMain { font-size: calc(17px * var(--fs)); font-weight: 600; }
+.pfGroup { padding: 7px 18px; column-gap: 10px; min-height: 44px; color: var(--muted); }
+.pfPrice { min-width: calc(54px * var(--fs)); }
+.pfDay { min-width: calc(65px * var(--fs)); text-align: right; }
+.pfTrack { position: relative; flex: 1; min-width: 48px; height: 14px; }
+.pfLine, .pfGain, .pfTick, .pfDot { position: absolute; }
+.pfLine { left: 0; right: 0; top: 6px; height: 2px; background-color: var(--line-strong); }
+.pfGain { top: 5px; height: 4px; }
+.pfTick { top: 1px; width: 2px; margin-left: -1px; height: 12px; background-color: var(--muted); }
+.pfDot { top: 2px; width: 10px; margin-left: -5px; height: 10px; border-radius: 5px; }
+.pfPlaceholder { background-color: var(--quiet); border-radius: 5px; }

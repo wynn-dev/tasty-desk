@@ -86,7 +86,7 @@ test(
     const unused = 'This iPhone is already paired with Test desk. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.'
     await until(app, shows(app, 'The pairing link was not used'), 'the unused link notice')
     await until(app, shows(app, unused), 'the note of a link that was not used')
-    expect(await app.getByTestId('link-unused').count()).toBe(1)
+    expect(await app.getByTestId('link-unused-close').count()).toBe(1)
     expect(await app.getByTestId('page-lists').count()).toBe(1)
 
     // unpairs as Settings › Unpair does (lib/conn.ts unpair)
@@ -115,7 +115,7 @@ test(
       openLink(link)
       await app.clock.advance(2000)
       expect(await app.getByTestId('settings-conn').count()).toBe(1)
-      expect(await app.getByTestId('link-unused').count()).toBe(0)
+      expect(await app.getByTestId('link-unused-close').count()).toBe(0)
     }
   },
   { targets: ['ios'] }

@@ -1,6 +1,7 @@
 // Helpers for driving the app in `one test --target ios`.
 import { spawnSync } from 'node:child_process'
 import { open } from 'one/test'
+import type { Tab } from '../../lib/nav'
 
 type App = Awaited<ReturnType<typeof open>>
 
@@ -17,6 +18,22 @@ export async function until(app: App, fn: () => Promise<boolean>, what: string, 
 
 export const exists = (app: App, id: string) => async () => (await app.getByTestId(id).count()) > 0
 export const shows = (app: App, text: string) => async () => (await app.getByText(text).count()) > 0
+
+/** Go to a tab as a person does, with the system's tab bar, and wait for its page. */
+export async function openTab(app: App, tab: Tab): Promise<void> {
+  await app.getByTestId(`tab-${tab}`).tap()
+  await until(app, exists(app, `page-${tab}`), `the ${tab} tab`)
+}
+
+/** Open the menu of a button in the navigation bar or on a page, by the button's spoken name, and pick one of its items. */
+export async function pickInMenu(app: App, button: string, item: string): Promise<void> {
+  await app.getByRole('button', { name: button }).tap()
+  await until(app, async () => (await app.getByRole('menuitem', { name: item }).count()) > 0 || (await app.getByText(item).count()) > 0, `${item} in ${button}`)
+  await app.clock.advance(400)
+  const named = app.getByRole('menuitem', { name: item })
+  await ((await named.count()) > 0 ? named : app.getByText(item)).tap()
+  await app.clock.advance(600)
+}
 
 /** Type into a field, then let the number pad come up and the buttons move above it, as a person would. */
 export async function type(app: App, id: string, text: string): Promise<void> {

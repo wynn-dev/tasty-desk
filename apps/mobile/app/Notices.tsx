@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
 import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
 import { conn } from '../lib/conn'
 import { noticesMost } from '../lib/layout'
-import { ticketOpen } from '../lib/nav'
+import { orderToShow, ticketOpen } from '../lib/nav'
 import { opened } from '../lib/openedLink'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -32,11 +32,11 @@ function useNotices(): Notice[] {
   const alerts = useStore(reachedAlerts)
   return [
     ...(failed ? [{ key: 'refused', node: <Refused /> }] : []),
-    // it answers what was just done
+    // these two answer what was just done
     ...(newest ? [newest] : []),
+    ...(link ? [{ key: 'link', node: <UnusedLink /> }] : []),
     ...lost,
     ...older,
-    ...(link ? [{ key: 'link', node: <UnusedLink /> }] : []),
     ...alerts.map((a) => ({ key: `alert-${a.id}`, node: <Reached alert={a} /> }))
   ]
 }
@@ -51,6 +51,9 @@ export function FloatingNotices() {
   const dark = useDark()
   const [all, setAll] = useState(false)
   const many = list.length > FEW
+  // what one of them opened is not covered by all of them
+  const shown = useStore(orderToShow)
+  useEffect(() => setAll(false), [shown])
   useEffect(() => {
     if (!many) setAll(false)
   }, [many])

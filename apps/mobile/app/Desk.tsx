@@ -25,9 +25,14 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   const full = useStore(ui, (s) => s.chartFullscreen)
   const sizes = useStore(ui, (s) => s.panes)
   const panes = useMemo(() => panesIn(shape, tab, { ticket, full, sizes, insets }), [shape, tab, ticket, full, sizes, insets])
-  const chart = useMemo(() => panes.chart && clearIn(panes.chart, shape, insets, panes.ticket), [panes, shape, insets])
   // the navigation bar is no safe area: a chart runs beneath it, rows begin under it
   const header = useHeaderHeight()
+  const chart = useMemo(() => {
+    if (!panes.chart) return
+    // another tab's title stands in the window's corner: the chart's legend goes under it
+    const titled = tab !== 'chart' && !full && !panes.chart.x && !panes.chart.y
+    return clearIn(panes.chart, shape, titled ? { ...insets, top: Math.max(insets.top, header) } : insets, panes.ticket)
+  }, [panes, shape, insets, header, tab, full])
   const mine = useMemo(() => panes.own && clearIn(panes.own, shape, { ...insets, top: Math.max(insets.top, header) }, panes.ticket), [panes, shape, insets, header])
   return (
     <div className="grow" style={{ position: 'relative' }}>

@@ -353,6 +353,9 @@
 }
 .noticesMore {
   align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   height: 30px;
   padding: 0 14px;
   border: 0;

@@ -87,6 +87,14 @@ export function useOpenAt(o: {
       st.current.tapped = o.rowId?.(row)
       st.current.target = undefined
     },
+    /** a finger moves it from elsewhere (the chart beside it) */
+    move: (y: number) => {
+      st.current.was.touched = true
+      st.current.tapped = undefined
+      st.current.target = undefined
+      scroller.current?.scrollTo({ x: 0, y, animated: false })
+      o.offset.set(y)
+    },
     props: {
       ref: scroller as never,
       // a tap near the clock (closing a sheet, say) would send the table to its first row

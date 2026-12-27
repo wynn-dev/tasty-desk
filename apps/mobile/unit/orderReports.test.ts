@@ -34,7 +34,7 @@ vi.mock('../lib/openContract', () => ({}))
 vi.mock('../lib/quotes', () => ({ useQuoteBook: () => ({ quote: () => undefined, fresh: () => false }), useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
 vi.mock('../lib/subs', () => ({ useTicks: () => undefined, useQuoteSubs: () => {} }))
 vi.mock('../app/SheetBody', () => ({ SheetBody: ({ children }: { children: ReactNode }) => children, SheetTitle: 'h2' }))
-vi.mock('../app/visible', () => ({ SaysOutcome: () => null, useVisible: () => true }))
+vi.mock('../app/visible', async () => ({ ScreenShown: (await import('react')).createContext(true), SaysOutcome: () => null, useVisible: () => true }))
 vi.mock('../app/PriceBox', () => ({ PriceBox: () => null }))
 vi.mock('../app/reserve', () => ({ windowShape: { get: () => null } }))
 vi.mock('../app/Page', () => ({ useRail: () => false }))
@@ -191,6 +191,7 @@ vi.mock('../app/grid/CanvasGrid', () => ({
     return null
   }
 }))
+vi.mock('../app/chain/ground', () => ({ SIGMAS: [], useGround: () => ({ current: { zones: [], levels: [] } }) }))
 vi.mock('../app/chain/sideChart', () => ({ useSideBars: () => ({}) }))
 vi.mock('../app/grid/ink', () => ({
   textWidth: (text: string) => text.length * 5,

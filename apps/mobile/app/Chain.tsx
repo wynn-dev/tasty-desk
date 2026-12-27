@@ -6,6 +6,7 @@
 import { chainLevels, expirationKey, expirationViews } from '@tasty-desk/core/options'
 import { isOption, underlyingSymbol } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/types'
+import { useWindowSize } from 'one'
 import { iOS } from 'one/ios'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { openFollowed, select, selection, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
@@ -90,18 +91,20 @@ export function Chain({ testID = 'chain' }: { testID?: string }) {
   useBarTake('legs', useMemo(() => (up && legs ? <LegsBar /> : null), [up, legs]))
 
   const width = size.w - clear.left - clear.right
+  // the chart stands beside this pane, not over it or away
+  const beside = useWindowSize().width - size.w > 100
   const height = size.h - clear.top - clear.bottom
   return (
     <div ref={box} className="panel grow" style={{ boxSizing: 'border-box', paddingTop: clear.top, paddingLeft: clear.left, paddingRight: clear.right }} data-testid={testID}>
       <OptionsHeader und={und} chain={chain ?? undefined} exp={exp} />
       {width <= 0 ? null : chain && exp ? (
-        <Loaded key={und.symbol} und={und} chain={chain} exp={exp} width={width} height={height} foot={clear.bottom} />
+        <Loaded key={und.symbol} und={und} chain={chain} exp={exp} width={width} height={height} foot={clear.bottom} beside={beside} />
       ) : chain ? (
         <Nothing title={`No options for ${und.symbol}`} symbol="square.stack.3d.up.slash" height={height} />
       ) : error ? (
         <Nothing title="Options did not load" symbol="exclamationmark.triangle" why={error} height={height} onRetry={() => setTries((n) => n + 1)} />
       ) : online ? (
-        <Coming width={width} />
+        <Coming width={width} side={beside ? 0 : SIDE_W} />
       ) : (
         <Nothing title="Offline" symbol="wifi.slash" why={`Options for ${und.symbol} show when the server is back.`} height={height} />
       )}
@@ -119,10 +122,10 @@ function Nothing({ title, symbol, why, height, onRetry }: { title: string; symbo
 }
 
 /** Grey bars where the expirations and strikes will be, as high as they are. */
-function Coming({ width }: { width: number }) {
+function Coming({ width, ...p }: { width: number; side: number }) {
   const k = barText(useTextScale())
   const bar = (w: number, h = 12) => <span className="coming" style={{ width: w, height: h }} />
-  const side = width < 560 ? SIDE_W : 0
+  const side = width < 560 ? p.side : 0
   return (
     <div className="col grow" style={{ overflow: 'hidden' }} data-testid="chain-loading">
       <div className="row" style={{ height: (CHIPS + HEADS) * k, padding: '0 20px 22px', gap: 28, boxSizing: 'border-box' }}>
@@ -146,7 +149,7 @@ function Coming({ width }: { width: number }) {
   )
 }
 
-function Loaded({ und, chain, exp, width, height, foot }: { und: Instrument; chain: OptionChain; exp: ChainExpiration; width: number; height: number; foot: number }) {
+function Loaded({ und, chain, exp, width, height, foot, beside }: { und: Instrument; chain: OptionChain; exp: ChainExpiration; width: number; height: number; foot: number; beside: boolean }) {
   const mode = useStore(ui, (s) => s.chainMode)
   const [away, setAway] = useState<PriceAway>(null)
   const [home, setHome] = useState(0)
@@ -186,7 +189,7 @@ function Loaded({ und, chain, exp, width, height, foot }: { und: Instrument; cha
   // the dearest strike at the top, as on the chart
   const shown = useMemo(() => [...rows].reverse(), [rows])
   const canvas = useGridMode() === 'canvas'
-  const side = canvas && width < 560 && text <= 1.5 ? SIDE_W : 0
+  const side = canvas && !beside && width < 560 && text <= 1.5 ? SIDE_W : 0
   const decimals = optionDecimals(exp.tickSizes ?? chain.tickSizes)
   const fit = useMemo(() => fitColumns(chosenColumns(chosen), width - side, Math.min(top, spot ?? top), rowText, 58, decimals), [chosen, width, side, top, spot === undefined, rowText, decimals])
   useEffect(() => shownColumns.set(fit.side.map((c) => c.id)), [fit])
@@ -210,7 +213,7 @@ function Loaded({ und, chain, exp, width, height, foot }: { und: Instrument; cha
       ) : (
         <>
           <Heads fit={fit} side={side} high={HEADS * bar} zoom={Math.min(bar, fit.zoom)} away={away} spotSym={spotSym} onMoney={toMoney} />
-          <ChainGrid chain={chain} exp={exp} view={view} rows={shown} side={side} fit={fit} marks={marks} openKey={`${openingOf(expKey, open, !!chainLevels(rows, spot))}|${home}`} openStrike={open?.strike} foot={foot} spotSym={spotSym} draft={draft} onStage={onStage} onAway={setAway} />
+          <ChainGrid chain={chain} exp={exp} view={view} rows={shown} side={side} beside={beside} fit={fit} marks={marks} openKey={`${openingOf(expKey, open, !!chainLevels(rows, spot))}|${home}`} openStrike={open?.strike} foot={foot} spotSym={spotSym} draft={draft} onStage={onStage} onAway={setAway} />
         </>
       )}
     </>

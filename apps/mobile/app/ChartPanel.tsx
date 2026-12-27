@@ -20,6 +20,7 @@ import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
 import { conn } from '../lib/conn'
 import { connWords } from '../lib/connWords'
 import { dragFeel, ticker } from '../lib/dragFeel'
+import { useStrikeScale } from '../lib/followed'
 import { haptic } from '../lib/haptics'
 import { TEST_HOOKS } from '../lib/hooks'
 import { useInterval } from '../lib/intervals'
@@ -131,6 +132,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   }, [symbol.symbol, interval])
   const engine = surface.engine
   const bars = useBars(surface, symbol, interval, size.w > 600, online)
+  useStrikeScale(engine, shown)
   const [seriesType, setSeriesType] = useState(engine.getState().seriesType)
   const [autoScale, setAutoScale] = useState(engine.mainScale.autoScale)
   const asIs = () => {

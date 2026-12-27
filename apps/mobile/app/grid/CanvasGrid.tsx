@@ -60,7 +60,16 @@ export interface GridGeometry {
   texts: (row: number) => (readonly [number, number])[]
 }
 
+/** For what stands beside the table and moves with it. */
+export interface GridHandle {
+  top(): number
+  /** scroll there, no further than its ends; says where that is */
+  move(top: number): number
+  box(): DOMRect
+}
+
 export interface CanvasGridProps {
+  handle?: { current: GridHandle | null }
   /** how much larger the table is on screen than the sizes given here (lib/gridFit.ts) */
   zoom?: number
   rows: number
@@ -228,6 +237,22 @@ export function CanvasGrid(p: CanvasGridProps) {
   const rowH = p.rowHeight * zoom
   const place = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: rowH, width: size.w, height: clear, offset: scrollY, rowId: p.rowId })
   tapped.current = place.tapped
+  const content = Math.max(size.h, p.rows * rowH + (p.foot ?? 0))
+  const moved = useRef(place.move)
+  moved.current = place.move
+  useEffect(() => {
+    const { handle } = propsRef.current
+    if (!handle) return
+    handle.current = {
+      top: () => scrollY.get(),
+      move: (to) => {
+        const y = Math.max(0, Math.min(to, content - size.h))
+        moved.current(y)
+        return y
+      },
+      box: () => host.current!.getBoundingClientRect() as DOMRect
+    }
+  }, [content, size.h, scrollY])
 
   return (
     <div ref={host} data-testid={p.testID} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
@@ -247,7 +272,7 @@ export function CanvasGrid(p: CanvasGridProps) {
           if (TEST_HOOKS && still) heard.set(e.offset.y)
         }}
       >
-        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * rowH + (p.foot ?? 0)), width: '100%' }} />
+        <div ref={gestures} style={{ height: content, width: '100%' }} />
       </UI.Scroll>
       {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={rowH} height={clear} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
       {p.children}

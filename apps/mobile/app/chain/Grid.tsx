@@ -7,7 +7,7 @@ import type { ChainExpiration, ChainStrike, Instrument, OptionChain, TickSize } 
 import * as UI from 'one/ui'
 import { Gestures, useGesture } from 'one/gestures'
 import { useValue } from 'one/values'
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useSize } from '../size'
 import { spotOf } from '../../lib/analytics'
 import { cellText, CHAIN_ROW, priceAway, putSide, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
@@ -19,13 +19,16 @@ import { useStore } from '../../lib/store'
 import { dodge, placeNames, rowOf, type Named, type Strikes } from '../../lib/strikeScale'
 import type { TicketDraft } from '../../lib/ticket'
 import { pt } from '../../lib/textScale'
+import { followed } from '../../lib/followed'
 import { useOrders } from '../../lib/useOrders'
-import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
+import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type GridHandle, type SkContext } from '../grid/CanvasGrid'
 import { box, dash, label, line, rbox, textWidth } from '../grid/ink'
 import { useOpenAt, type ScrollEvent } from '../grid/openAt'
 import { useTaps } from '../grid/taps'
 import { ACCENT, type GridPalette } from '../grid/textCache'
 import { useGridMode, usePalette } from '../theme'
+import { ScreenShown } from '../visible'
+import { SIGMAS, useGround } from './ground'
 import { paintBars, useSideBars } from './sideChart'
 
 export interface ChainGridProps {
@@ -37,6 +40,8 @@ export interface ChainGridProps {
   fit: ChainColumnsFit
   /** points the chart beside the strikes takes; 0 without one */
   side: number
+  /** a chart of its own stands beside them and takes its heights from the rows */
+  beside: boolean
   marks: Map<string, MarkTag[]>
   /** changes when the chain should open again, on `openStrike` or else at the money */
   openKey: string
@@ -63,14 +68,6 @@ function openRow(p: ChainGridProps, strikes: Strikes): number {
 }
 
 const strikesOf = (rows: readonly ChainStrike[]): Strikes => rows.map((r) => r.strike)
-
-/** The expected move's lines: one and two of it each way. */
-const SIGMAS = [
-  { text: '+1σ', n: 1 },
-  { text: '−1σ', n: -1 },
-  { text: '+2σ', n: 2 },
-  { text: '−2σ', n: -2 }
-]
 
 interface MarkTag {
   text: string
@@ -150,12 +147,74 @@ type Col = { kind: 'chart' } | { kind: 'strike' } | { kind: 'cell'; call: boolea
 const TAG = 9.5
 const FIGURES = 6.5
 
+/** Tells the chart beside the rows where they are, and lets a finger on it move them. Returns what to call when they moved. */
+function useFollowers(handle: { current: GridHandle | null }, on: boolean, strikes: Strikes, rowHeight: number): (top: number, height: number) => void {
+  const listeners = useRef(new Set<() => void>()).current
+  const [high, setHigh] = useState(0)
+  useEffect(() => {
+    if (!on || !high || !handle.current) return
+    const { top } = handle.current.box()
+    let coast = 0
+    const rest = () => cancelAnimationFrame(coast)
+    followed.set({
+      strikes,
+      rowHeight,
+      offset: () => top - (handle.current?.top() ?? 0),
+      onScroll: (moved) => {
+        listeners.add(moved)
+        return () => listeners.delete(moved)
+      },
+      drag: (dy) => {
+        rest()
+        handle.current?.move(handle.current.top() - dy)
+      },
+      end: (velocity) => {
+        rest()
+        // as the system's own lists slow down
+        let v = velocity / 1000
+        let was = performance.now()
+        let stood = handle.current?.top() ?? 0
+        const step = () => {
+          const h = handle.current
+          const now = performance.now()
+          const ms = Math.min(50, now - was)
+          was = now
+          v *= 0.998 ** ms
+          // a finger on the rows themselves took over
+          if (!h || Math.abs(v) < 0.02 || Math.abs(h.top() - stood) > 1) return
+          const to = h.top() - v * ms
+          stood = h.move(to)
+          if (stood === to) coast = requestAnimationFrame(step)
+        }
+        coast = requestAnimationFrame(step)
+      }
+    })
+    return () => {
+      rest()
+      followed.set(null)
+    }
+  }, [handle, on, high, strikes, rowHeight, listeners])
+  return useCallback(
+    (_, height) => {
+      setHigh(height)
+      for (const l of listeners) l()
+    },
+    [listeners]
+  )
+}
+
 function CanvasChain(p: ChainGridProps) {
-  const onView = useAway(p)
   const pal = usePalette()
   const { marks, side } = p
   const { zoom } = p.fit
   const strikes = useMemo(() => strikesOf(p.rows), [p.rows])
+  const handle = useRef<GridHandle | null>(null)
+  const up = useContext(ScreenShown)
+  const beside = p.beside && up
+  const away = useAway(p)
+  const follow = useFollowers(handle, beside, strikes, CHAIN_ROW * zoom)
+  const onView = useCallback((top: number, height: number) => (away(top, height), follow(top, height)), [away, follow])
+  const ground = useGround({ chain: p.chain, draft: p.draft, spotSym: p.spotSym, move: p.view?.move, pal, beside })
   const sideBars = useSideBars(p.chain.underlying, side ? p.spotSym : undefined)
   const cols = useMemo<Col[]>(
     () => [
@@ -221,21 +280,32 @@ function CanvasChain(p: ChainGridProps) {
     if (spot === undefined || strikes.length < 2) return
     const move = p.view?.move
     const names: Named[] = []
+    const { zones, levels } = ground.current
+    if (side) {
+      const w = side / zoom
+      for (const z of zones) {
+        const y0 = Math.max(0, z.to === undefined ? 0 : at(z.to))
+        const y1 = Math.min(g.height, at(z.from ?? 0))
+        if (y1 > y0) box(c, 0, y0, w, y1 - y0, z.color)
+      }
+      for (const l of levels) {
+        const y = at(l.price)
+        if (y < 0 || y > g.height) continue
+        dash(c, 0, y, w, false, l.color, 1.5, 3, 1)
+        names.push({ y, text: l.text, up: false })
+      }
+    }
     for (const s of move ? SIGMAS : []) {
       const y = at(spot + s.n * move!)
       if (y < -20 || y > g.height + 20) continue
       across(g, y, 0, (x, w) => dash(c, x, y, w, false, ACCENT.fill, 3, 4, 1, 0.55))
       names.push({ y, text: s.text, up: s.n > 0 })
     }
-    const edge = side ? paintBarsClipped(c, g, spot) : 0
-    if (side) for (const n of placeNames(names, 15)) label(c, n.text, 6, n.y + (n.up ? -8 : 8), pal.accent, 11, 'left', 600)
+    const edge = side ? paintBars(c, g, sideBars.bars.current, strikes, side / zoom, spot, pal) : 0
+    if (side) for (const n of placeNames(names, 15)) label(c, n.text, 6, n.y + (n.up ? -8 : 8), n.text.endsWith('σ') ? pal.accent : pal.strong, 11, 'left', 600)
     const y = at(spot)
     const tone = isFresh(p.spotSym) ? ACCENT.fill : pal.stale
     if (y >= 0 && y <= g.height) across(g, y, edge, (x, w) => line(c, x, y, x + w, y, tone, 1.5))
-  }
-  const paintBarsClipped = (c: SkContext, g: GridGeometry, spot: number) => {
-    const w = side / zoom
-    return paintBars(c, g, sideBars.bars.current, strikes, w, spot, pal)
   }
 
   const overlay = (c: SkContext, g: GridGeometry) => {
@@ -262,6 +332,7 @@ function CanvasChain(p: ChainGridProps) {
 
   return (
     <CanvasGrid
+      handle={handle}
       rows={p.rows.length}
       zoom={zoom}
       rowHeight={CHAIN_ROW}

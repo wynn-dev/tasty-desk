@@ -175,7 +175,7 @@ function termsIn(line: string): OrderRequest | undefined {
   return orderTerms(o) === line ? o : undefined
 }
 
-/** A reviewed change laid out: the order, what the server has it at, and what it becomes. Undefined where the server's lines are not exactly those. */
+/** A reviewed change laid out: the order, what the server has it at, and what it becomes. Undefined where the server's lines are not exactly those, or name several legs: only the lines themselves say each one's strike and day. */
 export function changeWords(i: OrderIntent): ChangeWords | undefined {
   if (i.operation !== 'replace' || !i.request) return undefined
   const { order } = partsOf(i)
@@ -189,8 +189,8 @@ export function changeWords(i: OrderIntent): ChangeWords | undefined {
   })
   const now = was && termsIn(was)
   const at = lines.indexOf(orderTerms(order))
-  if (!legs.length || !now || at < 0) return undefined
-  const natural = legs.length === 1 ? (isBuy(legs[0].leg.action) ? 'Debit' : 'Credit') : undefined
+  if (legs.length !== 1 || !now || at < 0) return undefined
+  const natural = isBuy(legs[0].leg.action) ? 'Debit' : 'Credit'
   const words = (o: OrderRequest) => `${priceTerms(o, natural)}, ${durationWords(o.timeInForce, o.gtcDate)}`
   return {
     title: titleOf(legs.map((l) => l.leg)),

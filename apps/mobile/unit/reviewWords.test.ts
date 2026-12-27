@@ -141,6 +141,15 @@ describe('a reviewed change, laid out', () => {
     expect(changeWords({ ...ok, operation: 'place' })).toBeUndefined()
   })
 
+  it('a change of a spread shows every line of the server, each leg with its strike and day', () => {
+    const leg = (strike: string, action: 'Buy to Open' | 'Sell to Open') => ({ instrumentType: 'Equity Option' as const, symbol: `NVDA  270115C00${strike}000`, quantity: 2, action })
+    const spread = { ...shares('Buy to Open'), price: 1.2, priceEffect: 'Debit' as const, legs: [leg('190', 'Buy to Open'), leg('200', 'Sell to Open')] }
+    // the server has no line of its own for a leg that opens (engine.ts): only these say which it is
+    const i = change(spread, { price: 1.25 })
+    expect(i.summary.filter((l) => /270115C00(190|200)000/.test(l))).toHaveLength(2)
+    expect(changeWords(i)).toBeUndefined()
+  })
+
   it('names the order the same before it is reviewed, by what is left of it', () => {
     const o = { ...shares('Buy to Open'), id: '31', status: 'Live', legs: [{ ...shares('Buy to Open').legs[0], remainingQuantity: 40 }] } as unknown as Order
     expect(orderHead(o)).toEqual({ title: 'Buy 40 NVDA', terms: 'Limit 185.90, good for the day' })

@@ -64,8 +64,9 @@ function Details({ inst }: { inst: Instrument }) {
   const picked = useStore(selection, (s) => s[und]?.expiry)
   const exp = useMemo(() => (chain ? shownExpiration(chain, picked) : undefined), [chain, picked])
   const activity = useActivity(exp)
-  const known = useStore(recentSymbols, (rows) => inst.description ?? rows.find((r) => r.symbol === inst.symbol)?.description)
-  const found = useAsked(known || isOption(inst.instrumentType) ? undefined : inst.symbol, async (query) => (await call('symbols.search', { query })).find((r) => r.symbol === query)?.description)
+  // a contract is named after what it is on
+  const known = useStore(recentSymbols, (rows) => (und === inst.symbol ? inst.description : undefined) ?? rows.find((r) => r.symbol === und)?.description)
+  const found = useAsked(known ? undefined : und, async (query) => (await call('symbols.search', { query })).find((r) => r.symbol === query)?.description)
   const company = known ?? found
   const cells = quoteDetails(q, future ? null : metrics, chain === null || (chain && !exp) ? null : activity, easternDateOf(Date.now()))
   const { last, percent } = quoteSlots(q)
@@ -78,13 +79,15 @@ function Details({ inst }: { inst: Instrument }) {
         <UI.Sheet.Title style={{ margin: 0, padding: 0, display: 'flex' }}>
           <span className="quoteName">{nameOf(inst.symbol, inst.instrumentType)}</span>
         </UI.Sheet.Title>
-        <span className="quoteCompany" data-testid="quote-company">
-          {trouble ?? company}
-        </span>
+        <span className="grow" />
         <span className={fresh ? 'quoteLast' : 'quoteLast stale'}>{last.text}</span>
         <span className={fresh ? dir(dayChange(q)) : 'stale'} style={{ fontSize: pt(14), fontWeight: 600 }}>
           {percent.text}
         </span>
+      </div>
+      {/* a line of its own, there before its words are: what is wrong is said whole, and nothing below it moves */}
+      <div className="quoteCompany" data-testid="quote-company">
+        {trouble ?? company}
       </div>
       <div className="quoteCells">
         {cells.map((c) => (

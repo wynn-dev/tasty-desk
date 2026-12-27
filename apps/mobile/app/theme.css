@@ -370,7 +370,7 @@
   flex-direction: row;
   align-items: baseline;
   gap: 8px;
-  padding: 20px 18px 10px;
+  padding: 18px 18px 0;
 }
 .quoteName {
   font-size: calc(20px * var(--fs));
@@ -378,8 +378,11 @@
   color: var(--text-strong);
 }
 .quoteCompany {
-  flex: 1;
-  min-width: 0;
+  flex: none;
+  height: calc(18px * var(--fs));
+  padding: 0 18px;
+  margin-bottom: 8px;
+  line-height: calc(18px * var(--fs));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

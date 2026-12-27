@@ -10,7 +10,7 @@ const NEXT: Record<EditMode, Record<EditAction, EditMode>> = {
 /** What a person can tap for each state, as Watchlist.tsx draws it. */
 function ways(mode: EditMode, fits: boolean): EditAction[] {
   const v = editView(mode, 2, fits, false)
-  // the sheet covers the pane: only its own DONE is in reach
+  // the sheet covers the pane: only its own Done is in reach
   if (v.editor === 'sheet') return ['sheetDone']
   return [v.head, ...(v.again ? (['edit'] as const) : [])]
 }

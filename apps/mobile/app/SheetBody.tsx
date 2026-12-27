@@ -71,7 +71,7 @@ export function SheetTitle({ children }: { children: ReactNode }) {
 
 /**
  * A sheet with more in it than it shows: `share` of the window's height, but
- * never up into the clock or housing. Name and DONE stay, `top` with them, the
+ * never up into the clock or housing. Name and Done stay, `top` with them, the
  * rest scrolls.
  */
 export function TallSheet({
@@ -112,7 +112,7 @@ export function TallSheet({
                 <span className="grow" />
                 {actions}
                 <button type="button" className="iconBtn accent" onClick={onClose} data-testid={closeID}>
-                  DONE
+                  Done
                 </button>
               </div>
               {top}

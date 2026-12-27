@@ -20,7 +20,8 @@ import { openContract } from './openContract'
 import { openCancel, openChange } from './orderSheet'
 import type { NetPrice } from './pricing'
 import { clearForNew, priceStaged, stageStrategy, startOrder } from './staging'
-import { selectSymbol, ui } from './state'
+import { selectSymbol, showOrder, ui } from './state'
+import { bothSides } from './startDraft'
 import type { TicketLeg } from './ticket'
 import { stepPrice } from './ticks'
 
@@ -43,6 +44,7 @@ export function openTrade(instrument: Instrument, at?: { side: Side; price?: num
 /** Everything follows the instrument, and an empty ticket offers exactly it. */
 function offer(i: Pick<Instrument, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'multiplier'>) {
   clearForNew()
+  bothSides.set(i.symbol)
   const held = { ...i, quantity: 0 } as Position
   if (isOption(i.instrumentType)) return void openContract({ ...held, streamerSymbol: i.streamerSymbol || undefined }, resolve, true)
   if (i.streamerSymbol) return selectSymbol(i)
@@ -102,6 +104,6 @@ export function positionOffer(p: Position, working: readonly Order[]): PositionO
 /** Do it: show the orders in Portfolio, or the ticket. */
 export function openPosition(p: Position, working: readonly Order[]) {
   const offered = positionOffer(p, working)
-  if (offered.kind === 'orders') ui.set((s) => ({ ...s, tab: 'portfolio', portfolio: 'orders' }))
+  if (offered.kind === 'orders') showOrder({ account: p.accountNumber, id: offered.orders[0].id })
   else if (offered.kind === 'trade') openTrade({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? '', multiplier: p.multiplier })
 }

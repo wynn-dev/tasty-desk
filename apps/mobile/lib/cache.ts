@@ -36,6 +36,7 @@ export function loadCache(): LaunchCache | undefined {
 export function dropCache() {
   chartBars = undefined
   removeKey(KEY)
+  removeKey('td.lastOrders')
 }
 
 export function cachedBars(key: string): Candle[] | undefined {

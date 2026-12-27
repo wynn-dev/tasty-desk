@@ -1,6 +1,6 @@
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ticketOpen } from '../lib/nav'
+import { orderToShow, ticketOpen } from '../lib/nav'
 import { cancelBracket, cancelOrder, changePrice, openLegs, openPosition, openTrade, ordersOn, positionOffer } from '../lib/orderEntry'
 import { ticketPhase } from '../lib/orders'
 import { orderSheet } from '../lib/orderSheet'
@@ -153,6 +153,7 @@ describe('a position', () => {
     expect(positionOffer(held({ stale: true }), [stop])).toEqual({ kind: 'orders', orders: [stop] })
     openPosition(held(), [stop])
     expect(ui.get()).toMatchObject({ tab: 'portfolio', portfolio: 'orders' })
+    expect(orderToShow.get()).toEqual({ account: 'SIM0001', id: '31' })
     expect([ticketOpen.get(), ticket.get().legs]).toEqual([false, []])
   })
 

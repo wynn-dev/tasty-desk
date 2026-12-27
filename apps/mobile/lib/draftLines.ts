@@ -4,11 +4,12 @@
 // of the draft and nothing more: moving one drops a review, and sends nothing.
 import { createStore } from './store'
 import { ticketOpen } from './nav'
-import { editTicket, ticketPhase, wasSent } from './orders'
+import { editTicket, ticketPhase } from './orders'
 import { ticket, ui } from './state'
 import { stepPrice } from './ticks'
 import { typePrice, type PriceField, type TicketDraft } from './ticket'
-import { isLost, type Phase } from './ticketMachine'
+import type { Phase } from './ticketMachine'
+import { viewOf } from './ticketView'
 import { pnl } from './format'
 
 export type DraftLineId = 'entry' | 'trigger' | 'target' | 'stop'
@@ -41,16 +42,14 @@ export function gainAt(d: TicketDraft, price: number | undefined): number | unde
 const fieldOf = (d: TicketDraft, id: DraftLineId): PriceField =>
   id === 'target' ? 'takeProfit' : id === 'stop' ? 'stopLoss' : id === 'trigger' || d.orderType === 'Stop' ? 'stop' : 'limit'
 
-/** What was written can still be written over: no review of it is on the screen, and it is not on its way. */
-export const isWriting = (p: Phase) => p.kind === 'editing' || (p.kind === 'failed' && !p.intent) || (p.kind === 'sent' && !wasSent(p))
-
 /** The lines of this draft, whatever is on the chart. */
 export function linesOf(d: TicketDraft, p: Phase): readonly DraftLine[] {
   const [l, ...others] = d.legs
   if (!l || others.length) return []
-  const draggable = isWriting(p)
+  const view = viewOf(p)
+  const draggable = view === 'form'
   // one that went out is the market's: the chart draws it as a working order
-  if (p.kind === 'sent' && !draggable && !isLost(p)) return []
+  if (view === 'gone') return []
   const size = real(d.quantity) ? ` ${d.quantity * l.ratio}` : ''
   const exit = (name: string, price: number) => {
     const gain = gainAt(d, price)

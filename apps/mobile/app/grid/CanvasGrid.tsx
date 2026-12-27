@@ -182,8 +182,10 @@ export function CanvasGrid(p: CanvasGridProps) {
         if (!cell) return
         if (cell.pill) {
           const [x0, x1] = extent(cell, c)
-          const w = Math.max(x1 - x0 + 14, 46)
-          rbox(canvas, (x0 + x1 - w) / 2, y + 4, w, q.rowHeight - 8, 8, cell.pill)
+          const mid = (x0 + x1) / 2
+          // whole beside the edge too
+          const w = Math.min(Math.max(x1 - x0 + 14, 46), 2 * Math.min(mid, width - mid) - 3)
+          rbox(canvas, mid - w / 2, y + 4, w, q.rowHeight - 8, 8, cell.pill)
         }
         textCache.draw(canvas, cell.text, cell.color, cell.size ?? 15, cell.weight ?? 500, xs[c] + PAD, widths[c] - 2 * PAD, y + (cell.dy ?? 0), q.rowHeight, q.columns[c].align)
       })

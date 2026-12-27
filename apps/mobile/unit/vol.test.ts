@@ -1,13 +1,13 @@
 // The vol views and the strip against the simulator's own chains and quotes.
 import { TastyApi } from '@tasty-desk/core'
 import { buildSurface, chainLevels, enrichChain, expirationKey, expirationKind, expirationViews, ivAtCallDelta, metricsIvFor, resolveSelection, sigmaLabels, toSlices, yearsToExpiry, type Slice } from '@tasty-desk/core/options'
-import type { Quote } from '@tasty-desk/core/types'
+import type { OptionChain, Quote, VolSurface } from '@tasty-desk/core/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pickExpirations, pickStrikes } from '../../server/src/analytics/surface'
 import { MockTransport } from '../../server/src/sim/transport'
 import { sampleStrip } from '../lib/chain'
 import { placeNames, rowOf } from '../lib/strikeScale'
-import { cellSelection, heatDeltas, heatReadout, missingSlice, namedRows, volDate, volReadout } from '../lib/vol'
+import { cellSelection, heatDeltas, heatReadout, missingSlice, namedRows, volDate, volExpiration, volReadout } from '../lib/vol'
 
 let sim: MockTransport
 let api: TastyApi
@@ -52,6 +52,27 @@ describe('an expiration the surface does not have', () => {
     const am = { date: '2027-01-15', root: 'SPX', settlement: 'AM' }
     const pm = { date: '2027-01-15', root: 'SPXW', settlement: 'PM' }
     expect(missingSlice(am, pm, '2026-12-24')).toEqual({ chosen: 'Jan 15 SPX AM', nearest: 'Jan 15 SPXW PM' })
+  })
+})
+
+describe('where the views open while no expiration is picked', () => {
+  const e = (date: string, root = 'SPY') => ({ date, root, strikes: [{}] })
+  const chain = { expirations: [e('2026-12-31'), e('2027-01-04'), e('2027-01-05'), e('2027-01-11')] } as unknown as OptionChain
+  const [dec31, jan4, jan5, jan11] = chain.expirations
+  const surface = (...dates: string[]) => ({ expiries: dates.map((d) => e(d)) }) as unknown as VolSurface
+  it('stays where the chain is when the surface has that one, or is not there yet', () => {
+    expect(volExpiration(chain, surface('2026-12-31', '2027-01-04'), jan4)).toBe(jan4)
+    expect(volExpiration(chain, undefined, jan4)).toBe(jan4)
+    expect(volExpiration(chain, null, jan4)).toBe(jan4)
+    expect(volExpiration(chain, surface(), jan4)).toBe(jan4)
+  })
+  it('takes the nearest the surface has', () => {
+    expect(volExpiration(chain, surface('2026-12-31', '2027-01-05', '2027-01-11'), jan4)).toBe(jan5)
+    expect(volExpiration(chain, surface('2026-12-31', '2027-01-11'), jan4)).toBe(dec31)
+    expect(volExpiration(chain, surface('2027-01-11'), jan4)).toBe(jan11)
+  })
+  it('never takes one the chain does not have', () => {
+    expect(volExpiration(chain, surface('2027-01-06'), jan4)).toBe(jan4)
   })
 })
 

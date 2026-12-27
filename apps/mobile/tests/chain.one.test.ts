@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, layoutMode, openTab, pickInMenu, refixture, scrollTicket, shows, type, until } from './support/app'
+import { exists, fixture, layoutMode, openTab, pickInMenu, refixture, shows, type, until } from './support/app'
 import { testServer } from './support/server'
 import { simExpirations } from '../../server/src/sim/market'
 
@@ -180,8 +180,6 @@ test(
     await stageVertical(app)
     await app.getByTestId('open-ticket').tap()
     await until(app, exists(app, 'ticket-limit'), 'ticket')
-    // a spread's legs and risk graph stand above its price
-    await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1.23')
     // the number pad covers what the fixture is typed in
     await app.getByTestId('ticket-keys-close').tap()

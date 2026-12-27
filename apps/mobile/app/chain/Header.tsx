@@ -32,6 +32,8 @@ export const riskShown = createStore(false)
 const SWITCH = 124
 const BUTTONS = 128
 const EDGE = 24
+/** What the system draws of the switch's glass past the bar's row, each way. */
+const RIM = 4
 
 export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { und: Instrument; chain?: OptionChain; exp?: ChainExpiration }) {
   const chosen = chosenColumns(useStore(settings, (s) => s.chainColumns))
@@ -82,7 +84,7 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
         headerSubtitle: undefined,
         // a tab's first screen: a link that opened it leaves nothing to go back to
         headerBackVisible: false,
-        headerTitle: rail ? undefined : () => <OptionsTitle inst={und} room={room} />,
+        headerTitle: rail ? undefined : () => <OptionsTitle inst={und} room={room} glass />,
         unstable_headerRightItems: () => [
           {
             type: 'menu',
@@ -137,25 +139,30 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
 export const TITLE = 44
 
 /** The symbol and its price, in one line where that fits beside the switch, and strikes or volatility. */
-export function OptionsTitle({ inst, room }: { inst: Instrument; room: number }) {
+export function OptionsTitle({ inst, room, glass = false }: { inst: Instrument; room: number; glass?: boolean }) {
   const mode = useStore(ui, (s) => s.chainMode)
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   useQuoteSubs([inst.streamerSymbol])
   const text = barText(useTextScale())
+  const rim = glass ? RIM : 0
   const dark = useDark()
   const { last, percent } = quoteSlots(q)
   const name = nameOf(inst.symbol, inst.instrumentType)
-  const oneLine = (ems(name) * 21 + slotWidth(last, 17) + slotWidth(percent, 14) + 24) * text <= room - SWITCH - 8
+  const oneLine = (ems(name) * 21 + slotWidth(last, 17) + slotWidth(percent, 14) + 24) * text <= room - SWITCH - 8 - rim
+  // under the name both have what the switch leaves: a hair smaller where that does it, else the change goes, which the bar has too
+  const under = room - SWITCH - 8 - rim
+  const fits = under / ((slotWidth(last, 13) + 5 + slotWidth(percent, 13)) * text)
+  const change = oneLine || fits >= 0.9
   return (
-    <div className={dark ? 'td bare bar optHead' : 'td td-light bare bar optHead'} style={{ width: room }} data-testid="options-title">
+    <div className={dark ? 'td bare bar optHead' : 'td td-light bare bar optHead'} style={{ width: room, height: TITLE + 2 * rim, paddingRight: rim, boxSizing: 'border-box' }} data-testid="options-title">
       <div className={oneLine ? 'optQuote' : 'optQuote optTwo'}>
         <span className="optName">{name}</span>
-        <span className="optPrice">
+        <span className="optPrice" style={!oneLine && change && fits < 1 ? { '--fs': String(text * fits) } : undefined}>
           <span className={fresh ? '' : 'stale'} aria-label={last.text} data-testid="options-price">
             {last.text}
           </span>
-          <span className={fresh ? `optMove ${dir(dayChange(q))}` : 'optMove stale'}>{percent.text}</span>
+          {change ? <span className={fresh ? `optMove ${dir(dayChange(q))}` : 'optMove stale'}>{percent.text}</span> : null}
         </span>
       </div>
       <iOS.Picker

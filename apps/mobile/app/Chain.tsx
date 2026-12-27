@@ -9,7 +9,7 @@ import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/
 import { useWindowSize } from 'one'
 import { iOS } from 'one/ios'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { openFollowed, select, selection, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
+import { openFollowed, select, selection, useMetrics, useSpot, useStripSamples, useSurface } from '../lib/analytics'
 import { useBarTake } from '../lib/barTakes'
 import { CHAIN_ROW, chainText, chainWindow, chosenColumns, COLUMN_HEADS, fitColumns, HEAD, openingOf, optionDecimals, putSide, windowIsOff, type ChainColumnsFit, type SideColumn } from '../lib/chain'
 import { chains } from '../lib/chains'
@@ -25,6 +25,7 @@ import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { barText, useTextScale } from '../lib/textScale'
 import type { TicketDraft } from '../lib/ticket'
+import { volExpiration } from '../lib/vol'
 import { Empty } from './bits'
 import { ChainGrid, useChainMarks, type PriceAway } from './chain/Grid'
 import { OptionsHeader, OptionsTitle, riskShown, shownColumns, TITLE } from './chain/Header'
@@ -66,7 +67,11 @@ export function Chain({ testID = 'chain' }: { testID?: string }) {
   const [tries, setTries] = useState(0)
   const chain = loaded?.underlying === und.symbol ? loaded : (chains.get(und.symbol) ?? null)
   const picked = useStore(selection, (s) => s[und.symbol]?.expiry)
-  const exp = useMemo(() => (chain?.expirations.some((e) => e.strikes.length) ? shownExpiration(chain, picked) : undefined), [chain, picked])
+  const start = useMemo(() => (chain?.expirations.some((e) => e.strikes.length) ? shownExpiration(chain, picked) : undefined), [chain, picked])
+  // the server samples some expirations only: the volatility views open on one of those
+  const vol = useStore(ui, (s) => s.chainMode === 'vol')
+  const surface = useSurface(vol && !picked ? und.symbol : undefined)
+  const exp = useMemo(() => (vol && !picked && chain && start ? volExpiration(chain, surface, start) : start), [vol, picked, chain, start, surface])
 
   useEffect(() => {
     setError(null)
@@ -288,10 +293,15 @@ function Risk() {
   const open = useStore(riskShown)
   const draft = useStore(ticket)
   const { height } = useWindowSize()
+  // cleared or sent under it: it goes, and does not come back with the next legs
+  const legs = draft.legs.length > 0
+  useEffect(() => {
+    if (open && !legs) riskShown.set(false)
+  }, [open, legs])
   // as high as the graph and its figures, which grow with the text
   const high = 80 + 200 * barText(useTextScale())
   return (
-    <TallSheet open={open} title="Risk" share={Math.min(0.6, high / height)} onClose={() => riskShown.set(false)} closeID="risk-close">
+    <TallSheet open={open && legs} title="Risk" share={Math.min(0.6, high / height)} onClose={() => riskShown.set(false)} closeID="risk-close">
       <div style={{ padding: '4px 20px 20px' }}>
         <LiveRisk draft={draft} />
       </div>

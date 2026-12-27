@@ -1,7 +1,7 @@
 // What a touch in the volatility views selects, and what they say about an
 // expiration the surface does not have. Pure; unit tested.
 import { expirationKey, ivAtCallDelta, resolveSelection, skewByExpiry, termStructure, type Slice, type SlicePoint } from '@tasty-desk/core/options'
-import type { ChainExpiration } from '@tasty-desk/core/types'
+import type { ChainExpiration, OptionChain, VolSurface } from '@tasty-desk/core/types'
 import { moveText } from './chain'
 import { dateWords } from './legWords'
 import type { VolViewId } from './state'
@@ -46,6 +46,19 @@ export function missingSlice(chosen: Named, shown: Named, today: string): { chos
   if (expirationKey(chosen) === expirationKey(shown)) return undefined
   const name = (e: Named) => [volDate(e.date, today), ...(chosen.root !== shown.root ? [e.root, e.settlement] : [])].filter(Boolean).join(' ')
   return { chosen: name(chosen), nearest: name(shown) }
+}
+
+/**
+ * Where the views open while nobody has picked an expiration: on the one they
+ * would start at if the surface has it, else on the nearest it has. A picked
+ * one is never changed: the views then say what they lack.
+ */
+export function volExpiration(chain: OptionChain, surface: Pick<VolSurface, 'expiries'> | null | undefined, start: ChainExpiration): ChainExpiration {
+  const has = new Set(surface?.expiries.map((e) => expirationKey(e)))
+  const key = expirationKey(start)
+  if (!has.size || has.has(key)) return start
+  const away = (e: ChainExpiration) => Math.abs(Date.parse(e.date) - Date.parse(start.date))
+  return chain.expirations.filter((e) => e.strikes.length && has.has(expirationKey(e))).reduce<ChainExpiration | undefined>((a, b) => (a && away(a) <= away(b) ? a : b), undefined) ?? start
 }
 
 const pc = (v: number | undefined) => (v === undefined ? '–' : `${(v * 100).toFixed(1)}%`)

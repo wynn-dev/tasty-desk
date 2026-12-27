@@ -17,7 +17,7 @@ const permissions = vi.hoisted(() => ({ now: ['modify'], readOnly: false }))
 
 // Render the screen with a paired device, synchronous snapshots and plain swipe controls.
 vi.mock('one', () => ({ One: {} }))
-vi.mock('one/ios', () => ({ iOS: { ContentUnavailableView: () => null, Gauge: () => null, Picker: () => null, Text: () => null } }))
+vi.mock('one/ios', () => ({ iOS: { Image: () => null, ContentUnavailableView: () => null, Gauge: () => null, Picker: () => null, Text: () => null } }))
 vi.mock('one/ui', () => ({
   Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' },
   Scroll: ({ children }: { children: ReactNode }) => children,

@@ -27,3 +27,7 @@ it('changes and cancels match an order only in the account that is being reviewe
   expect(approvalQuote(change, [other, { ...other, accountNumber: change.accountNumber }])).toEqual({ symbol: 'AAPL', level: 100 })
   expect(approvalQuote(intentOf({ operation: 'cancel', targetOrderId: '51' }), [other])).toBeUndefined()
 })
+
+it('an incomplete bracket cannot prevent the server review from being shown', () => {
+  expect(approvalQuote(intentOf({ operation: 'bracket', request: { orders: [] } }), [])).toBeUndefined()
+})

@@ -12,7 +12,13 @@ export function approvalQuote(intent: OrderIntent | undefined, orders: readonly 
     (intent.targetOrderId ? o.id === intent.targetOrderId : !!intent.targetComplexOrderId && o.complexOrderId === intent.targetComplexOrderId))
   if (editing && !original) return
   if (!original && !intent.request) return
-  const legs = original ? original.legs : partsOf(intent).order.legs
+  let legs
+  try {
+    legs = original ? original.legs : partsOf(intent).order.legs
+  } catch {
+    // An incomplete request cannot supply a chart. The review still has its own lines.
+    return
+  }
   const first = legs[0]?.symbol
   if (!first) return
   if (legs.length > 1) {

@@ -1,22 +1,23 @@
 // What became of an order, a change or a cancel whose own screen is not up any
 // more: told on whichever screen is, until it was seen (lib/answers.ts). After a
 // restart that is every send still saved without a result that was seen
-// (lib/sent.ts).
+// (lib/sent.ts). Each names its own order and account, whatever is on the screen.
 import type { OrderIntent } from '@tasty-desk/core/types'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { answerSeen, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
 import { brackets, dismissLost, type SentBracket } from '../lib/brackets'
 import { conn } from '../lib/conn'
-import { intents, untold, type Untold } from '../lib/intents'
+import { everyOrder } from '../lib/data'
+import { intents, outcomeOf, untold, type Untold } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { noRecord, ticketPhase } from '../lib/orders'
+import { noRecord, recheck, ticketPhase } from '../lib/orders'
 import { orderSheet } from '../lib/orderSheet'
 import { noteTold, sent, sentTo } from '../lib/sent'
+import { showOrder } from '../lib/state'
 import { useStore } from '../lib/store'
-import { pt } from '../lib/textScale'
 import { cancelHeadline, changeHeadline, describeIntent, describeSummary, plainWords } from '../lib/ticket'
 import { sentWords, UnansweredOutcome } from './IntentNotice'
-import { IntentOutcome } from './IntentView'
+import { NoticeStrip } from './NoticeStrip'
 
 function useAnswers(): Answer[] {
   const list = useStore(unseen)
@@ -45,69 +46,89 @@ function useBrackets(): SentBracket[] {
   return sentTo(list, serverId, env)
 }
 
-/** How many the two below show. */
-export function useTold(): number {
-  const answers = useAnswers().length + useUntold().length
-  return useBrackets().reduce((n, b) => n + b.lost.length, answers)
+export interface Notice {
+  key: string
+  node: ReactNode
 }
 
-export const Answers = () => (
-  <>
-    {useAnswers().map((a) => (
-      <AnswerStrip key={a.intent.id} answer={a} />
-    ))}
-    {useUntold().map(({ sent: a, intent: i, state }) => (
-      <Strip key={a.id} words={i ? `${asked(i)} · account ${tail(i.accountNumber)}` : sentWords(a)} onClose={() => noteTold(a.id, state)}>
-        {i ? <IntentOutcome intent={i} /> : <UnansweredOutcome sent={a} />}
-      </Strip>
-    ))}
-  </>
-)
+/** Results of what was sent, the newest first. */
+export function useResults(): Notice[] {
+  const answers = useAnswers().map((a) => ({ key: a.intent.id, node: <AnswerStrip answer={a} /> }))
+  const old = useUntold().map(({ sent: a, intent: i, state }) => ({
+    key: a.id,
+    node: i ? (
+      <Result intent={i} title={asked(i)} onClose={() => noteTold(a.id, state)} />
+    ) : (
+      <NoticeStrip sign={a.notSent ? 'bad' : 'wait'} title={commas(sentWords(a))} onClose={() => noteTold(a.id, state)} testID="answer">
+        <UnansweredOutcome sent={a} />
+      </NoticeStrip>
+    )
+  }))
+  return [...answers.reverse(), ...old.reverse()]
+}
 
 /** The exits this phone's brackets lost at this server, until dismissed. Also offline: it is what was last known. */
-export function LostExits() {
-  return (
-    <>
-      {useBrackets().flatMap((b) =>
-        b.lost.map((x) => (
-          <div key={`${b.id}/${x.exit}`} className="banner bannerErr" style={{ flex: 'none', padding: '4px 0 4px 12px' }} role="alert" data-testid="lost-exit">
-            <span style={{ flex: 1, minWidth: 0 }}>{x.text}</span>
-            <button type="button" className="iconBtn" style={{ width: 44, minHeight: 44, flex: 'none' }} onClick={() => dismissLost(b.id, x)} aria-label="Dismiss" data-testid="lost-exit-close">
-              ✕
-            </button>
-          </div>
-        ))
-      )}
-    </>
+export function useLostExits(): Notice[] {
+  return useBrackets().flatMap((b) =>
+    b.lost.map((x) => {
+      // "No stop loss is working for bracket #1000 (MSFT, …0001). Ended: …"
+      const [, title, why] = /^(.*?\([^)]*\)[^.:]*)[.:]\s*(.*)$/s.exec(x.text) ?? [, x.text, '']
+      return {
+        key: `${b.id}/${x.exit}`,
+        node: (
+          <NoticeStrip sign="lost" title={title!} onClose={() => dismissLost(b.id, x)} testID="lost-exit">
+            {why ? <span className="noticeMore">{why}</span> : null}
+          </NoticeStrip>
+        )
+      }
+    })
   )
 }
+
+const commas = (words: string) => words.replaceAll(' · ', ', ')
 
 function AnswerStrip({ answer: a }: { answer: Answer }) {
   const id = a.intent.id
   const i = useStore(intents, (l) => l.find((x) => x.id === id)) ?? a.intent
+  const title = a.words.split(' · account ')[0]
+  if (!a.notSent) return <Result intent={i} title={title} onClose={() => answerSeen(id)} />
   return (
-    <Strip words={a.words} onClose={() => answerSeen(id)}>
-      {a.notSent ? (
-        <span className="down" style={{ fontSize: pt(12.5), fontWeight: 600 }}>
-          Not sent · {plainWords(a.notSent)}
-        </span>
-      ) : (
-        <IntentOutcome intent={i} />
-      )}
-    </Strip>
+    <NoticeStrip sign="bad" title={commas(title)} onClose={() => answerSeen(id)} testID="answer">
+      <span className="noticeMore">
+        <span className="down">{`Not sent: ${plainWords(a.notSent).replace(/\.$/, '')}`}</span>
+        {`, account ${tail(i.accountNumber)}`}
+      </span>
+    </NoticeStrip>
   )
 }
 
-function Strip({ words, onClose, children }: { words: string; onClose: () => void; children: ReactNode }) {
+/** Followed through every later change of its order. */
+function Result({ intent: i, title, onClose }: { intent: OrderIntent; title: string; onClose: () => void }) {
+  const orders = useStore(everyOrder)
+  const known = useStore(intents)
+  const [failed, setFailed] = useState<string | undefined>()
+  const o = outcomeOf(i, { orders, intents: known })
+  const id = i.broker?.orderId ?? i.targetOrderId
   return (
-    <div className="banner" style={{ flex: 'none', padding: '4px 0 4px 12px' }} data-testid="answer">
-      <div className="col" style={{ flex: 1, gap: 2, minWidth: 0 }}>
-        <span style={{ fontSize: pt(12) }}>{words}</span>
-        {children}
-      </div>
-      <button type="button" className="iconBtn" style={{ width: 44, minHeight: 44, flex: 'none' }} onClick={onClose} aria-label="Close" data-testid="answer-close">
-        ✕
-      </button>
-    </div>
+    <NoticeStrip sign={o.tone} title={commas(title)} onOpen={id ? () => showOrder({ account: i.accountNumber, id }) : undefined} onClose={onClose} testID="answer">
+      <span className="noticeMore">
+        <span className={o.tone === 'ok' ? 'up' : o.tone === 'bad' ? 'down' : 'accent'}>{commas(o.text).replace(/\.$/, '')}</span>
+        {`, account ${tail(i.accountNumber)}`}
+      </span>
+      {i.outcome === 'unknown' && !i.gone ? (
+        <button
+          type="button"
+          className="noticeAct"
+          onClick={() => {
+            setFailed(undefined)
+            void recheck(i).catch((e: Error) => setFailed(plainWords(e.message)))
+          }}
+          data-testid="answer-check"
+        >
+          Check now
+        </button>
+      ) : null}
+      {failed ? <span className="noticeMore down">{failed}</span> : null}
+    </NoticeStrip>
   )
 }

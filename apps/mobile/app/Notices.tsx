@@ -1,80 +1,109 @@
 // What belongs on every screen: a refused connection, a pairing link that was
-// not used, an exit a bracket lost, and what became of an order whose ticket is
-// gone from the screen. They float above the bar, over a full screen chart too,
-// and never push anything. None about an order leaves by itself.
+// not used, an exit a bracket lost, what became of an order whose ticket is
+// gone from the screen, a price alert that was reached. They float above the
+// bar, over a full screen chart too, and never push anything. None about an
+// order leaves by itself.
+import type { PriceAlert } from '@tasty-desk/core/types'
+import { useEffect, useState } from 'react'
+import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
 import { conn } from '../lib/conn'
 import { noticesMost } from '../lib/layout'
+import { ticketOpen } from '../lib/nav'
 import { opened } from '../lib/openedLink'
+import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
-import { Answers, LostExits, useTold } from './Answers'
+import { useLostExits, useResults, type Notice } from './Answers'
+import { NoticeStrip } from './NoticeStrip'
 import { barInsets } from './Page'
 import { windowShape } from './reserve'
+import { useTicketBeside } from './TicketPlace'
+import { useDark } from './theme'
 
-export const useNotices = () => {
+/** How many stand in view before the rest is asked for. */
+const FEW = 2
+const ALERT_MS = 6000
+
+/** The most important first, so that those in view are never the lesser ones. */
+function useNotices(): Notice[] {
   const failed = useStore(conn, (c) => c.state === 'failed')
   const link = useStore(opened, (o) => !!o && 'unused' in o)
-  return useTold() + Number(failed) + Number(link)
+  const [newest, ...older] = useResults()
+  const lost = useLostExits()
+  const alerts = useStore(reachedAlerts)
+  return [
+    ...(failed ? [{ key: 'refused', node: <Refused /> }] : []),
+    // it answers what was just done
+    ...(newest ? [newest] : []),
+    ...lost,
+    ...older,
+    ...(link ? [{ key: 'link', node: <UnusedLink /> }] : []),
+    ...alerts.map((a) => ({ key: `alert-${a.id}`, node: <Reached alert={a} /> }))
+  ]
 }
 
-/** Over the screens, clear of the system's bars. */
+/** Over the screens: above the bar, or at the top while a ticket's sheet has the bottom. */
 export function FloatingNotices() {
+  const list = useNotices()
   const bars = useStore(barInsets)
   const shape = useStore(windowShape)
-  if (!useNotices()) return null
-  const room = (shape?.width ?? 402) - bars.left - bars.right - 16
+  const beside = useTicketBeside()
+  const sheet = useStore(ticketOpen) && !beside
+  const dark = useDark()
+  const [all, setAll] = useState(false)
+  const many = list.length > FEW
+  useEffect(() => {
+    if (!many) setAll(false)
+  }, [many])
+  if (!list.length || !shape) return null
+  const room = shape.width - bars.left - bars.right - 16
   return (
-    <div className="notices" style={{ position: 'absolute', left: bars.left + 8, bottom: bars.bottom + 8, width: Math.min(room, 440) }}>
-      <Notices most={noticesMost(shape?.height ?? 678)} />
-    </div>
-  )
-}
-
-/** `most`: they scroll from there. */
-export function Notices({ most }: { most: number }) {
-  const count = useNotices()
-  if (!count) return null
-  return (
-    <div className="col" style={{ flex: 'none' }} data-testid="notices">
-      {/* so that nobody takes the ones in view for all there are */}
-      {count > 1 ? (
-        <span className="lbl" style={{ flex: 'none', padding: '8px 14px 4px' }} data-testid="notices-count">
-          {count} notices
-        </span>
+    <div
+      className={dark ? 'td bare notices' : 'td td-light bare notices'}
+      style={{ left: bars.left + 8, ...(sheet ? { top: bars.top + 8 } : { bottom: bars.bottom + 8 }), width: Math.min(room, 440) }}
+      data-testid="notices"
+    >
+      {many ? (
+        <button type="button" className="noticesMore" onClick={() => setAll(!all)} data-testid="notices-count">
+          {all ? 'Show fewer' : `${list.length - FEW} more`}
+        </button>
       ) : null}
-      <div className="col scroll" style={{ flex: 'none', maxHeight: most }} data-testid="notices-list">
-        <FailedBanner />
-        <UnusedLink />
-        {/* first, as it answers what was just done: not below any number of older notices */}
-        <Answers />
-        <LostExits />
+      <div className="noticesList" style={{ maxHeight: noticesMost(shape.height) }} data-testid="notices-list">
+        {(all ? list : list.slice(0, FEW)).map((n) => (
+          <div key={n.key}>{n.node}</div>
+        ))}
       </div>
     </div>
   )
 }
 
-function FailedBanner() {
+function Refused() {
   const c = useStore(conn)
-  if (c.state !== 'failed') return null
   return (
-    <div className="banner bannerErr" style={{ flex: 'none' }} data-testid="refused-banner">
-      {c.closeCode === 4403 ? 'This iPhone was revoked on the server. Unpair in Settings and pair again.' : c.error ?? 'The server refused this iPhone.'}
-    </div>
+    <NoticeStrip sign="bad" title={c.closeCode === 4403 ? 'This iPhone was removed from the server' : 'The server refused this iPhone'} testID="refused-banner">
+      <span className="noticeMore">{c.closeCode === 4403 ? 'Unpair in Settings and pair again.' : c.error}</span>
+    </NoticeStrip>
   )
 }
 
 /** A pairing link was opened while this iPhone is paired (lib/openedLink.ts): it changed nothing, and nothing of it is kept. */
 function UnusedLink() {
-  const told = useStore(opened, (o) => !!o && 'unused' in o)
   const server = useStore(conn, (c) => c.pairing?.serverName ?? c.pairing?.url)
-  if (!told) return null
   return (
-    <div className="banner bannerWarn" style={{ flex: 'none', padding: '4px 0 4px 12px' }} role="alert" data-testid="link-unused">
-      <span style={{ flex: 1, minWidth: 0 }}>
-        {`A pairing link was opened, but this iPhone is already paired with ${server ?? 'a server'}. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.`}
-      </span>
-      <button type="button" className="iconBtn" style={{ width: 44, minHeight: 44, flex: 'none' }} onClick={() => opened.set(null)} aria-label="Dismiss" data-testid="link-unused-close">
-        ✕
-      </button>
-    </div>
+    <NoticeStrip sign="wait" title="The pairing link was not used" onClose={() => opened.set(null)} testID="link-unused">
+      <span className="noticeMore">{`This iPhone is already paired with ${server ?? 'a server'}. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.`}</span>
+    </NoticeStrip>
   )
+}
+
+/** The only one that leaves by itself: the chart and the list keep saying it. */
+function Reached({ alert: a }: { alert: PriceAlert }) {
+  useEffect(() => {
+    const t = setTimeout(() => seenAlert(a.id), ALERT_MS)
+    return () => clearTimeout(t)
+  }, [a.id])
+  const open = () => {
+    selectSymbol({ symbol: a.symbol, instrumentType: a.instrumentType, streamerSymbol: a.streamerSymbol }, 'chart')
+    seenAlert(a.id)
+  }
+  return <NoticeStrip sign="alert" title={reachedWords(a)} onOpen={open} onClose={() => seenAlert(a.id)} testID="alert-reached" />
 }

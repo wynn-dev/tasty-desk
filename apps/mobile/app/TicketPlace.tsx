@@ -2,11 +2,10 @@
 // goes on and can still be moved, or a panel beside it where the window is wide
 // enough. The same ticket: what was typed stays through a fold.
 import * as UI from 'one/ui'
-import { chooseLayout, clearIn, noticesMost, panesIn } from '../lib/layout'
+import { chooseLayout, clearIn, panesIn } from '../lib/layout'
 import { closeTicket, ticketOpen } from '../lib/nav'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
-import { Notices } from './Notices'
 import { barInsets } from './Page'
 import { windowShape } from './reserve'
 import { SheetBody } from './SheetBody'
@@ -27,14 +26,11 @@ export function TicketPlace() {
 
 /** Not modal: the chart behind it takes every touch the sheet does not. */
 function TicketSheet({ open }: { open: boolean }) {
-  const shape = useStore(windowShape)
   return (
     <UI.Sheet.Root open={open} modal={false} snapPoints={[0.5, 1]} defaultSnapPoint={0.5} onOpenChange={(o) => !o && closeTicket()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <SheetBody tall open={open} testID="ticket-sheet" style={{ flex: 1, minHeight: 0, paddingTop: 16, '--below': '0px' }}>
-            {/* the ones over the screens lie under this sheet */}
-            <Notices most={noticesMost(shape?.height ?? 678)} />
             <Ticket />
           </SheetBody>
         </UI.Sheet.Popup>

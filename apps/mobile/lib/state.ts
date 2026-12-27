@@ -3,7 +3,7 @@
 import { DEFAULT_CHAIN_COLUMNS, type ChainColumnId } from '@tasty-desk/core/options'
 import type { Instrument } from '@tasty-desk/core/types'
 import { PANES, type PaneSizes } from './layout'
-import { knownTab, type Tab } from './nav'
+import { knownTab, orderToShow, type Tab } from './nav'
 import { readJson, writeJson } from './persist'
 import { createStore } from './store'
 import { emptyDraft, type TicketDraft } from './ticket'
@@ -81,6 +81,12 @@ ui.subscribe(() => {
 
 export function selectSymbol(symbol: Instrument, tab?: Tab) {
   ui.set((s) => ({ ...s, symbol, contract: undefined, tab: tab ?? s.tab }))
+}
+
+/** Portfolio with that order in view: what a notice about it opens. */
+export function showOrder(order: { account: string; id: string }) {
+  orderToShow.set(order)
+  ui.set((s) => ({ ...s, tab: 'portfolio', portfolio: 'orders', chartFullscreen: false }))
 }
 
 /** The staged order (ticket). Kept across layouts; not persisted across launches. */

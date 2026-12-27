@@ -98,6 +98,14 @@ export interface ChartCallbacks {
   onStateChange?(): void
 }
 
+/** Space covered by floating controls, in the same units as resize(). */
+export interface ChartInsets {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
 export interface ChartOptions extends ChartCallbacks {
   theme?: ChartTheme
   /** "1s".."1M"; bars are supplied by the app at this interval. */
@@ -111,6 +119,9 @@ export interface ChartOptions extends ChartCallbacks {
   /** Override price decimals. */
   priceDecimals?: number
   showVolume?: boolean
+  /** Paint faint volume behind the price series without reserving a band. */
+  volumeOverlay?: boolean
+  insets?: Partial<ChartInsets>
   sessionShading?: boolean
   magnet?: MagnetMode
   showLastPrice?: boolean

@@ -207,6 +207,10 @@ export class SkiaPainter implements Painter {
     this.c.clipRect(this.D.XYWHRect(x, y, w, h), this.D.ClipOp.Intersect, false)
   }
 
+  clipOutRect(x: number, y: number, w: number, h: number): void {
+    this.c.clipRect(this.D.XYWHRect(x, y, w, h), this.D.ClipOp.Difference, false)
+  }
+
   setFillColor(color: string): void {
     this.st.fill = color
     this.st.gradientKey = ''

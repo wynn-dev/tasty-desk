@@ -144,9 +144,10 @@ function Quote({ inst, trouble, room }: { inst: Instrument; trouble?: string; ro
   const title = trouble ? `${name} ${last.text}` : name
   const fit = barFit({ name: title, price: trouble ? '' : `${last.widest} ${percent.widest}`, tag: tag && envLabel(tag), room: room > 0 ? room : Infinity, text })
   const free = room - fit.width
+  const said = [name, last.text, trouble ?? percent.text, tag && envLabel(tag)].filter(Boolean).join(', ')
   const sign = tag ? <EnvTag env={tag} testID="bar-env" /> : null
   return (
-    <button type="button" className="barSymbol" onClick={() => barSheet.set('find')} aria-label={`${name}. Change symbol`} data-testid="symbol-strip">
+    <button type="button" className="barSymbol" onClick={() => barSheet.set('find')} aria-label={`${said}. Change symbol`} data-testid="symbol-strip">
       <span className="barLines">
         <span className="barTop">
           <span className="barName" style={{ fontSize: fit.name }}>

@@ -1,5 +1,3 @@
-// Create, rename and delete watchlists: a row of actions under the list names
-// in Edit, and their sheets. Each is one edit of the synced lists (lib/lists.ts).
 import type { Watchlist } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useState } from 'react'
@@ -14,27 +12,39 @@ const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
 /** The sheet that is open, on the list it was opened for. */
 export type ListSheetOf = { kind: 'new' } | { kind: 'rename' | 'delete'; list: Watchlist }
 
-/** `onRows`: back to the rows, while they are not being edited. */
-export function ManageLists({ current, onOpen, onRows }: { current?: Watchlist; onOpen: (sheet: ListSheetOf) => void; onRows?: () => void }) {
-  return (
-    <div className="row bar" style={{ gap: 6, flex: 'none', flexWrap: 'wrap', padding: '6px 10px', borderBottom: '1px solid var(--line)' }}>
-      <button type="button" className="btn btnSm" data-testid="list-new" onClick={() => onOpen({ kind: 'new' })}>
-        New list
-      </button>
-      <button type="button" className="btn btnSm" data-testid="list-rename" disabled={!current} onClick={() => current && onOpen({ kind: 'rename', list: current })}>
-        Rename
-      </button>
-      {onRows ? (
-        <button type="button" className="btn btnSm" data-testid="watch-edit-rows" onClick={onRows}>
-          Edit rows
-        </button>
-      ) : null}
-      <span className="grow" />
-      <button type="button" className="btn btnSm btnDanger" data-testid="list-delete" disabled={!current} onClick={() => current && onOpen({ kind: 'delete', list: current })}>
-        Delete list
-      </button>
-    </div>
-  )
+/** A native toolbar menu. The Duo rail only shows system text in the title. */
+export function listMenu(lists: Watchlist[], current: Watchlist | undefined, locked: boolean, open: (s: ListSheetOf) => void, stop: () => void) {
+  return {
+    type: 'menu' as const,
+    label: 'Watchlists',
+    identifier: 'list-menu',
+    icon: { type: 'sfSymbol' as const, name: 'chevron.down' as const },
+    menu: {
+      title: current?.name ?? 'Lists',
+      items: [
+        ...lists.map(({ name }) => ({
+          type: 'action' as const,
+          label: name,
+          state: name === current?.name ? 'on' : 'off',
+          onClick: () => {
+            stop()
+            follow(name)
+            haptic.select()
+          }
+        })),
+        {
+          type: 'submenu' as const,
+          label: '',
+          inline: true,
+          items: [
+            { type: 'action' as const, label: 'New list', disabled: locked, onClick: () => open({ kind: 'new' }) },
+            { type: 'action' as const, label: 'Rename', disabled: locked || !current, onClick: () => current && open({ kind: 'rename', list: current }) },
+            { type: 'action' as const, label: 'Delete', destructive: true, disabled: locked || !current, onClick: () => current && open({ kind: 'delete', list: current }) }
+          ]
+        }
+      ]
+    }
+  }
 }
 
 export function ListSheet({ sheet, lists, onClose }: { sheet: ListSheetOf | null; lists: Watchlist[]; onClose: () => void }) {
@@ -72,11 +82,12 @@ function NameSheet({ lists, from, onClose }: { lists: Watchlist[]; from?: string
     const why = listNameError(lists, to, from)
     if (why) return setError(why)
     void run(async () => {
+      const before = ui.get().watchlist
       const saved = from === undefined ? createList(to) : renameList(from, to)
       // the list is shown under its new name at once: stay on it
       follow(to)
       await saved.catch((e: unknown) => {
-        if (from !== undefined) follow(from)
+        if (ui.get().watchlist === to) follow(before)
         throw e
       })
     })

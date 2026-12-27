@@ -324,9 +324,6 @@
 .tkIn2 > .tkSize {
   width: 49%;
 }
-.tkFirst > .tkField:first-child {
-  width: 100%;
-}
 .tkField {
   position: relative;
   box-sizing: border-box;
@@ -334,6 +331,19 @@
   height: calc(80px * var(--fs));
   border-radius: 18px;
   background-color: var(--quiet);
+}
+/* with a line to itself, what stands under a price stands at the end of its label's line */
+.tkFirst > .tkField:first-child {
+  width: 100%;
+  height: calc(58px * var(--fs));
+}
+.tkFirst > .tkField:first-child .tkInput {
+  padding-top: calc(20px * var(--fs));
+}
+.tkFirst > .tkField:first-child .tkFoot {
+  bottom: auto;
+  top: calc(8px * var(--fs));
+  justify-content: flex-end;
 }
 .tkInput,
 .tkValue {

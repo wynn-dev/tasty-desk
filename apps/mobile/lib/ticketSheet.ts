@@ -41,5 +41,19 @@ export function ticketHeights(w: LayoutInput, needs: number, keyboard: number): 
   return { stops, height: room, spare: spare + w.insets.bottom, tight: needs > room }
 }
 
+/** One line of what scrolls, from the top of it all. */
+export interface TicketRow {
+  top: number
+  height: number
+  /** the order's price: better cut than not there */
+  keep?: boolean
+}
+
+/** Where Review is held at the foot, as much of the `view` over it stays empty as leaves no half a row there. */
+export function cutOff(rows: readonly TicketRow[], view: number): number {
+  const line = Math.min(view, ...rows.filter((r) => r.top < view - 1 && r.top + r.height > view + 1).map((r) => r.top))
+  return rows.some((r) => r.keep && r.top + r.height > line) ? 0 : Math.ceil(view - line)
+}
+
 /** How much of the window's height the sheet covers where it opens; 0 while there is none. A chart keeps its prices above it. */
 export const ticketCovers = createStore(0)

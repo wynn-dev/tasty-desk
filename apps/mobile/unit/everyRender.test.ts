@@ -13,6 +13,6 @@ it('sets a state after every render only when it changed', () => {
     [...readFileSync(join(app, f), 'utf8').matchAll(/^( *)use(?:Layout)?Effect\(\(\) => \{\n((?:(?!\n\1\}).)*\n)\1\}\)$/gms)].map((m) => ({ f, sets: m[2].split('\n').filter((l) => /^ {4}\S.*?\bset[A-Z]\w*\(|^ {4}set[A-Z]/.test(l)) }))
   )
   const measured = effects.filter((e) => e.sets.length)
-  expect(measured.map((e) => e.f).sort()).toEqual(['Ticket.tsx', 'size.ts'])
+  expect(measured.map((e) => e.f).sort()).toEqual(['Ticket.tsx', 'Ticket.tsx', 'size.ts'])
   for (const { f, sets } of measured) for (const line of sets) expect(line, f).toMatch(/^ *if \(.*(!==|Math\.abs).*\) set/)
 })

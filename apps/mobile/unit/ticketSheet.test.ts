@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { sheetRoom } from '../lib/layout'
 import { figuresHeight, GAP, graphHeight, PLOT, riskIn } from '../lib/riskFit'
 import { BAR_MAX, barText } from '../lib/textScale'
-import { EDGE, ticketHeights, ticketRoom } from '../lib/ticketSheet'
+import { cutOff, EDGE, ticketHeights, ticketRoom } from '../lib/ticketSheet'
 import { DUO_POSES } from '../lib/testing'
 
 const { closed, iphone, iphoneSide } = DUO_POSES
@@ -25,6 +25,15 @@ describe('how tall the ticket is', () => {
       // above the keyboard Review stands at the foot of the sheet
       expect(ticketHeights(w, 330, 291).spare).toBe(0)
     }
+  })
+
+  it('has no half row over a Review that is held at the foot either', () => {
+    const rows = [{ top: 0, height: 44 }, { top: 54, height: 80, keep: true }, { top: 54, height: 90 }, { top: 154, height: 44 }]
+    expect(cutOff(rows, 170)).toBe(16)
+    expect(cutOff(rows, 198)).toBe(0) // whole
+    expect(cutOff(rows, 150)).toBe(0) // between two
+    expect(cutOff(rows, 100)).toBe(0) // the price stays, cut or not
+    expect(cutOff(rows, 140)).toBe(0) // also when only the higher one beside it is cut
   })
 
   it('has one height where a second is as good as the same', () => {

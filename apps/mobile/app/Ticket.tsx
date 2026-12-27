@@ -27,6 +27,7 @@ import { useQuoteSubs, useTicks } from '../lib/subs'
 import { barText, useTextScale } from '../lib/textScale'
 import { plainWords, type TicketDraft } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
+import { cutOff, type TicketRow } from '../lib/ticketSheet'
 import { saysInTicket, viewOf } from '../lib/ticketView'
 import { EnvTag } from './bits'
 import { Glyph } from './Glyph'
@@ -119,6 +120,14 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
     if (headH && partH && open) onNeeds?.(needs)
   }, [needs, headH, partH, open, onNeeds])
 
+  // no half row looks out over a Review that is held at the foot
+  const [cut, setCut] = useState(0)
+  useLayoutEffect(() => {
+    const b = body.current
+    const now = b && held && !keys ? cutOff(rowsOf(b), b.getBoundingClientRect().height + cut) : 0
+    if (Math.abs(now - cut) > 1) setCut(now)
+  })
+
   // what follows the fields goes on under the home indicator; what is held ends above it
   const end = <div style={{ height: covered, flex: 'none' }} />
   const bottom = (
@@ -153,10 +162,24 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
         ) : null}
         {held ? null : end}
       </div>
+      {held && cut ? <div style={{ height: cut, flex: 'none' }} /> : null}
       {view === 'form' && held ? bottom : null}
       {held ? end : null}
     </div>
   )
+}
+
+/** The lines of the form: those of a block of several each for itself. */
+function rowsOf(body: HTMLElement): TicketRow[] {
+  const inside = (e: Element) => Array.from((e.children as Iterable<Element> | undefined) ?? []).filter((c) => c.tagName !== '#TEXT')
+  const has = (e: Element, name: string) => String(e.className ?? '').split(' ').includes(name)
+  const parts = inside(body)
+  const from = parts[0]?.getBoundingClientRect().top ?? 0
+  const at = (e: Element, keep?: boolean): TicketRow => {
+    const { top, height } = e.getBoundingClientRect()
+    return { top: top - from, height, keep }
+  }
+  return parts.flatMap(inside).flatMap((e) => (has(e, 'tkFields') ? inside(e).map((c, i) => at(c, !i)) : has(e, 'tkRows') ? inside(e).map((c) => at(c)) : [at(e)]))
 }
 
 /** Asks the server what this order would do. Nothing is sent. */

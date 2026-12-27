@@ -17,7 +17,7 @@ import { usePage } from './reserve'
 import { canScan, scanQr } from './scanQr'
 
 const main = { minHeight: 50, fontSize: pt(17), flex: 'none', padding: '10px 16px', borderRadius: 60 }
-const quiet = { minHeight: 46, flex: '1 1 140px', padding: '8px 10px' }
+const quiet = { minHeight: 46, flex: `1 1 ${pt(140)}`, padding: '8px 10px' }
 
 function Busy() {
   const [show, setShow] = useState(false)
@@ -95,7 +95,8 @@ export function Pairing() {
   }
 
   const read = (scanner: boolean) => attempt(async () => {
-    const value = scanner ? await scanQr() : await One.Clipboard.getString()
+    // A link copied from another app can be a URL without a text representation.
+    const value = scanner ? await scanQr() : (await One.Clipboard.getString()).trim() || await One.Clipboard.getUrl()
     if (scanner && !value) return
     if (!value?.trim()) throw new Error('No link to paste. Copy the link printed by tdsrv pair.')
     reset()

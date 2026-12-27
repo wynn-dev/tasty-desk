@@ -53,6 +53,7 @@ vi.mock('one/ios', () => ({ iOS: {
 vi.mock('../app/TicketRisk', () => ({ TicketRisk: () => null }))
 vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
+vi.mock('../lib/held', () => ({ useHeld: () => undefined, closeHeld() {} }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
 vi.mock('../lib/device', () => ({ biometry: () => ({ name: 'Face ID', state: 'ready' }), authenticate: async () => 'ok' }))
 const finger = vi.hoisted(() => ({ down: 0 }))

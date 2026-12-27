@@ -12,6 +12,7 @@ import { afterOrder, holdingWords, isClosing, legNames, rewardFor1, unitName } f
 import { exactPx, money, pnl, px } from '../lib/format'
 import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
 import { haptic } from '../lib/haptics'
+import { closeHeld, useHeld } from '../lib/held'
 import { tradable } from '../lib/openContract'
 import { tail } from '../lib/orderFlow'
 import { editTicket, selectTicketAccount } from '../lib/orders'
@@ -71,6 +72,7 @@ export function TicketForm({ draft: d, first, risk, riskBox, onTyping, after, fo
   return (
     <>
       <div ref={first} className="tkPart">
+        <HeldRow />
         {spread ? <Spread draft={d} onTyping={onTyping} /> : <Single draft={d} onTyping={onTyping} />}
         <DurationRow draft={d} />
         {spread && risk.figures ? <TicketRisk draft={d} plot={risk.plot} box={riskBox} /> : null}
@@ -90,6 +92,36 @@ export function TicketForm({ draft: d, first, risk, riskBox, onTyping, after, fo
 
 /** From this text size on, side by side is too narrow. */
 const LARGE = 1.3
+
+/** What is held of it, and one tap that fills in the order for all of it. As high whatever it says. */
+function HeldRow() {
+  const held = useHeld()
+  if (!held) return null
+  return (
+    <div className="tkHeld">
+      <span className="tkHeldQty" data-testid="ticket-held">
+        {held.words}
+      </span>
+      {held.close ? (
+        <button
+          type="button"
+          className="tkHeldClose"
+          data-testid="ticket-close-held"
+          onClick={() => {
+            haptic.select()
+            closeHeld()
+          }}
+        >
+          {held.close}
+        </button>
+      ) : held.says ? (
+        <span className="tkNote" data-testid="ticket-held-says">
+          {held.says}
+        </span>
+      ) : null}
+    </div>
+  )
+}
 
 // ------------------------------------------------------------------ one instrument
 

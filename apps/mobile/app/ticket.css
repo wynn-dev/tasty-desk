@@ -169,6 +169,34 @@
   padding: 8px var(--edge-r) 12px var(--edge-l);
 }
 
+/* what is held already, and the order that ends it */
+.tkHeld {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 12px;
+  min-height: 44px;
+}
+.tkHeldQty {
+  color: var(--text-strong);
+  font-size: calc(16px * var(--fs));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tkHeldClose {
+  flex: none;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 22px;
+  background-color: var(--quiet);
+  color: var(--text-strong);
+  font-size: calc(16px * var(--fs));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 /* side and size, each a share of the line that no number in it can change */
 .tkTop {
   display: flex;

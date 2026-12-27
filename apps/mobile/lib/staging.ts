@@ -7,7 +7,7 @@ import { atPrice, withMid, type NetPrice } from './pricing'
 import { firstDraft, isNobodys } from './startDraft'
 import { ticket, ui } from './state'
 import { createStore } from './store'
-import { draftOf, stageLeg, typePrice, type TicketDraft, type TicketLeg } from './ticket'
+import { closingAll, draftOf, stageLeg, typePrice, type TicketDraft, type TicketLeg } from './ticket'
 import type { Instrument } from '@tasty-desk/core/types'
 
 const underlying = (l: Pick<TicketLeg, 'instrument'>) => underlyingSymbol(l.instrument.symbol)
@@ -72,6 +72,9 @@ export const startOrder = (instrument: Instrument, side: 'buy' | 'sell', price?:
     if (price === undefined) return d.legs.length === 1 && d.legs[0].instrument.symbol === instrument.symbol && d.legs[0].side === side && !isNobodys() ? d : next
     return typePrice(next, 'limit', '', price)
   }, true)
+
+/** The order in the ticket becomes the one that ends this position: the other way, for all of `held`. */
+export const stageClose = (instrument: Instrument, held: number) => stage((d) => closingAll(d, instrument, held), false)
 
 /** What the ticket starts with for the symbol on the chart, in place of an order for another one, which waits behind it. */
 export const startFollowed = () => stage(() => firstDraft(ui.get().symbol), true)

@@ -38,6 +38,7 @@ vi.mock('one/ios', () => ({ iOS: { Image: 'i' } }))
 vi.mock('../app/TicketRisk', () => ({ TicketRisk: () => null }))
 vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
+vi.mock('../lib/held', () => ({ useHeld: () => undefined, closeHeld() {} }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
 vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, isFresh: () => false, stats: {}, quoteTick: {}, freshTick: {} }))
 vi.mock('../lib/subs', async () => {

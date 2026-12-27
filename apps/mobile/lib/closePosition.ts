@@ -89,7 +89,7 @@ export function touches(o: Pick<Order, 'legs' | 'missingLegs' | 'underlying'>, p
 }
 
 /** Whether an action may be about this symbol: also when what it is about cannot be told. */
-function mayTouch(i: OrderIntent, t: CloseTarget, orders: readonly Order[]): boolean {
+export function mayTouch(i: OrderIntent, t: Pick<Position, 'symbol' | 'underlying'>, orders: readonly Order[]): boolean {
   if (i.operation === 'place' || i.operation === 'bracket') {
     // an agent's request can come without what it would send
     if (!i.request) return true
@@ -105,9 +105,9 @@ function mayTouch(i: OrderIntent, t: CloseTarget, orders: readonly Order[]): boo
 }
 
 /** An order can take this long to be in the account's list after it was accepted. Later, one that is not there has long ended. */
-const ARRIVES_MS = 10 * 60_000
+export const ARRIVES_MS = 10 * 60_000
 
-const arrived = (i: OrderIntent, orders: readonly Order[]) => {
+export const arrived = (i: OrderIntent, orders: readonly Order[]) => {
   const { orderId, complexOrderId } = i.broker ?? {}
   return orders.some((o) => (orderId ? o.id === orderId : !!complexOrderId && o.complexOrderId === complexOrderId))
 }

@@ -188,6 +188,22 @@ function lowest(d: TicketDraft): TicketDraft {
 /** Prices and exits belong to exactly these legs: other legs start without any, as a plain limit order at what is offered. */
 const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, offered: true, stop: undefined, priceEffect: undefined, bracket: undefined, refused: undefined })
 
+/**
+ * The order the other way for all of `held` (signed: negative for short) of this
+ * instrument. It only brings a position down, so it has no exits. One that is on
+ * that side already keeps its price and how long it stands.
+ */
+export function closingAll(d: TicketDraft, instrument: Instrument, held: number): TicketDraft {
+  const side = held < 0 ? 'buy' : 'sell'
+  // legs of its own, as it is written for the account that is shown now (lib/draftAccount.ts)
+  const legs: TicketLeg[] = [{ instrument, side, ratio: 1 }]
+  const [leg] = d.legs
+  const same = d.legs.length === 1 && leg.instrument.symbol === instrument.symbol && leg.side === side
+  const { limit, stop } = d.refused ?? {}
+  const left = same ? { ...d, legs, bracket: undefined, refused: limit === undefined && stop === undefined ? undefined : { limit, stop } } : withLegs(d, legs)
+  return { ...left, quantity: Math.abs(held) }
+}
+
 /** The ticket of an order that was sent, with the terms that order has since a change of it. */
 export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Changed): TicketDraft {
   // each field has the exit that is of its type now: a stop changed to a limit is no stop loss any more

@@ -82,8 +82,10 @@ function Following() {
   // a symbol with neither bars nor a price yet: its ticket would open on nothing
   const priced = useFresh(symbol.streamerSymbol)
   const empty = useLoading() && !priced
+  // Resume is longer than Trade, and larger text needs more
+  const tradeW = Math.max(BAR.trade, Math.ceil(ems(trade.label) * 15 * barText(useTextScale())) + 18)
   const until = useRef(0)
-  until.current = w - BAR.right - (words.readOnly ? 0 : BAR.trade + BAR.gap) - (away ? 0 : BAR.interval)
+  until.current = w - BAR.right - (words.readOnly ? 0 : tradeW + BAR.gap) - (away ? 0 : BAR.interval)
   const gesture = useGesture(
     useMemo(() => {
       const now: { control?: GestureControl; next?: Instrument } = {}
@@ -119,7 +121,7 @@ function Following() {
   const rest = w - BAR.left - BAR.right - BAR.interval - 2 * BAR.gap
   // its lock gives way to the symbol first
   const lock = rest - BAR.readOnly >= 160
-  const end = words.readOnly ? (lock ? BAR.readOnly : BAR.readOnlyWords) : BAR.trade
+  const end = words.readOnly ? (lock ? BAR.readOnly : BAR.readOnlyWords) : tradeW
   return (
     <div ref={(el: HTMLDivElement | null) => {
       box.current = el
@@ -139,7 +141,7 @@ function Following() {
           Read only
         </span>
       ) : (
-        <button type="button" className="barTrade" style={{ width: BAR.trade }} disabled={away || empty} aria-label={trade.says} data-testid="bar-trade" onClick={openTicket}>
+        <button type="button" className="barTrade" style={{ width: tradeW }} disabled={away || empty} aria-label={trade.says} data-testid="bar-trade" onClick={openTicket}>
           {trade.label}
         </button>
       )}

@@ -7,7 +7,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { cover, type OpenSheet } from '../lib/answers'
 import { sheetFills, sheetRoom, sheetSpace } from '../lib/layout'
 import { useStore } from '../lib/store'
-import { inSheets } from '../lib/testing'
+import { auditing, inSheets, layoutOverride } from '../lib/testing'
 import { pt } from '../lib/textScale'
 import { windowShape } from './reserve'
 import { useSize } from './size'
@@ -42,11 +42,15 @@ export function SheetBody({ testID, style, tall, open = true, sheet, children }:
   const keyboard = useKeyboardHeight()
   const clear = shape && h ? sheetSpace(shape, h, keyboard) : { left: 0, right: 0, deep: 0, foot: 0 }
   const fills = shape && sheetFills(shape)
+  // a test reads a forced pose at that pose's width, as a page is (app/reserve.ts): the sheet itself is no wider than the simulator
+  const posed = useStore(layoutOverride)
+  const wide = useStore(auditing) && !!posed
   const pad = typeof style?.padding === 'number' ? style.padding : 0
   const own = fills
     ? {
         height: shape.height,
         maxHeight: 'none',
+        ...(wide ? { width: shape.width, flex: 'none' } : {}),
         paddingLeft: pad + clear.left,
         paddingRight: pad + clear.right,
         ...(tall ? { '--end': `${Math.max(clear.foot, keyboard)}px` } : { overflowY: 'auto' as const, paddingBottom: pad + Math.max(clear.foot, keyboard) })

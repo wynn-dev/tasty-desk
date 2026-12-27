@@ -1,6 +1,6 @@
 import { tickFor } from '@tasty-desk/core/orders'
 import { describe, expect, it } from 'vitest'
-import { commaRefused, fieldText, parsePrice, parseQuantity } from '../lib/priceText'
+import { commaRefused, commaWords, fieldText, parsePrice, parseQuantity } from '../lib/priceText'
 
 const cents = () => 0.01
 const unknown = () => undefined
@@ -58,5 +58,34 @@ describe('typed prices', () => {
 
   it('takes whole quantities only', () => {
     expect(['10', '', '1,5', '1.5', '1,000', '-1', '1e3'].map(parseQuantity)).toEqual([10, 0, 0, 0, 0, 0, 0])
+  })
+})
+
+describe('why a comma was refused', () => {
+  const why = (typed: string, step?: number) => commaWords(typed, parsePrice(typed, () => step), () => step)
+
+  it('says what this instrument takes', () => {
+    for (const [step, line] of [[0.01, 'Max 2 decimals'], [0.05, 'Max 2 decimals'], [0.25, 'Max 2 decimals'], [0.1, 'Max 1 decimal'], [0.5, 'Max 1 decimal'], [1, 'No decimals'], [5, 'No decimals'], [1 / 32, 'Steps of 0.03125'], [0.005, 'Steps of 0.005'], [undefined, '2 decimals for now']] as const)
+      expect(why('1,234', step), String(step)).toBe(line)
+    // a stock: by the step at that price
+    expect(commaWords('1,234', NaN, stock)).toBe('Max 2 decimals')
+  })
+
+  it('can be followed with digits and a comma alone', () => {
+    for (const step of [0.01, 0.05, 0.25, 0.1, 0.5, 1, 1 / 32, 0.005, undefined]) {
+      const line = why('117,531', step)!
+      const most = /^Max (\d)/.exec(line)?.[1] ?? (line === '2 decimals for now' ? 2 : 0)
+      const follows = line.startsWith('Steps of') ? [1, 5, 17].map((n) => String(117 + n * Number(line.slice(9))).replace('.', ',')) : [`117${most ? ',' : ''}${'531'.slice(0, Number(most))}`]
+      for (const t of follows) expect(parsePrice(t, () => step), `${line}: ${t}`).toBe(Number(t.replace(',', '.')))
+    }
+  })
+
+  it('names a second comma, a point beside it, and what is no price', () => {
+    for (const step of [0.01, 1 / 32, undefined]) expect(['1,234,567', '1,234.50', '-1,5', '1,2a'].map((t) => why(t, step))).toEqual(['Only one comma', 'Comma or point', 'Not a price', 'Not a price'])
+  })
+
+  it('says nothing of what is accepted, not typed yet, or refused for something else', () => {
+    for (const t of ['0,65', '12,5', '1,', ',', '', '1234', '1.2.3']) expect(why(t, 0.01), t).toBeUndefined()
+    expect(why('1,085', 0.005)).toBeUndefined()
   })
 })

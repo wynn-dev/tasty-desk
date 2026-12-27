@@ -14,7 +14,7 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
-import { commaRefused, fieldText, parsePrice, USE_POINT } from '../lib/priceText'
+import { commaWords, fieldText, parsePrice } from '../lib/priceText'
 import { changeWords, orderHead } from '../lib/reviewWords'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
@@ -45,7 +45,9 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   // an order does not carry its tick: no stepping until the server has said it
   const inst = order.legs[0] && namedLeg(order.legs[0]) ? order.legs[0] : undefined
   const table = useTicks([inst])
-  const next = parsePrice(text, (p) => inst && tickAt(inst, p, table)) ?? NaN
+  const stepAt = (p: number) => inst && tickAt(inst, p, table)
+  const next = parsePrice(text, stepAt) ?? NaN
+  const refused = commaWords(text, next, stepAt)
   const sending = phase.kind === 'sending'
   const shape = useStore(windowShape)
 
@@ -117,7 +119,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
                           {more}
                         </div>
                       ) : null}
-                      {commaRefused(text, next) ? <span className="tkSaid down">{USE_POINT}</span> : null}
+                      {refused ? <span className="tkSaid down">{refused}</span> : null}
                     </>
                   )}
                 </>

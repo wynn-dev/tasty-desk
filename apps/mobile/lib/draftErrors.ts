@@ -2,12 +2,14 @@
 // field. Only what the field itself can show: a price that is missing is asked
 // for by Review, and everything is checked again there and by the server.
 import { entryOf } from './draftLines'
-import { commaRefused, USE_POINT } from './priceText'
+import { commaWords } from './priceText'
 import { priceIn, type PriceField, type TicketDraft } from './ticket'
+import { tickAt, type TickTable } from './ticks'
 
 export type Mistakes = Partial<Record<PriceField, string>>
 
-export function mistakesIn(d: TicketDraft): Mistakes {
+/** In a render, pass the table the store gave: the words follow the price steps as they are learnt. */
+export function mistakesIn(d: TicketDraft, table?: TickTable): Mistakes {
   const found: Mistakes = {}
   const fields: PriceField[] = [
     ...(d.orderType === 'Limit' || d.orderType === 'Stop Limit' ? (['limit'] as const) : []),
@@ -16,7 +18,7 @@ export function mistakesIn(d: TicketDraft): Mistakes {
   ]
   for (const f of fields) {
     const { value, text } = priceIn(d, f)
-    if (Number.isNaN(value)) found[f] = commaRefused(text, value) ? USE_POINT : 'Not a price'
+    if (Number.isNaN(value)) found[f] = commaWords(text, value, (p) => d.legs[0] && tickAt(d.legs[0].instrument, p, table)) ?? 'Not a price'
   }
   const entry = entryOf(d)
   if (entry === undefined || d.legs.length !== 1 || d.orderType === 'Market') return found

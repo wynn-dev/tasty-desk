@@ -78,7 +78,8 @@ async function type(id: string, text: string) {
   await paste(id, '')
   for (const key of text) await paste(id, byId('input', id).props.value + key)
 }
-const says = (text: string) => JSON.stringify(screen!.toJSON()).includes(text)
+/** The lines on the screen that say why a comma was refused. */
+const refusal = () => JSON.stringify(screen!.toJSON()).match(/Max \d decimals?|No decimals|Steps of [\d.]+|2 decimals for now|Only one comma|Comma or point|Type it again|Not a price/g) ?? []
 
 const AAPL: Ticked = { symbol: 'AAPL', tickSizes: [{ value: 0.0001, threshold: 1 }, { value: 0.01 }] }
 const EURO: Ticked = { symbol: '/6EH7', tickSize: 0.00005 }
@@ -87,6 +88,8 @@ const stage = (symbol: string, instrumentType: string) =>
   ticket.set({ ...emptyDraft(), quantity: 1, orderType: 'Stop Limit', bracket: {}, legs: [{ side: 'sell', ratio: 1, instrument: { symbol, streamerSymbol: symbol, instrumentType } }] } as never)
 const orderFor = (symbol: string, instrumentType: string) =>
   ({ id: '31', accountNumber: 'SIM0001', status: 'Live', orderType: 'Limit', timeInForce: 'Day', price: 1.1, priceEffect: 'Credit', editable: true, cancellable: true, legs: [{ symbol, instrumentType, action: 'Sell to Close', quantity: 1 }] }) as unknown as Order
+
+const refusedStock = [['1,234', 'Max 2 decimals'], ['1,234.50', 'Comma or point'], ['1,234,567', 'Only one comma']] as const
 
 const boxes = {
   'ticket-limit': () => ticket.get().limit,
@@ -109,16 +112,16 @@ describe.each(Object.entries(boxes))('%s', (id, price) => {
   it.each([['typed', type], ['pasted', paste]] as const)('%s: a comma with three digits is refused, and why is said there', async (_, enter) => {
     stage('AAPL', 'Equity')
     await show(createElement(Ticket, {}))
-    for (const text of ['1,234', '1,234.50', '1,234,567']) {
+    for (const [text, why] of refusedStock) {
       await enter(id, text)
       expect(price(), text).toBeNaN()
       expect(byId('input', id).props.value).toBe(text)
-      expect(says('Use a point for decimals'), text).toBe(true)
+      expect(refusal(), text).toEqual([why])
     }
     for (const [text, is] of [['0,65', 0.65], ['12,5', 12.5], ['1234', 1234], ['1234.50', 1234.5]] as const) {
       await enter(id, text)
       expect(price(), text).toBe(is)
-      expect(says('Use a point for decimals'), text).toBe(false)
+      expect(refusal(), text).toEqual([])
     }
   })
 
@@ -127,7 +130,7 @@ describe.each(Object.entries(boxes))('%s', (id, price) => {
     await show(createElement(Ticket, {}))
     await type(id, '1,085')
     expect(price()).toBe(1.085)
-    expect(says('Use a point for decimals')).toBe(false)
+    expect(refusal()).toEqual([])
     await type(id, '1,234.50')
     expect(price()).toBeNaN()
   })
@@ -138,7 +141,7 @@ describe.each(Object.entries(boxes))('%s', (id, price) => {
     for (const [text, is] of [['1,234', NaN], ['117,125', 117.125], ['117,531', NaN]] as const) {
       await type(id, text)
       expect(price(), text).toBe(is)
-      expect(says('Use a point for decimals'), text).toBe(Number.isNaN(is))
+      expect(refusal(), text).toEqual(Number.isNaN(is) ? ['Steps of 0.03125'] : [])
     }
   })
 })
@@ -188,12 +191,12 @@ describe.each(Object.entries(after))('a refused price after %s', (_, go) => {
     expect(ticket.get().legs[0].side).toBe('sell')
     expect(byId('input', id).props.value).toBe('1,234')
     expect(price()).toBeNaN()
-    expect(says('Use a point for decimals')).toBe(true)
+    expect(refusal()).toEqual(['Max 2 decimals'])
     expect(validateDraft(ticket.get(), () => 0)).not.toEqual([])
     // Backspace to the end leaves it out, as ever: an entry's own price is asked for, an exit is not in the order
     for (const left of ['1,23', '1,2', '1,', '1', '']) await paste(id, left)
     expect(price()).toBeUndefined()
-    expect(says('Use a point for decimals')).toBe(false)
+    expect(refusal()).toEqual([])
     expect(validateDraft(ticket.get(), () => 0)).toEqual(id === 'ticket-limit' ? ['Enter a limit price'] : id === 'ticket-stop' ? ['Enter a stop price'] : [])
   })
 })
@@ -205,7 +208,7 @@ it('a price set by a button takes the place of a refused one, text and all', asy
   await does(() => editTicket((d) => atPrice(d, { price: 278.5, effect: 'Credit' })))
   expect(byId('input', 'ticket-limit').props.value).toBe('278.50')
   expect(ticket.get().refused).toBeUndefined()
-  expect(says('Use a point for decimals')).toBe(false)
+  expect(refusal()).toEqual([])
 })
 
 it('only typing writes a price: steps that come later change nothing by themselves', async () => {
@@ -213,9 +216,10 @@ it('only typing writes a price: steps that come later change nothing by themselv
   stage('/6EH7', 'Future')
   await show(createElement(Ticket, {}))
   await type('ticket-limit', '1,085')
+  expect(refusal()).toEqual(['2 decimals for now'])
   await act(async () => ticks.set(new Map([[EURO.symbol, EURO]])))
   expect(ticket.get().limit).toBeNaN()
-  expect(says('Use a point for decimals')).toBe(true)
+  expect(refusal()).toEqual(['Type it again'])
   await type('ticket-limit', '1,085')
   expect(ticket.get().limit).toBe(1.085)
 })
@@ -230,14 +234,14 @@ describe('Change price', () => {
   it('refuses a comma with three digits, and says why', async () => {
     await open(orderFor('AAPL', 'Equity'))
     for (const enter of [type, paste])
-      for (const text of ['1,234', '1,234.50', '1,234,567']) {
+      for (const [text, why] of refusedStock) {
         await enter('change-input', text)
         expect(review().props.disabled, text).toBe(true)
-        expect(says('Use a point for decimals'), text).toBe(true)
+        expect(refusal(), text).toEqual([why])
       }
     for (const text of ['0,65', '12,5']) {
       await type('change-input', text)
-      expect(says('Use a point for decimals'), text).toBe(false)
+      expect(refusal(), text).toEqual([])
       await act(async () => review().props.onClick())
     }
     expect(reviewed).toEqual([0.65, 12.5])
@@ -255,7 +259,7 @@ describe('Change price', () => {
     for (const text of ['1,234', '117,531']) {
       await type('change-input', text)
       expect(review().props.disabled, text).toBe(true)
-      expect(says('Use a point for decimals'), text).toBe(true)
+      expect(refusal(), text).toEqual(['Steps of 0.03125'])
     }
     await type('change-input', '117,125')
     await act(async () => review().props.onClick())

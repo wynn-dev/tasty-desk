@@ -96,7 +96,7 @@ const LARGE = 1.3
 function Single({ draft: d, onTyping }: { draft: TicketDraft; onTyping: (f: Typing) => void }) {
   const [leg] = d.legs
   const { orderType: type } = d
-  const wrong = mistakesIn(d)
+  const wrong = mistakesIn(d, useStore(ticks))
   useStore(account)
   const noExits = !leg || type === 'Market' || (!d.bracket && isClosing(d, positionQty))
   const field = { draft: d, wrong, onTyping }
@@ -378,7 +378,7 @@ export function MarketPrices({ draft: d, testID }: { draft: TicketDraft; testID:
 // ------------------------------------------------------------------ several legs
 
 function Spread({ draft: d, onTyping }: { draft: TicketDraft; onTyping: (f: Typing) => void }) {
-  const wrong = mistakesIn(d)
+  const wrong = mistakesIn(d, useStore(ticks))
   const effect = effectOf(d)
   return (
     <>

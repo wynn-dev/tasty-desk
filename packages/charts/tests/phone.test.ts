@@ -470,6 +470,19 @@ describe('the phone look', () => {
     expect(shown.mock.lastCall).toEqual(done.mock.calls[0])
   })
 
+  it('makes up no prices, names or lines where there are no bars', () => {
+    const { chart, p, paint, at } = phone()
+    chart.addIndicator('ema')
+    chart.setPositions([{ id: 'p', price: at(1), quantity: 1, words: () => '1 at 100' }])
+    paint()
+    const width = chart.plotWidth
+    chart.setBars([])
+    const { left, right } = paint()
+    expect([...p.background.texts(), ...left, ...right]).toEqual([])
+    // the plot keeps its width for the bars that come
+    expect(chart.plotWidth).toBe(width)
+  })
+
   it('is off unless asked for', () => {
     const chart = new ChartEngine({ interval: '1m' })
     expect(chart.phone).toBe(false)

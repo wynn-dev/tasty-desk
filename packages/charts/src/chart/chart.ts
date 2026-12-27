@@ -1427,6 +1427,8 @@ export class ChartEngine {
       p.fill()
     }
 
+    // without bars there are no prices: a phone's plot stays blank for the words over it
+    const blank = this.phone && !this.series.length
     // time ticks
     const nTicks = this.computeTimeTicks(p)
 
@@ -1445,7 +1447,7 @@ export class ChartEngine {
     let maxLabelW = 0
     p.setFont(t.fontSize, 400)
     for (const pane of this.panes) {
-      if (this.rows) break
+      if (this.rows || blank) break
       const n = pane.scale.ticks(tickValues, this.labelGap(pane))
       for (let k = 0; k < n; k++) {
         const y = pane.scale.yOf(tickValues[k]!)
@@ -1488,7 +1490,7 @@ export class ChartEngine {
     this.priceLabelYs.length = 0
     p.setFillColor(t.text)
     for (const pane of this.panes) {
-      if (this.rows) break
+      if (this.rows || blank) break
       const n = pane.scale.ticks(tickValues, this.labelGap(pane))
       for (let k = 0; k < n; k++) {
         const y = pane.scale.yOf(tickValues[k]!)
@@ -1520,6 +1522,7 @@ export class ChartEngine {
 
     // grow/shrink the axis to fit labels (takes effect next frame)
     const need = this.rows ? 0 : Math.max(MIN_AXIS_W, Math.ceil(maxLabelW + 16))
+    if (blank) return
     if (need > this.axisWidth || need < this.axisWidth - 12) {
       this.axisWidth = need
       this.invalidate(LAYER_ALL)
@@ -2086,6 +2089,7 @@ export class ChartEngine {
   }
 
   private phoneLines(): PhoneLine[] {
+    if (!this.series.length) return []
     const t = this.theme
     const sc = this.mainScale
     const last = this.lastClose()
@@ -2195,7 +2199,7 @@ export class ChartEngine {
         const move = v === v && base ? (v / base - 1) * 100 : NaN
         items.push({ name: this.compare.symbol, value: move === move ? `${move >= 0 ? '+' : '−'}${Math.abs(move).toFixed(2)}%` : '–', nameColor: this.compare.color, color: this.compare.color })
       }
-      const own = this.titled && !pointed ? [] : this.mainPane.indicators.flatMap(valuesOf)
+      const own = !n || (this.titled && !pointed) ? [] : this.mainPane.indicators.flatMap(valuesOf)
       if (own[0] && items.length) own[0] = { ...own[0], line: true }
       const rows = pointed ? 3 : 2
       const foot = place.top + rows * LEGEND_FOOT / 2

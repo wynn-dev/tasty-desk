@@ -1,11 +1,11 @@
 // Sheets. The content is in the app's own light or dark: a sheet stands
 // outside the desk, so it takes nothing from it. Its first lines go beside
 // the housing or clock where the sheet, or the keyboard under it, reaches them.
-import { One, useKeyboardValues } from 'one'
+import type { One } from 'one'
 import * as UI from 'one/ui'
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { cover, type OpenSheet } from '../lib/answers'
-import { onKeyboard } from '../lib/keyboard'
+import { useKeyboardHeight } from '../lib/keyboard'
 import { sheetFills, sheetRoom, sheetSpace } from '../lib/layout'
 import { useStore } from '../lib/store'
 import { auditing, inSheets, layoutOverride } from '../lib/testing'
@@ -17,13 +17,6 @@ import { InSheet } from './visible'
 
 /** a sheet's title is a heading, with a heading's margins */
 const PLAIN = { margin: 0, padding: 0, display: 'flex', alignItems: 'center' } as const
-
-function useKeyboardHeight(): number {
-  const { height, visible } = useKeyboardValues()
-  const [up, setUp] = useState(() => (visible.get() ? height.get() : 0))
-  useEffect(() => onKeyboard(setUp), [])
-  return up
-}
 
 /** `tall`: a TallSheet's, whose own parts take the room below; any other sheet is as tall as its content. `open`: a closed TallSheet can still have its body. `sheet`: whoever asks about it from outside made it. */
 export function SheetBody({ testID, style, tall, open = true, sheet, children }: { testID?: string; style?: One.CSSProperties; tall?: boolean; open?: boolean; sheet?: OpenSheet; children: ReactNode }) {

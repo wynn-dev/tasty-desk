@@ -2118,7 +2118,16 @@ export class ChartEngine {
         ...(o.name ? { edge: `${o.name} ${this.linePrice(price)}` } : null)
       })
     }
+    // Under the legend is out of view too: its tag stands at the edge below. One in hand stays, and the legend makes way.
+    const { top } = this.mainPane
+    const foot = this.legendEnd()
+    for (const l of lines) if (l.y < foot && !l.active && !this.isDragging(l.id) && (l.edge || l.kind === 'alert')) l.y -= foot - top
     return lines
+  }
+
+  /** From here down no words of the legend are in a line's way. */
+  private legendEnd(): number {
+    return this.mainPane.top + (this.legend === 'always' ? LEGEND_FOOT + 8 : 0)
   }
 
   private paintPhonePrices(p: Painter): void {
@@ -2161,7 +2170,8 @@ export class ChartEngine {
       const [own, ...more] = values
       return [{ ...first, ...own }, ...(pointed || ind.def.placement === 'pane' ? more : []).map((v) => ({ id: ind.id, name: v.value, nameColor: v.color, color: v.color }))]
     }
-    if (this.legend === 'always' || pointed) {
+    const inHand = this.phoneLines().some((l) => l.y >= place.top && l.y < this.legendEnd())
+    if (!inHand && (this.legend === 'always' || pointed)) {
       const items: LegendItem[] = []
       if (this.titled) {
         items.push({ name: this.symbol, value: n ? this.formatPrice(this.series.close[idx]!) : '', nameColor: t.textStrong, color: t.textStrong, strong: true })
@@ -2288,7 +2298,8 @@ export class ChartEngine {
     // the nearest line, whoever it belongs to
     let near: { kind: 'order' | 'alert'; id: string } | undefined
     let far = 14
-    const lines = [...this.orders.map((l) => ({ kind: 'order' as const, l })), ...this.alerts.map((l) => ({ kind: 'alert' as const, l }))]
+    const above = new Set(this.phoneLines().flatMap((l) => (l.y < this.mainPane.top ? [l.id] : [])))
+    const lines = [...this.orders.map((l) => ({ kind: 'order' as const, l })), ...this.alerts.map((l) => ({ kind: 'alert' as const, l }))].filter(({ l }) => !above.has(l.id))
     for (const { kind, l } of lines) {
       const d = Math.abs(this.lineY(l) - y)
       if (d <= far) [near, far] = [{ kind, id: l.id }, d]

@@ -103,6 +103,41 @@ describe('the phone look', () => {
     expect(paint().left.filter((t) => t.startsWith('Stop'))).toHaveLength(2)
   })
 
+  it('names a line that would run under the legend at the edge below it, and has no tap for it there', () => {
+    const { chart, p, paint } = phone()
+    const under = chart.mainScale.fromY(14 + 10)
+    chart.setPositions([{ id: 'p', price: under, quantity: -50, words: () => '50 short', note: { text: 'No exits' } }])
+    chart.setAlerts([{ id: 'a', price: under }])
+    const { left, right } = paint()
+    expect(left).not.toContain('50 short')
+    expect(left).not.toContain('Alert')
+    expect(right).toEqual(expect.arrayContaining(['50 short ↑', 'O']))
+    expect(right).not.toContain(chart.formatPrice(under))
+    const tag = p.overlay.ops.find((o) => o.op === 'text' && o.text === '50 short ↑')!
+    expect('y' in tag && tag.y).toBeGreaterThan(14 + 32)
+    press(chart, 300, 14 + 10)
+    expect(chart.selectedLine).toBeNull()
+    // without a legend it stands at its price
+    chart.setLegend('crosshair')
+    expect(paint().left).toContain('50 short')
+  })
+
+  it('takes the legend away while a line in hand is where it stands', () => {
+    const { chart, paint, at } = phone()
+    chart.setOrders([stop(at(-0.5))])
+    const y = chart.mainScale.toY(at(-0.5))
+    press(chart, 200, y)
+    expect(paint().right).toContain('O')
+    chart.handleGesture({ type: 'pointer-down', x: 200, y, pointer: 'touch', time: (clock += 1000) })
+    chart.handleGesture({ type: 'pointer-move', x: 200, y: y - 60, pointer: 'touch', time: clock + 20 })
+    chart.handleGesture({ type: 'pointer-move', x: 200, y: 14 + 12, pointer: 'touch', time: clock + 40 })
+    const { right } = paint()
+    expect(right.some((t) => t.startsWith('Stop 100 at'))).toBe(true)
+    expect(right).not.toContain('O')
+    chart.handleGesture({ type: 'pointer-move', x: 200, y, pointer: 'touch', time: clock + 60 })
+    expect(paint().right).toContain('O')
+  })
+
   it('counts lines past an edge that has no room to name them all', () => {
     const { chart, paint, at } = phone()
     chart.setOrders([1, 2, 3, 4, 5].map((n) => ({ ...stop(at(-50 - n)), id: `s${n}` })))

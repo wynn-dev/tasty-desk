@@ -1,15 +1,16 @@
 // The expirations: the date, its days and how far the price is expected to
-// move by then. The picked one is scrolled into view. Holding one shows all
-// there is about it. Text too large for a strip folds it into one menu.
+// move by then. As many as stand there whole, wherever it comes to rest, and a
+// sign at each end that has more. The picked one is scrolled into view. Holding
+// one shows all there is about it. Text too large for a strip folds it into one menu.
 import { easternDateOf, type ExpirationView } from '@tasty-desk/core/options'
 import * as UI from 'one/ui'
-import { memo, useEffect, useRef } from 'react'
-import { expirationLine, moveText, twinName } from '../../lib/chain'
+import { memo, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
+import { expirationLine, moveText, stripFirst, stripFit, twinName } from '../../lib/chain'
 import { ivPct } from '../../lib/format'
 import { haptic } from '../../lib/haptics'
 import { dateWords } from '../../lib/legWords'
 import { barText, useTextScale } from '../../lib/textScale'
-import type { ScrollHandle } from '../grid/openAt'
+import { Sign } from '../Sign'
 
 const PAD = 10
 
@@ -28,42 +29,62 @@ const KINDS: Record<ExpirationView['kind'], string | undefined> = { W: 'Weekly',
 
 function Chips({ views, selected, width, onSelect }: StripProps) {
   const k = barText(useTextScale())
-  const scroller = useRef<ScrollHandle | null>(null)
+  const scroller = useRef<ComponentRef<typeof UI.Scroll>>(null)
   const today = easternDateOf(Date.now())
-  const row = useRef<HTMLDivElement | null>(null)
-  const on = useRef<HTMLElement | null>(null)
-  const listed = views.some((v) => v.key === selected)
+  const { count, cell, ends } = useMemo(() => stripFit(views, width, k, (d) => dateWords(d, today)), [views, width, k, today])
+  const at = views.findIndex((v) => v.key === selected)
+  const last = Math.max(0, views.length - count)
+  /** the first date in view */
+  const [first, setFirst] = useState<number | undefined>()
+  const go = (to: number, animated: boolean) => {
+    setFirst(to)
+    scroller.current?.scrollTo({ x: to * cell, y: 0, animated })
+  }
   const shown = useRef('')
   useEffect(() => {
-    if (!listed || !width) return
-    const id = `${selected}|${width}|${k}`
+    if (at < 0 || !cell) return
+    const id = [selected, cell, count, views.length].join()
     if (shown.current === id) return
-    const first = !shown.current
+    const opened = !shown.current
     shown.current = id
-    // after the cells are laid out: a scroll view clamps to the content it has
-    const r = requestAnimationFrame(() => {
-      if (!row.current || !on.current) return
-      const all = row.current.getBoundingClientRect()
-      const cell = on.current.getBoundingClientRect()
-      const x = cell.left - all.left - (width - cell.width) / 2
-      scroller.current?.scrollTo({ x: Math.max(0, Math.min(x, all.width - width)), y: 0, animated: !first })
-    })
+    // after the dates are laid out: a scroll view goes no further than the content it has
+    const r = requestAnimationFrame(() => go(stripFirst(at, first, count, views.length), !opened))
     return () => cancelAnimationFrame(r)
-  }, [listed, selected, width, k])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at, selected, cell, count, views.length])
 
   const high = Math.round(46 * k)
+  const more = (way: -1 | 1) => {
+    const from = first ?? 0
+    const to = Math.max(0, Math.min(last, from + way * count))
+    return (
+      <button type="button" className="expMore" style={{ width: ends }} disabled={to === from} aria-hidden={to === from} aria-label={way < 0 ? 'Earlier expirations' : 'Later expirations'} data-testid={way < 0 ? 'exp-earlier' : 'exp-later'} onClick={() => go(to, true)}>
+        {to === from ? null : <Sign name={way < 0 ? 'chevron.left' : 'chevron.right'} size={12} tone="muted" />}
+      </button>
+    )
+  }
   return (
-    <UI.Scroll axis="x" ref={scroller as never} style={{ flex: 'none', height: high }}>
-      <div ref={row} className="row bar" style={{ gap: 2, padding: `0 ${PAD}px`, height: high, boxSizing: 'border-box' }} data-testid="chain-expirations">
-        {views.map((v) => (
-          <Chip key={v.key} v={v} today={today} twin={twinName(v, views)} on={v.key === selected} take={v.key === selected ? on : undefined} onSelect={onSelect} />
-        ))}
-      </div>
-    </UI.Scroll>
+    <div className="row bar" style={{ flex: 'none', height: high }}>
+      {more(-1)}
+      <UI.Scroll
+        axis="x"
+        ref={scroller}
+        style={{ flex: 'none', width: count * cell, height: high }}
+        snapOffsets={Array.from({ length: last + 1 }, (_, i) => i * cell)}
+        onScroll={({ offset }) => setFirst(Math.max(0, Math.min(last, Math.round(offset.x / cell))))}
+      >
+        <div className="row bar" style={{ width: views.length * cell, height: high }} data-testid="chain-expirations">
+          {views.map((v) => (
+            <Chip key={v.key} v={v} width={cell} today={today} twin={twinName(v, views)} on={v.key === selected} onSelect={onSelect} />
+          ))}
+        </div>
+      </UI.Scroll>
+      {more(1)}
+    </div>
   )
 }
 
-function Chip({ v, today, twin, on, take, onSelect }: { v: ExpirationView; today: string; twin?: string; on: boolean; take?: { current: HTMLElement | null }; onSelect: (key: string) => void }) {
+function Chip({ v, width, today, twin, on, onSelect }: { v: ExpirationView; width: number; today: string; twin?: string; on: boolean; onSelect: (key: string) => void }) {
   const date = dateWords(v.date, today)
   const events = [v.earnings && 'earnings', v.dividend && 'ex-dividend'].filter(Boolean).join(' and ')
   const pick = () => {
@@ -74,9 +95,9 @@ function Chip({ v, today, twin, on, take, onSelect }: { v: ExpirationView; today
     <UI.ContextMenu.Root>
       <UI.ContextMenu.Trigger>
         <button
-          ref={take as never}
           type="button"
           className={on ? 'exp expOn' : 'exp'}
+          style={{ width }}
           aria-pressed={on}
           aria-label={[date, twin, expirationLine(v), events && `before it ${events}`].filter(Boolean).join(', ')}
           data-testid={`exp-${v.date}`}

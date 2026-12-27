@@ -11,6 +11,8 @@ import {
   chosenColumns,
   count,
   expirationLine,
+  stripFirst,
+  stripFit,
   COLUMN_HEADS,
   HEAD,
   fitColumns,
@@ -315,5 +317,47 @@ describe('an expiration in the strip', () => {
     expect([v, other].map((x) => twinName(x, [v, other]))).toEqual(['SPXW', 'SPX'])
     const same = { ...other, root: 'SPXW' } as View
     expect([v, same].map((x) => twinName(x, [v, same]))).toEqual(['PM', 'AM'])
+  })
+})
+
+describe('the strip of dates', () => {
+  type View = Parameters<typeof expirationLine>[0]
+  const views = Array.from({ length: 14 }, (_, i) => ({ key: `${i}`, date: `2026-12-${String(10 + i)}`, dte: i * 27, kind: 'W', root: 'SPY', t: 0.02, move: 7 + i }) as View)
+  const words = () => 'Dec 24'
+
+  it.each([
+    ['18 Pro', 402],
+    ['folded Duo', 382],
+    ['open Duo', 520],
+    ['narrowest pane', 330]
+  ])('shows whole dates only, %s', (_, width) => {
+    for (const text of [1, 1.3]) {
+      const { count, cell, ends } = stripFit(views, width, text, words)
+      expect(count).toBeGreaterThan(1)
+      expect(count * cell + 2 * ends).toBeCloseTo(width)
+      expect(ends).toBeGreaterThanOrEqual(20)
+      // the widest there is stands in one
+      expect(cell).toBeGreaterThan(ems('351d ±20.0') * 12 * text)
+    }
+  })
+
+  it('is as wide before the expected moves are known and as they change', () => {
+    const fit = (move?: number) => stripFit(views.map((v) => ({ ...v, move })), 402, 1, words)
+    expect(fit()).toEqual(fit(7.2))
+    expect(fit(99.9)).toEqual(fit(9.9))
+  })
+
+  it('gives two of one day, and a day with earnings, the room for it', () => {
+    const wide = [...views, { ...views[0], key: 'y', root: 'SPXW', earnings: { date: '2026-12-10' } } as View]
+    expect(stripFit(wide, 402, 1, words).cell).toBeGreaterThan(ems('Dec 24') * 15 + ems('SPXW') * 11 + 18)
+  })
+
+  it('leaves the dates where they are when the picked one is in view, and centres it when not', () => {
+    expect(stripFirst(5, 3, 4, 14)).toBe(3)
+    expect(stripFirst(6, 3, 4, 14)).toBe(3)
+    expect(stripFirst(7, 3, 4, 14)).toBe(6)
+    expect(stripFirst(13, 0, 4, 14)).toBe(10)
+    expect(stripFirst(0, undefined, 4, 14)).toBe(0)
+    expect(stripFirst(2, undefined, 4, 3)).toBe(0)
   })
 })

@@ -156,11 +156,10 @@
   flex: none;
   box-sizing: border-box;
   height: 100%;
-  min-width: calc(72px * var(--fs));
-  padding: 0 10px;
+  padding: 0 8px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   gap: 1px;
   border: 0;
@@ -168,6 +167,16 @@
   background-color: transparent;
   color: var(--text);
   white-space: nowrap;
+}
+.expMore {
+  flex: none;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .expOn {
   background-color: var(--accent-dim);

@@ -406,3 +406,34 @@ export function twinName(v: ExpirationView, all: readonly ExpirationView[]): str
   const differ = (k: 'root' | 'settlement') => new Set(twins.map((x) => x[k])).size === twins.length
   return differ('root') ? v.root : differ('settlement') ? v.settlement : [v.root, v.settlement].filter(Boolean).join(' ')
 }
+
+/** Points of a date's own padding, both sides, and the least at each end of the strip, where a sign says there are more. */
+const DATE = { pad: 16, end: 20 }
+
+/**
+ * The strip of dates `width` points wide: as many as stand in it whole, all as
+ * wide, so that wherever it comes to rest none is cut. `ends` is what is left
+ * at each end.
+ */
+export function stripFit(views: readonly ExpirationView[], width: number, text: number, words: (date: string) => string): { count: number; cell: number; ends: number } {
+  const need = views.reduce((most, v) => {
+    const twin = twinName(v, views)
+    const marks = [v.earnings, v.dividend].filter(Boolean).length
+    const date = ems(words(v.date)) * 15 + (twin ? 4 + ems(twin) * 11 : 0) + marks * 18
+    // room for a move that is not known yet, or gets a figure longer: no price moves the dates
+    const line = Math.max(ems(expirationLine(v)), ems(`${v.dte}d ±00.0`)) * 12
+    return Math.max(most, date, line)
+  }, 0)
+  const room = Math.max(0, width - 2 * DATE.end)
+  const count = Math.max(1, Math.min(views.length, Math.floor(room / (need * text + DATE.pad))))
+  // a few that all fit are no further apart than they would be in a full strip
+  const cell = Math.floor(room / Math.max(count, Math.floor(room / (need * text + DATE.pad))))
+  return { count, cell, ends: count < views.length ? (width - count * cell) / 2 : DATE.end }
+}
+
+/** The first date in view once `at` is: where it is if that shows it, else with `at` in the middle. */
+export function stripFirst(at: number, first: number | undefined, count: number, length: number): number {
+  const last = Math.max(0, length - count)
+  if (first !== undefined && at >= first && at < first + count) return Math.min(first, last)
+  return Math.max(0, Math.min(last, at - Math.floor((count - 1) / 2)))
+}

@@ -94,6 +94,13 @@ describe('what a tab shows, and where', () => {
     expect(at(flat, 'portfolio').own!.width).toBe(480)
   })
 
+  it("a ticket on a wide iPad begins below the screen's own buttons, and on the Duo at the top", () => {
+    const side = { ...ipad, width: 1376, height: 1032 }
+    const l = at(side, 'chart', { ticket: true, insets: { top: 32, right: 0, bottom: 20, left: 0 } }).ticket!
+    expect(l.y).toBe(84)
+    expect(l.y + l.height).toBe(1032 - 14)
+    expect(at(flat, 'chart', { ticket: true }).ticket!.y).toBe(14)
+  })
   it('a ticket takes the place of what is beside the chart, clear of the tabs', () => {
     for (const tab of tabs) {
       const p = at(flat, tab, { ticket: true })

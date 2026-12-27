@@ -6,6 +6,7 @@
 import type { PriceAlert } from '@tasty-desk/core/types'
 import { useEffect, useState } from 'react'
 import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
+import { barTakes, onChart } from '../lib/barTakes'
 import { conn } from '../lib/conn'
 import { barInColumn, noticesMost, panesIn, underBars } from '../lib/layout'
 import { barSheet, orderToShow, ticketOpen } from '../lib/nav'
@@ -22,6 +23,8 @@ import { useDark } from './theme'
 /** How many stand in view before the rest is asked for. */
 const FEW = 2
 const ALERT_MS = 6000
+/** The chart's strip of tools (ChartPanel, .plotBar) with the times below it: notices stand above. */
+const STRIP = 28 + 8 + 52
 
 /** The most important first, so that those in view are never the lesser ones. */
 function useNotices(): Notice[] {
@@ -51,6 +54,7 @@ export function FloatingNotices() {
   const writing = ticket && !beside
   const sheet = useStore(barSheet, (s) => !!s) || writing
   const { tab, panes: sizes, chartFullscreen: full } = useStore(ui)
+  const strip = useStore(barTakes, (t) => !!onChart(t, { ticket, full }))
   const dark = useDark()
   const [all, setAll] = useState(false)
   const many = list.length > FEW
@@ -67,7 +71,7 @@ export function FloatingNotices() {
   const left = Math.max(bars.left, chart?.x ?? 0)
   const end = Math.min(shape.width - bars.right, chart ? chart.x + chart.width : Infinity)
   // on the chart's floor, which is lower while the ticket is beside it and no bar is up
-  const bottom = (column ? underBars(bars, ticket) : bars).bottom
+  const bottom = (column ? underBars(bars, ticket) : bars).bottom + (strip ? STRIP : 0)
   return (
     <div
       className={dark ? 'td bare notices' : 'td td-light bare notices'}

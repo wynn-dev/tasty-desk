@@ -5,7 +5,7 @@ import type { RowItem } from '../app/GlassRow'
 import { moveAlert, removeAlerts } from '../lib/alerts'
 import { barTakes, firstTake } from '../lib/barTakes'
 import { chartHere } from '../lib/chartHere'
-import { barSheet } from '../lib/nav'
+import { barSheet, ticketOpen } from '../lib/nav'
 import { dragged } from '../lib/draggedOrder'
 import { draftLines, moveDraftLine } from '../lib/draftLines'
 import { setInterval } from '../lib/intervals'
@@ -369,6 +369,49 @@ it('a working order dragged fills in a change at that price, and the chart sends
   panel.render()
   expect(at()).toEqual([['w1', 90]])
   world.working = []
+})
+
+it('while the ticket is open a working order stays where it is, and only the lines of the draft can be dragged', () => {
+  const symbol = ui.get().symbol.symbol
+  const order = (id: string) => ({
+    id, accountNumber: 'A', underlying: symbol, status: 'Live', orderType: 'Limit', timeInForce: 'GTC', price: 90, editable: true, cancellable: true,
+    legs: [{ symbol, instrumentType: 'Equity', action: 'Buy to Open', quantity: 100, remainingQuantity: 100, fills: [] }]
+  })
+  world.working = [order('w1'), order('w2')]
+  // a phone that may change orders, and price steps that are known: without either nothing can be dragged
+  const was = world.conn
+  world.conn = { ...was, pairing: {}, tradeKey: 'ready', device: { permissions: ['modify'] } }
+  ui.set((s) => ({ ...s, symbol: { ...s.symbol, tickSize: 0.01 } }))
+  const lines = () => (engine() as unknown as { orders: { id: string; draggable?: boolean }[] }).orders.map((o) => [o.id, o.draggable])
+  const panel = open()
+  const twice = () => (panel.render(), panel.render())
+  world.candles(bars(0, 100), true)
+  twice()
+  expect(lines()).toEqual([['w1', true], ['w2', true]])
+  engine().selectLine('w1')
+  // it opens, over the chart or beside it
+  ticketOpen.set(true)
+  draftLines.set([{ id: 'target', price: 91, label: 'Target +$11', draggable: true }])
+  twice()
+  expect(lines()).toEqual([['w1', false], ['w2', false], ['draft:target', true]])
+  expect(engine().selectedLine).toBeNull()
+  // one that was in the finger as it opened, of one order and of two in one place
+  reports().onOrderDrag!('w1', 88, ['w1'])
+  reports().onOrderDrag!('w1', 88, ['w1', 'w2'])
+  expect(world.changePrice).not.toHaveBeenCalled()
+  expect(world.alert).not.toHaveBeenCalled()
+  reports().onOrderDrag!('draft:target', 92, ['draft:target'])
+  expect(moveDraftLine).toHaveBeenLastCalledWith('target', 92)
+  // and once it is gone the order can be dragged again
+  draftLines.set([])
+  ticketOpen.set(false)
+  twice()
+  expect(lines()).toEqual([['w1', true], ['w2', true]])
+  reports().onOrderDrag!('w1', 88, ['w1'])
+  expect(world.changePrice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'w1' }), 88)
+  panel.unmount()
+  world.working = []
+  world.conn = was
 })
 
 it('says when there are no bars, and when the server says nothing, and asks again', () => {

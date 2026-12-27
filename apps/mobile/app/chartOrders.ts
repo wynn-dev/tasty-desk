@@ -2,6 +2,7 @@
 // chart, and what a drag or a tap on one opens (lib/orderEntry.ts). A working
 // order's line dragged only fills in a change (lib/draggedOrder.ts), which is
 // reviewed and signed in its own sheet; a line of the ticket's draft moves that price in the ticket.
+// While the ticket is open its lines alone can be dragged: a working order's can stand right beside one.
 import type { ChartEngine, OrderLine } from '@tasty-desk/charts'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { orderPrice } from '@tasty-desk/core/orderWords'
@@ -17,6 +18,7 @@ import { dragged } from '../lib/draggedOrder'
 import { draftLines, moveDraftLine, type DraftLine, type DraftLineId } from '../lib/draftLines'
 import { tradeGate } from '../lib/gate'
 import { intents } from '../lib/intents'
+import { ticketOpen } from '../lib/nav'
 import { changePrice, openPosition } from '../lib/orderEntry'
 import { ordersForChart } from '../lib/orderRows'
 import { orderSheet } from '../lib/orderSheet'
@@ -64,6 +66,7 @@ export function useChartOrders(engine: ChartEngine, symbol: Instrument) {
   const known = useStore(intents)
   const settling = useSettling(symbol.symbol)
   const drafts = useStore(draftLines)
+  const writing = useStore(ticketOpen)
   // a dragged line stays where it was let go while its change waits or is open, whatever the account reports meanwhile
   const waits = useStore(dragged)
   const asked = useStore(orderSheet, (s) => (s?.kind === 'change' && s.price !== undefined ? s : null))
@@ -79,8 +82,12 @@ export function useChartOrders(engine: ChartEngine, symbol: Instrument) {
     const mine = positionTags(symbol.symbol, held)
     engine.setPositions(mine)
     setPositions(mine)
-    setLines(orderTags(here, held, gate.canModify && snaps))
-  }, [engine, acct, working, here, symbol, table, followed, known, settling, c.pairing?.serverId, c.status?.env, gate.canModify])
+    setLines(orderTags(here, held, gate.canModify && !writing && snaps))
+  }, [engine, acct, working, here, symbol, table, followed, known, settling, c.pairing?.serverId, c.status?.env, gate.canModify, writing])
+  // one in hand is let go of
+  useEffect(() => {
+    if (writing) engine.selectLine(null)
+  }, [engine, writing])
   // the draft's last, on top of what works at the same price
   useEffect(
     () => engine.setOrders([...lines.map((l) => (moved && l.id === moved.order.id ? { ...l, price: moved.price! } : l)), ...drafts.map(draftTag)]),
@@ -116,9 +123,11 @@ export function useChartOrders(engine: ChartEngine, symbol: Instrument) {
       // back to where the draft or the account has it, unless a change waits now
       setRedraw((n) => n + 1)
       if (isDraft(id)) return moveDraftLine(id.slice(DRAFT.length) as DraftLineId, price)
+      // in the finger while the ticket opened
+      if (ticketOpen.get()) return
       const others = several(at)
       if (others.length < 2) return change(id, price)
-      void ask(others).then((picked) => picked && now.current.change(picked, price))
+      void ask(others).then((picked) => picked && !ticketOpen.get() && now.current.change(picked, price))
     },
     tappedPosition(id: string) {
       const p = acct?.positions.find((x) => x.key === id)

@@ -42,7 +42,7 @@ describe('one price scale for strikes and chart', () => {
 })
 
 describe('the price tag covers no strike and moves none', () => {
-  const [H, need, half] = [37, 16, 9.5]
+  const [H, need, half] = [37, 18, 9.5]
   const at = (y: number, was?: number) => tagAt(y, 12, H, need, half, was)
   it('stands in the gap the price is in, at most half a row from its line', () => {
     for (let y = H; y < 11 * H; y += 0.25) {
@@ -64,7 +64,7 @@ describe('the price tag covers no strike and moves none', () => {
     expect(at(strike + 1.5, strike - need)).toBe(strike + need)
   })
   it('is left out where a gap is too low for it, and past the first and last strike', () => {
-    expect(tagAt(100, 12, 31, need, half)).toBeUndefined()
+    expect(tagAt(100, 12, 35, need, half)).toBeUndefined()
     for (const y of [-40, 5, 12 * H - 5, 13 * H]) expect(at(y)).toBeUndefined()
   })
 })

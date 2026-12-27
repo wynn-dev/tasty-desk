@@ -125,7 +125,7 @@ it('paints the price between two strikes, over neither', () => {
     tags++
     for (let r = 0; r < rows.length; r++) {
       const middle = (r + 0.5) * CHAIN_ROW
-      expect(Math.abs(tag.y + tag.h / 2 - middle)).toBeGreaterThanOrEqual(tag.h / 2 + 6)
+      expect(Math.abs(tag.y + tag.h / 2 - middle)).toBeGreaterThanOrEqual(tag.h / 2 + 8)
       expect(tag.y + tag.h / 2 > middle).toBe(rows[r].strike > world.spot)
     }
   }

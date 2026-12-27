@@ -125,7 +125,7 @@ function useAway(p: ChainGridProps): (top: number, height: number) => void {
     const { top, height } = at.current
     const row = height ? rowOf(strikes, spotOf(spotSym)) : undefined
     const y = row === undefined ? undefined : row * CHAIN_ROW
-    if (y !== undefined) tag.current = tagAt(y, strikes.length, CHAIN_ROW, TAG + FIGURES, TAG, tag.current)
+    if (y !== undefined) tag.current = tagAt(y, strikes.length, CHAIN_ROW, OFF, TAG, tag.current)
     const now = y === undefined ? null : priceAway((tag.current ?? y) - top / fit.zoom, height / fit.zoom)
     if (now !== said.current) onAway((said.current = now))
   }, [])
@@ -149,6 +149,8 @@ type Col = { kind: 'chart' } | { kind: 'strike' } | { kind: 'cell'; call: boolea
 /** half the height of the price's tag, and of a strike's figures */
 const TAG = 9.5
 const FIGURES = 6.5
+/** the least from the middle of the tag to the middle of a strike's row: about in the middle of the gap */
+const OFF = TAG + FIGURES + 2
 
 /** Tells the chart beside the rows where they are, and lets a finger on it move them. Returns what to call when they moved. */
 function useFollowers(handle: { current: GridHandle | null }, on: boolean, strikes: Strikes, rowHeight: number): (top: number, height: number) => void {
@@ -317,7 +319,7 @@ function CanvasChain(p: ChainGridProps) {
     const spot = spotOf(p.spotSym)
     const row = rowOf(strikes, spot)
     if (row === undefined || spot === undefined) return
-    const at = (tag.current = tagAt(row * g.rowHeight, strikes.length, g.rowHeight, TAG + FIGURES, TAG, tag.current))
+    const at = (tag.current = tagAt(row * g.rowHeight, strikes.length, g.rowHeight, OFF, TAG, tag.current))
     // no room in the gap: the line says where it is, the header and the bar how much
     if (at === undefined) return
     const y = at - g.top

@@ -1,4 +1,4 @@
-// One floating notice: glass, a sign for what kind it is, what happened, and
+// One floating notice: glass too dense to read through, a sign for what kind it is, what happened, and
 // the button that closes it. Tapping the words opens what they are about.
 import { iOS } from 'one/ios'
 import * as UI from 'one/ui'
@@ -25,7 +25,7 @@ export function NoticeStrip({ sign, title, children, onOpen, onClose, testID }: 
     </>
   )
   return (
-    <UI.Glass className="notice" style={{ borderRadius: 22 }} role="alert" data-testid={testID}>
+    <UI.Glass tint={dark ? 'rgba(30, 30, 32, 0.94)' : 'rgba(255, 255, 255, 0.94)'} className="notice" style={{ borderRadius: 22 }} role="alert" data-testid={testID}>
       <span className="noticeSign">
         <iOS.Image systemName={name} swiftStyle={{ fontSize: 21, width: 26, height: 26, foregroundStyle: dark ? onDark : onLight }} />
       </span>

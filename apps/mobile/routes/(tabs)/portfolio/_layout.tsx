@@ -5,7 +5,7 @@ export default function PortfolioLayout() {
   return (
     <TabStack>
       <Stack.Screen name="index" options={useTitle('Portfolio')} />
-      <Stack.Screen name="settings" options={useTitle('Settings')} />
+      <Stack.Screen name="settings" options={{ title: 'Settings' }} />
     </TabStack>
   )
 }

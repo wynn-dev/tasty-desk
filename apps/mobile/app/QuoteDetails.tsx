@@ -22,10 +22,10 @@ export function QuoteDetails({ inst, open, onClose }: { inst: Instrument; open: 
   // grown text needs more than the low sheet has
   const snaps = useTextScale() > 1.1 ? [HEIGHT, 1] : [HEIGHT]
   return (
-    <UI.Sheet.Root open={open} snapPoints={snaps} defaultSnapPoint={HEIGHT} onOpenChange={(o) => !o && onClose()}>
+    <UI.Sheet.Root open={open} modal={false} snapPoints={snaps} defaultSnapPoint={HEIGHT} onOpenChange={(o) => !o && onClose()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody tall open={open} testID="quote-details" style={{ flex: 1, minHeight: 0 }}>
+          <SheetBody tall open={open} testID="quote-details" style={{ flex: 1, minHeight: 0, backgroundColor: 'transparent' }}>
             {open ? <Details key={inst.symbol} inst={inst} /> : null}
           </SheetBody>
         </UI.Sheet.Popup>

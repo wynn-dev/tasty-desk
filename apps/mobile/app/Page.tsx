@@ -3,10 +3,11 @@
 import './styles'
 import { useIsFocused, useSafeAreaInsets } from 'one'
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react'
-import { underBars, type Insets } from '../lib/layout'
+import { railed, underBars, type Insets } from '../lib/layout'
 import { createStore, useStore } from '../lib/store'
 import { layoutOverride } from '../lib/testing'
 import { ui } from '../lib/state'
+import { useWindowShape } from './reserve'
 import { useDark } from './theme'
 import { ScreenShown } from './visible'
 
@@ -14,6 +15,9 @@ const NONE: Insets = { top: 0, right: 0, bottom: 0, left: 0 }
 
 /** What the system's bars cover of the screen that is up: for what floats over every tab. */
 export const barInsets = createStore<Insets>(NONE)
+
+/** The tabs stand in a rail at the right, as on the Duo, and no tab has a title there. */
+export const useRail = () => useStore(barInsets, railed)
 
 const Clear = createContext<Insets>(NONE)
 /** What the system's bars cover of the pane this stands in. Only content that runs beneath them needs it (Desk's `under`). */
@@ -25,6 +29,8 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
   const forced = useStore(layoutOverride, (s) => s?.insets)
   const shown = useIsFocused()
   const full = useStore(ui, (s) => s.chartFullscreen)
+  // an iPad has its tabs at the top
+  const below = useWindowShape().horizontal !== 'regular'
   const insets = useMemo<Insets>(
     () =>
       underBars(
@@ -34,9 +40,10 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
           bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
           left: Math.max(bars.left, forced?.left ?? 0)
         },
-        full
+        full,
+        below
       ),
-    [bars.top, bars.right, bars.bottom, bars.left, forced, full]
+    [bars.top, bars.right, bars.bottom, bars.left, forced, full, below]
   )
   useLayoutEffect(() => {
     if (shown) barInsets.set(insets)

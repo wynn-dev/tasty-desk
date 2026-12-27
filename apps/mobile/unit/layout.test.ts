@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PANES, chooseLayout, clearIn, dragPane, noticesMost, pageIn, panesIn, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, underBars, type Insets, type LayoutInput, type Rect } from '../lib/layout'
+import { PANES, chooseLayout, clearIn, dragPane, noticesMost, pageIn, panesIn, railed, rowsTop, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, underBars, type Insets, type LayoutInput, type Rect } from '../lib/layout'
 import { TABS } from '../lib/nav'
 import { DUO_POSES } from '../lib/testing'
 
@@ -198,6 +198,20 @@ describe('underBars', () => {
   it('ends a pane above the glass bar, wherever the tabs stand', () => {
     expect(underBars(duo, false)).toEqual({ ...duo, bottom: 84 })
     expect(underBars(pro, false)).toEqual({ ...pro, bottom: 143 })
+  })
+  it('counts the tabs of an iPhone when a screen is told of the home indicator alone', () => {
+    expect(underBars({ ...pro, bottom: 34 }, false, true).bottom).toBe(143)
+    expect(underBars(pro, false, true).bottom).toBe(143)
+    // the Duo's stand at the right, an iPad's at the top
+    expect(underBars(duo, false, true).bottom).toBe(84)
+    expect(underBars({ ...pro, right: 0, bottom: 20 }, false).bottom).toBe(80)
+  })
+  it('starts rows at the top where the tabs stand at the right, under the navigation bar elsewhere', () => {
+    expect(railed(duo)).toBe(true)
+    expect(rowsTop(duo, 54)).toBe(14)
+    expect(rowsTop({ ...duo, top: 24 }, 54)).toBe(24)
+    expect(railed(pro)).toBe(false)
+    expect(rowsTop(pro, 116)).toBe(116)
   })
   it('gives a full screen chart the height down to the home indicator', () => {
     expect(underBars({ ...pro, bottom: 34 }, true)).toEqual({ ...pro, bottom: 16 })

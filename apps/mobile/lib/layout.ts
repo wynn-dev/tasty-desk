@@ -216,14 +216,26 @@ export function panesIn(w: PaneWindow, tab: Tab, { ticket, full, sizes, insets }
   return { ...(tab === 'options' ? { chart: left, own: right } : { own: left, chart: right }), sash: { across: false, at: first } }
 }
 
-/** The glass bar above the tabs: no safe area counts it. `rail`: the tabs stand at the right, as on the Duo, and it is alone down there. */
-const GLASS = { height: 48, gap: 12, rail: 60, railBottom: 24, full: 16 }
+/** The glass bar above the tabs: no safe area counts it. `rail`: the tabs stand at the right, as on the Duo, and it is alone down there. `tabs`: an iPhone's, with the home indicator. */
+const GLASS = { height: 48, gap: 12, rail: 60, railBottom: 24, tabs: 83, full: 16 }
+/** Between the window's top and a screen's first line where no navigation bar stands. */
+const TOP = 14
 
-/** What the system covers of a window: its safe area, and the glass bar unless the chart is `full` screen. */
-export function underBars(safe: Insets, full: boolean): Insets {
+/** The system has the tabs and a screen's buttons in a rail at the right. Its title would have a row of its own at the top: no tab has one there. */
+export const railed = (safe: Insets) => safe.right >= GLASS.rail
+
+/** Where a tab's rows begin: under the navigation bar, `header` high with the status bar, or at the top. */
+export const rowsTop = (safe: Insets, header: number) => (railed(safe) ? Math.max(safe.top, TOP) : Math.max(safe.top, header))
+
+/**
+ * What the system covers of a window: its safe area, and the glass bar unless
+ * the chart is `full` screen. `below`: the tabs are at the bottom. A screen just
+ * pushed is told of the home indicator alone, so they are counted here.
+ */
+export function underBars(safe: Insets, full: boolean, below = false): Insets {
   // times end over the home indicator, which is thinner than its safe area
   if (full) return { ...safe, bottom: Math.min(safe.bottom, GLASS.full) }
-  const under = safe.right >= GLASS.rail ? GLASS.railBottom : safe.bottom
+  const under = railed(safe) ? GLASS.railBottom : below ? Math.max(safe.bottom, GLASS.tabs) : safe.bottom
   return { ...safe, bottom: under + GLASS.height + GLASS.gap }
 }
 

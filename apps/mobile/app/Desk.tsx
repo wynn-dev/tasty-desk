@@ -5,7 +5,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useHeaderHeight } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import { haptic } from '../lib/haptics'
-import { clearIn, dragPane, panesIn, SASH, type Insets, type LayoutInput, type Rect } from '../lib/layout'
+import { clearIn, dragPane, panesIn, railed, rowsTop, SASH, type Insets, type LayoutInput, type Rect } from '../lib/layout'
 import { ticketOpen, type Tab } from '../lib/nav'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -26,14 +26,16 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   const sizes = useStore(ui, (s) => s.panes)
   const panes = useMemo(() => panesIn(shape, tab, { ticket, full, sizes, insets }), [shape, tab, ticket, full, sizes, insets])
   // the navigation bar is no safe area: a chart runs beneath it, rows begin under it
-  const header = useHeaderHeight()
+  const bar = useHeaderHeight()
+  // the search field is part of it, in a rail's window too
+  const top = tab === 'search' ? Math.max(insets.top, bar) : rowsTop(insets, bar)
   const chart = useMemo(() => {
     if (!panes.chart) return
     // another tab's title stands in the window's corner: the chart's legend goes under it
-    const titled = tab !== 'chart' && !full && !panes.chart.x && !panes.chart.y
-    return clearIn(panes.chart, shape, titled ? { ...insets, top: Math.max(insets.top, header) } : insets, panes.ticket)
-  }, [panes, shape, insets, header, tab, full])
-  const mine = useMemo(() => panes.own && clearIn(panes.own, shape, { ...insets, top: Math.max(insets.top, header) }, panes.ticket), [panes, shape, insets, header])
+    const titled = tab !== 'chart' && !railed(insets) && !full && !panes.chart.x && !panes.chart.y
+    return clearIn(panes.chart, shape, titled ? { ...insets, top } : insets, panes.ticket)
+  }, [panes, shape, insets, top, tab, full])
+  const mine = useMemo(() => panes.own && clearIn(panes.own, shape, { ...insets, top }, panes.ticket), [panes, shape, insets, top])
   return (
     <div className="grow" style={{ position: 'relative' }}>
       {panes.chart && chart ? (

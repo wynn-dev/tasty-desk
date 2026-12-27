@@ -278,7 +278,24 @@
   flex-direction: column;
   align-items: flex-start;
 }
+.barTop {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.barTop .envTag {
+  flex: none;
+  font-size: calc(10px * var(--fs, 1));
+  line-height: 1.2;
+  padding: 1px 4px;
+  border-radius: 5px;
+}
 .barName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: calc(16px * var(--fs, 1));
   line-height: 1.15;
   font-weight: 700;
@@ -327,6 +344,31 @@
   padding: 0 10px;
   font-size: 13px;
   color: var(--muted);
+}
+/* a list's symbols in Find */
+.findRow {
+  flex: none;
+  width: 100%;
+  gap: 12px;
+  padding: 0 18px;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: calc(13px * var(--fs));
+}
+.findName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(17px * var(--fs));
+  font-weight: 600;
+}
+.findPrice {
+  font-size: calc(17px * var(--fs));
+  font-weight: 500;
 }
 /* the followed symbol's quote in full */
 .quoteHead {

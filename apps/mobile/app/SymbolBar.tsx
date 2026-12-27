@@ -30,6 +30,8 @@ import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { barText, pt, useTextScale } from '../lib/textScale'
+import { envLabel } from '../lib/ticket'
+import { EnvTag } from './bits'
 import { useSize } from './size'
 import './styles'
 import { useDark } from './theme'
@@ -135,14 +137,20 @@ function Quote({ inst, trouble, room }: { inst: Instrument; trouble?: string; ro
   const text = barText(useTextScale())
   const { last, percent } = quoteSlots(q)
   const name = nameOf(inst.symbol, inst.instrumentType)
-  const left = Math.max(ems(name) * 16.5, slotWidth(last, 13) + 5 + slotWidth(percent, 13)) * text
+  // that orders are not real money is said here, on every tab, and nowhere else but on the chart and in the ticket
+  const env = useStore(conn, (c) => c.status?.env)
+  const tag = env && env !== 'production' ? env : undefined
+  const left = Math.max(ems(name) * 16.5 + (tag ? ems(envLabel(tag)) * 10 + 18 : 0), slotWidth(last, 13) + 5 + slotWidth(percent, 13)) * text
   const free = room - BAR.left - BAR.right - BAR.interval - BAR.trade - 2 * BAR.gap - left
   return (
     <button type="button" className="barSymbol" onClick={() => barSheet.set('find')} aria-label={`${name}. Change symbol`} data-testid="symbol-strip">
       <span className="barLines">
-        <span className="barName">
-          {name}
-          {trouble ? ` ${last.text}` : ''}
+        <span className="barTop">
+          <span className="barName">
+            {name}
+            {trouble ? ` ${last.text}` : ''}
+          </span>
+          {tag ? <EnvTag env={tag} testID="bar-env" /> : null}
         </span>
         {trouble ? (
           <span className="barPrice muted" data-testid="conn-label">

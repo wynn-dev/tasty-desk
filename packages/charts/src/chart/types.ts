@@ -25,6 +25,10 @@ export interface PositionLine {
   label?: string
   /** Not known to be current: drawn in the muted colour. */
   stale?: boolean
+  /** Phone look: its tag, at the last price (undefined before there is one). */
+  words?(last: number | undefined): string
+  /** Phone look: what follows the tag's words, muted or in the warning colour. */
+  note?: { text: string; warn?: boolean }
 }
 
 /** A working order. The engine only displays it and reports drags; it never sends orders. */
@@ -40,6 +44,14 @@ export interface OrderLine {
   order?: string
   draggable?: boolean
   cancellable?: boolean
+  /** Phone look: its tag, at a price it stands at or is dragged to. */
+  words?(price: number): string
+  /** Phone look: the name on the tag at the edge while its price is out of view ("Stop"). Without it there is none. */
+  name?: string
+  /** Phone look: its colour, when that is not the side's (a stop is red and a target green). */
+  tone?: 'up' | 'down' | 'muted'
+  /** Phone look: a line of an order still being written. It can always be dragged, and stays in the fitted range. */
+  draft?: boolean
 }
 
 export interface AlertLine {
@@ -47,6 +59,23 @@ export interface AlertLine {
   price: number
   label?: string
   draggable?: boolean
+  /** Phone look: the price was reached: a solid line, not a dashed one. */
+  reached?: boolean
+}
+
+/** Something of the chart itself that a finger tapped, in the phone look. */
+export interface ChartTap {
+  /**
+   * The tag or line of a position, an order or an alert; a tag at the edge for lines out of view (they come into view
+   * by themselves); an indicator's name in the legend, or "+3", those that did not fit.
+   */
+  kind: 'position' | 'order' | 'alert' | 'edge' | 'indicator' | 'more'
+  /** `ids[0]` is on top; more than one where they stand at one spot. */
+  ids: string[]
+  x: number
+  y: number
+  /** The line was in hand already. */
+  again: boolean
 }
 
 export interface CrosshairInfo {
@@ -94,6 +123,10 @@ export interface ChartCallbacks {
   onCrosshairMove?(info: CrosshairInfo | null): void
   /** The latest bar went out of view, or came back. */
   onLatestInView?(inView: boolean): void
+  /** Phone look: a tag, a line or a name was tapped. */
+  onTap?(tap: ChartTap): void
+  /** Phone look: the line in hand changed. It shows a handle, and only it can be dragged. */
+  onLineSelect?(id: string | null): void
   /** Indicators, scales, series type, drawings changed: persist getState(). */
   onStateChange?(): void
 }
@@ -128,6 +161,14 @@ export interface ChartOptions extends ChartCallbacks {
   showCountdown?: boolean
   /** Coast after a mouse drag too (touch always coasts). */
   kineticMouse?: boolean
+  /**
+   * `phone`: for a small screen held in the hand. The legend wraps and folds into two rows, lines carry rounded tags
+   * with words, a line out of view keeps a tag at the edge, a line moves only after a tap on it, and study panes
+   * share the bottom of the plot, two at a time.
+   */
+  look?: 'desk' | 'phone'
+  /** Phone look: a small outlined tag at the start of the legend ("SIM"). */
+  legendTag?: string
   /** Clock in ms (tests inject a fixed one). */
   now?: () => number
 }

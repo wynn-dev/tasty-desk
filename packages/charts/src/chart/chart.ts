@@ -39,6 +39,7 @@ import { getIndicator, type IndicatorConfig, IndicatorInstance, type OutputStyle
 import type { Params } from '../indicators/types.ts'
 import { crispLine, DASHED, DOTTED, type Painter, SOLID } from '../render/painter.ts'
 import { darkTheme, type ChartTheme } from '../render/theme.ts'
+import { boxAt, type LegendItem, paintLegend, paintLines, paintPrices, PHONE, type PhoneBox, type PhoneLine, type PhonePlace, settle } from './phoneLook.ts'
 import {
   drawArea,
   drawBaseline,
@@ -57,6 +58,7 @@ import {
   type ChartInsets,
   type ChartOptions,
   type ChartState,
+  type ChartTap,
   type CrosshairInfo,
   type HitTarget,
   LAYER_ALL,
@@ -105,7 +107,7 @@ interface CompareSeries {
 
 type DragState =
   | { kind: 'pan'; lastX: number; lastY: number; pane: number; moved: boolean; pointer: string }
-  | { kind: 'price-axis'; pane: number; lastY: number }
+  | { kind: 'price-axis'; pane: number; lastY: number; moved: boolean }
   | { kind: 'time-axis'; lastX: number }
   | { kind: 'separator'; index: number; lastY: number }
   /** `grab`: how far from the line it was taken hold of (a finger), so the line does not jump */
@@ -222,6 +224,24 @@ export class ChartEngine {
   /** Where the orders' labels and × are painted; a × stands for every order beside it, topmost first. */
   private orderBoxes: { ids: string[]; x0: number; x1: number; y: number; cancel: boolean }[] = []
 
+  // the phone look
+  readonly phone: boolean
+  /** The line in hand: it shows a handle, and only it can be dragged. */
+  private lineId: string | null = null
+  /** Every line with a name of its own is in the fitted range, not only the bars. */
+  private wide = false
+  /** The price range on its way to a new one, and since when. */
+  private refit?: { min: number; max: number; start?: number }
+  private motion = true
+  private tagScale = 1
+  private titled = false
+  /** The first study pane that shows; `PHONE.studies` do. */
+  private firstStudy = 1
+  private lineBoxes: PhoneBox[] = []
+  private priceBoxes: PhoneBox[] = []
+  private legendBoxes: PhoneBox[] = []
+  private frameAt = 0
+
   // options
   theme: ChartTheme
   seriesType: SeriesType
@@ -247,6 +267,7 @@ export class ChartEngine {
 
   constructor(options: ChartOptions = {}) {
     this.opts = options
+    this.phone = options.look === 'phone'
     if (options.insets) this.setInsets(options.insets)
     this.theme = options.theme ?? darkTheme
     this.intervalText = options.interval ?? '5m'
@@ -309,7 +330,7 @@ export class ChartEngine {
 
   /** True while the host should keep calling frame(). */
   get animating(): boolean {
-    return this.kinetic.active || !!this.transition
+    return this.kinetic.active || !!this.transition || !!this.refit
   }
 
   /** True while interactive overlay elements (crosshair, drag, drawing creation) are active. */
@@ -838,11 +859,13 @@ export class ChartEngine {
    * that need painting.
    */
   frame(now: number = this.now()): number {
+    this.frameAt = now
+    if (this.refit) this.dirty |= LAYER_ALL
     const move = this.transition
     if (move) {
       move.start ??= now
-      const t = Math.min(1, Math.max(0, (now - move.start) / 200))
-      const f = t * t * (3 - 2 * t)
+      const t = Math.min(1, Math.max(0, (now - move.start) / (this.phone ? 350 : 200)))
+      const f = this.phone ? settle(now - move.start, 350) : t * t * (3 - 2 * t)
       const right = this.insets.right
       for (const edge of ['top', 'right', 'bottom', 'left'] as const) {
         this.insets[edge] = move.from[edge] + (move.to[edge] - move.from[edge]) * f
@@ -919,6 +942,7 @@ export class ChartEngine {
 
   private layout(): void {
     const plotH = Math.max(1, this.timeAxisY - this.insets.top)
+    if (this.phone) return this.layoutPhone(plotH)
     const minTotal = this.panes.length * MIN_PANE_H
     let total = 0
     for (const p of this.panes) total += p.stretch
@@ -932,6 +956,35 @@ export class ChartEngine {
       p.scale.height = p.height
       y += h
     }
+    this.place()
+    const mp = this.mainPane
+    this.volScale.top = mp.top + mp.height * 0.8
+    this.volScale.height = mp.height * 0.2
+  }
+
+  /** The bars above, and at the bottom the study panes whose turn it is, each a fixed part of the plot. */
+  private layoutPhone(plotH: number): void {
+    const studies = this.panes.length - 1
+    if (this.firstStudy > studies) this.firstStudy = 1
+    const last = Math.min(studies, this.firstStudy + PHONE.studies - 1)
+    const h = Math.round(plotH * PHONE.study)
+    let y = this.timeAxisY
+    for (let k = studies; k > 0; k--) {
+      const p = this.panes[k]!
+      p.height = k >= this.firstStudy && k <= last ? h : 0
+      y -= p.height
+      p.top = p.scale.top = y
+      p.scale.height = p.height || 1
+    }
+    const mp = this.mainPane
+    mp.top = this.insets.top
+    mp.height = Math.max(1, y - mp.top)
+    this.place()
+    this.volScale.height = mp.height * PHONE.volume
+    this.volScale.top = mp.bottom - this.volScale.height
+  }
+
+  private place(): void {
     this.timeScale.width = this.plotWidth
     const c = this.coords
     c.left = 0
@@ -945,8 +998,6 @@ export class ChartEngine {
     // In particular a manually zoomed price stays at exactly the same y.
     mp.scale.top = 0
     mp.scale.height = this.panes.length === 1 ? Math.max(1, this.height - TIME_AXIS_H) : mp.bottom
-    this.volScale.top = mp.top + mp.height * 0.8
-    this.volScale.height = mp.height * 0.2
   }
 
   private prepare(): void {
@@ -1045,19 +1096,31 @@ export class ChartEngine {
               }
             }
           }
-          sc.marginBottom = this.showVolume && !this.opts.volumeOverlay ? 0.2 : 0.08
+          if (this.phone) {
+            for (const price of this.fittedPrices()) {
+              const t = sc.transform(price)
+              if (t < a) a = t
+              if (t > b) b = t
+            }
+            sc.marginTop = Math.min(0.3, PHONE.headroom / pane.height)
+            sc.marginBottom = Math.min(0.3, PHONE.footroom / pane.height)
+          } else sc.marginBottom = this.showVolume && !this.opts.volumeOverlay ? 0.2 : 0.08
+          const { min, max } = sc
           fitScaleSpace(sc, a, b)
           if (pane.top || sc.height !== pane.height) {
             const perPoint = (sc.max - sc.min) / pane.height
             sc.max += pane.top * perPoint
             sc.min -= (sc.height - pane.bottom) * perPoint
           }
-        }
+          // a line in hand keeps the prices where they are
+          if (this.phone && this.drag?.kind === 'order' && this.drag.moved && max > min) [sc.min, sc.max] = [min, max]
+          if (this.refit) this.refitStep(sc)
+        } else this.refit = undefined
         if (this.showVolume && i1 >= i0) {
           let vmax = 0
           for (let i = i0; i <= i1; i++) if (this.series.volume[i]! > vmax) vmax = this.series.volume[i]!
           this.volScale.min = 0
-          this.volScale.max = vmax > 0 ? vmax / 0.92 : 1
+          this.volScale.max = vmax > 0 ? vmax / (this.phone ? 1 : 0.92) : 1
         }
         pane.decimals = this.priceDecimals()
       } else if (sc.autoScale) {
@@ -1089,7 +1152,7 @@ export class ChartEngine {
           }
           if (a <= b) fitScaleSpace(sc, a, b)
         }
-        const step = sc.tickStep(28)
+        const step = sc.tickStep(this.labelGap(pane))
         pane.decimals = Math.min(8, decimalsFor(step))
       }
       if (sc.min !== pane.prevMin || sc.max !== pane.prevMax) {
@@ -1098,6 +1161,76 @@ export class ChartEngine {
         this.dirty |= LAYER_BACKGROUND | LAYER_MAIN | LAYER_OVERLAY
       }
     }
+  }
+
+  /** Prices besides the bars' that the fitted range holds: of an order being written, and every line's while they are asked for. */
+  private fittedPrices(): number[] {
+    const orders = this.orders.filter((o) => o.draft || (this.wide && o.name)).map((o) => this.pending.get(o.id) ?? o.price)
+    return this.wide ? [...orders, ...this.positions.map((l) => l.price)] : orders
+  }
+
+  /** On the way from the range there was to the one that fits now. */
+  private refitStep(sc: PriceScale): void {
+    const from = this.refit!
+    from.start ??= this.frameAt
+    const f = settle(this.frameAt - from.start, 450)
+    sc.min = from.min + (sc.min - from.min) * f
+    sc.max = from.max + (sc.max - from.max) * f
+    if (f === 1) this.refit = undefined
+  }
+
+  /** Bring the lines with a name, and the position they belong to, into the fitted range; false: only the bars again. */
+  showLines(on: boolean): void {
+    if (this.wide === on && this.mainScale.autoScale) return
+    this.wide = on
+    this.fitAgain()
+  }
+
+  /** The price range fits by itself from here on, and moves there. */
+  private fitAgain(): void {
+    const { min, max } = this.mainScale
+    this.mainScale.autoScale = true
+    if (this.motion && this.series.length) this.refit = { min, max }
+    this.invalidate(LAYER_ALL)
+    this.emitState()
+  }
+
+  /** Off: the plot and its prices jump where they would move (iOS's Reduce Motion). */
+  setMotion(on: boolean): void {
+    this.motion = on
+  }
+
+  /** Phone look: how large the tags are, 1 to 1.3. The chart's other words keep their size. */
+  setTagScale(scale: number): void {
+    if (this.tagScale === scale) return
+    this.tagScale = scale
+    this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
+  }
+
+  /** Phone look: the legend names the symbol, its price and the interval, for a chart alone on the screen. */
+  setTitled(on: boolean): void {
+    if (this.titled === on) return
+    this.titled = on
+    this.invalidate(LAYER_OVERLAY)
+  }
+
+  /** Phone look: a small outlined tag at the start of the legend ("SIM"), or none. */
+  setLegendTag(tag: string | undefined): void {
+    if (this.opts.legendTag === tag) return
+    this.opts.legendTag = tag
+    this.invalidate(LAYER_OVERLAY)
+  }
+
+  /** Phone look: the line in hand, which shows a handle and can be dragged. */
+  get selectedLine(): string | null {
+    return this.lineId
+  }
+
+  selectLine(id: string | null): void {
+    if (this.lineId === id) return
+    this.lineId = id
+    this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
+    this.opts.onLineSelect?.(id)
   }
 
   priceDecimals(): number {
@@ -1116,6 +1249,11 @@ export class ChartEngine {
   private linePrice(p: number): string {
     const n = Number(p.toFixed(8))
     return n.toFixed(Math.max(this.priceDecimals(), (String(n).split('.')[1] ?? '').length))
+  }
+
+  /** Points between two labels of a pane's axis, at least. */
+  private labelGap(pane: Pane): number {
+    return this.phone && pane.main ? PHONE.labels : 28
   }
 
   private formatAxis(pane: Pane, v: number): string {
@@ -1145,7 +1283,7 @@ export class ChartEngine {
     const t = this.theme
     const pr = p.pixelRatio
     const plotW = this.plotWidth
-    const gridRight = this.insets.right ? this.width : plotW
+    const gridRight = this.insets.right && !this.phone ? this.width : plotW
     p.setFillColor(t.background)
     p.fillRect(0, 0, this.width, this.height)
     const bars = this.series
@@ -1188,7 +1326,7 @@ export class ChartEngine {
     let maxLabelW = 0
     p.setFont(t.fontSize, 400)
     for (const pane of this.panes) {
-      const n = pane.scale.ticks(tickValues, 28)
+      const n = pane.scale.ticks(tickValues, this.labelGap(pane))
       for (let k = 0; k < n; k++) {
         const y = pane.scale.yOf(tickValues[k]!)
         if (y < pane.scale.top + 4 || y > pane.scale.top + pane.scale.height - 4) continue
@@ -1211,31 +1349,35 @@ export class ChartEngine {
     p.setStrokeColor(t.line)
     p.beginPath()
     for (let k = 1; k < this.panes.length; k++) {
+      if (!this.panes[k]!.height) continue
       const y = crispLine(this.panes[k]!.top - 1, 1, pr)
       p.moveTo(0, y)
       p.lineTo(this.width, y)
     }
+    // on a phone the axes stand on the open ground
+    if (this.phone) p.stroke()
     const ax = crispLine(plotW, 1, pr)
     p.moveTo(ax, 0)
     p.lineTo(ax, this.timeAxisY)
     const ty = crispLine(this.timeAxisY, 1, pr)
     p.moveTo(0, ty)
     p.lineTo(this.width, ty)
-    p.stroke()
+    if (!this.phone) p.stroke()
 
     // price labels
     this.priceLabelYs.length = 0
     p.setFillColor(t.text)
     for (const pane of this.panes) {
-      const n = pane.scale.ticks(tickValues, 28)
+      const n = pane.scale.ticks(tickValues, this.labelGap(pane))
       for (let k = 0; k < n; k++) {
         const y = pane.scale.yOf(tickValues[k]!)
         if (y < pane.top + 6 || y > pane.bottom - 6) continue
         if (pane.main && (this.insets.top || this.insets.bottom || this.insets.right)) this.priceLabelYs.push(y)
-        const label = this.formatAxis(pane, tickValues[k]!)
+        const label = this.phone && pane.main && pane.scale.mode === 'normal' ? tickValues[k]!.toFixed(decimalsFor(pane.scale.tickStep(PHONE.labels))) : this.formatAxis(pane, tickValues[k]!)
         const w = p.measureText(label)
         if (w > maxLabelW) maxLabelW = w
-        p.fillText(label, plotW + 7, y, 'left', 'middle')
+        if (this.phone) p.fillText(label, plotW + this.axisWidth - 8, y, 'right', 'middle')
+        else p.fillText(label, plotW + 7, y, 'left', 'middle')
       }
     }
 
@@ -1317,9 +1459,10 @@ export class ChartEngine {
     if (beyond) p.clipOutRect?.(plotW, 0, this.axisWidth, this.timeAxisY)
     if (i1 >= i0) {
       if (this.showVolume) {
-        if (this.opts.volumeOverlay) p.setAlpha(0.5)
-        drawVolume(p, this.series, i0, i1, ts, this.volScale, t.volumeUp, t.volumeDown)
-        if (this.opts.volumeOverlay) p.setAlpha(1)
+        if (this.phone) p.setAlpha(PHONE.volumeAlpha)
+        else if (this.opts.volumeOverlay) p.setAlpha(0.5)
+        drawVolume(p, this.series, i0, i1, ts, this.volScale, this.phone ? t.up : t.volumeUp, this.phone ? t.down : t.volumeDown)
+        if (this.phone || this.opts.volumeOverlay) p.setAlpha(1)
       }
       // indicator fills sit under the price
       for (const ind of mp.indicators) if (!ind.hidden) this.paintIndicatorFills(p, ind, ms, i1)
@@ -1359,7 +1502,7 @@ export class ChartEngine {
       p.setLineWidth(1)
       p.setLineDash(DOTTED)
       p.beginPath()
-      p.moveTo(0, y)
+      p.moveTo(this.phone ? Math.min(plotW, Math.max(0, ts.x(n - 1))) : 0, y)
       p.lineTo(plotW, y)
       p.stroke()
       p.setLineDash(SOLID)
@@ -1369,6 +1512,7 @@ export class ChartEngine {
     // indicator panes
     for (let k = 1; k < this.panes.length; k++) {
       const pane = this.panes[k]!
+      if (!pane.height) continue
       p.save()
       p.clipRect(0, pane.top, plotW, pane.height)
       for (const ind of pane.indicators) {
@@ -1394,6 +1538,11 @@ export class ChartEngine {
     }
 
     // trading lines
+    if (this.phone) {
+      const own = this.phoneLines().filter((l) => !this.isDragging(l.id))
+      this.lineBoxes = paintLines(p, this.phonePlace(), own, this.tagScale)
+      return
+    }
     p.save()
     p.clipRect(0, mp.top, this.width, mp.height)
     for (const pos of this.positions) this.paintPosition(p, pos)
@@ -1717,7 +1866,10 @@ export class ChartEngine {
       const d = this.drawings.find((x) => x.id === (this.drag as { id: string }).id)
       if (d) renderDrawing(p, d, this.coords, t, { selected: true, hovered: false })
     }
-    if (this.drag?.kind === 'order' && this.drag.moved) {
+    if (this.phone) {
+      const held = this.phoneLines().filter((l) => this.isDragging(l.id))
+      if (held.length) paintLines(p, this.phonePlace(), held, this.tagScale)
+    } else if (this.drag?.kind === 'order' && this.drag.moved) {
       const dr = this.drag
       if (dr.alert) {
         const a = this.alerts.find((x) => x.id === dr.id)
@@ -1729,7 +1881,8 @@ export class ChartEngine {
     }
     p.restore()
 
-    this.paintPriceTags(p)
+    if (this.phone) this.paintPhonePrices(p)
+    else this.paintPriceTags(p)
 
     // crosshair
     const at = this.pointed()
@@ -1744,6 +1897,12 @@ export class ChartEngine {
         p.moveTo(cx, 0)
         p.lineTo(cx, this.timeAxisY)
       }
+      if (cy === cy && this.phone) {
+        p.stroke()
+        p.setStrokeColor(t.accent)
+        p.setLineDash(SOLID)
+        p.beginPath()
+      }
       if (cy === cy) {
         const ccy = crispLine(cy, 1, pr)
         p.moveTo(0, ccy)
@@ -1751,8 +1910,18 @@ export class ChartEngine {
       }
       p.stroke()
       p.setLineDash(SOLID)
+      if (cy === cy && this.phone && cx <= plotW) {
+        p.setFillColor(t.accent)
+        p.beginPath()
+        p.arc(cx, cy, 3.5, 0, Math.PI * 2)
+        p.fill()
+      }
       // price label
-      if (cy === cy) this.axisTag(p, cy, this.formatAxis(pane, pane.scale.valueAt(cy)), t.labelBackground, t.labelText)
+      if (cy === cy && this.phone) {
+        const text = this.formatAxis(pane, pane.scale.valueAt(cy))
+        const place = { ...this.phonePlace(), bottom: this.timeAxisY }
+        paintPrices(p, place, [], { y: cy, text, fill: t.accent, ink: t.background, noteColor: t.text }, this.priceLabelYs, this.tagScale)
+      } else if (cy === cy) this.axisTag(p, cy, this.formatAxis(pane, pane.scale.valueAt(cy)), t.labelBackground, t.labelText)
       // time label
       if (cx >= 0 && cx <= plotW && this.series.length > 0) {
         const time = this.timeAt(idx)
@@ -1767,7 +1936,188 @@ export class ChartEngine {
       }
     }
 
-    this.paintLegends(p, at?.idx)
+    if (this.phone) this.paintPhoneLegends(p, at?.idx)
+    else this.paintLegends(p, at?.idx)
+  }
+
+  // -------------------------------------------------------------------------
+  // Painting: the phone look
+
+  private phonePlace(): PhonePlace {
+    const { top, bottom } = this.mainPane
+    return { left: this.insets.left, plotW: this.plotWidth, axisW: this.axisWidth, width: this.width, top, bottom, ground: this.theme.background }
+  }
+
+  private lastClose(): number | undefined {
+    const n = this.series.length
+    return n ? this.series.close[n - 1]! : undefined
+  }
+
+  private phoneLines(): PhoneLine[] {
+    const t = this.theme
+    const sc = this.mainScale
+    const last = this.lastClose()
+    const now = (l: { id: string; price: number }) => (this.drag?.kind === 'order' && this.isDragging(l.id) ? this.drag.price : (this.pending.get(l.id) ?? l.price))
+    const lines: PhoneLine[] = []
+    for (const pos of this.positions) {
+      const gain = last === undefined ? 0 : (last - pos.price) * pos.quantity
+      const color = pos.stale ? t.text : gain >= 0 ? t.up : t.down
+      const text = pos.words?.(last) ?? `${Math.abs(pos.quantity)} at ${this.formatPrice(pos.price)}`
+      lines.push({
+        id: pos.id, kind: 'position', y: sc.toY(pos.price), text, price: this.formatPrice(pos.price), color, fill: color, ink: t.background, dash: DASHED, active: false, handle: false,
+        // its words say the price already
+        edge: text,
+        ...(pos.note ? { note: pos.note.text, noteColor: pos.note.warn ? t.down : t.text } : null)
+      })
+    }
+    const active = (l: { id: string; draft?: boolean }) => l.id === this.lineId
+    for (const a of this.alerts) {
+      const price = now(a)
+      lines.push({ id: a.id, kind: 'alert', y: sc.toY(price), text: a.label ?? 'Alert', price: this.linePrice(price), color: t.alert, fill: t.alert, ink: t.background, dash: a.reached ? SOLID : DASHED, active: active(a), handle: active(a) && a.draggable !== false })
+    }
+    for (const o of this.orders) {
+      const price = now(o)
+      const tone = o.unconfirmed ? 'muted' : (o.tone ?? (o.side === 'buy' ? 'up' : 'down'))
+      const color = tone === 'muted' ? t.text : tone === 'up' ? t.up : t.down
+      const words = `${o.side === 'buy' ? 'Buy' : 'Sell'} ${o.quantity}`
+      lines.push({
+        id: o.id, kind: 'order', y: sc.toY(price), text: o.words?.(price) ?? words, price: this.linePrice(price), color, fill: tone === 'up' ? (t.buy ?? t.up) : tone === 'down' ? (t.sell ?? t.down) : t.text, ink: tone === 'muted' ? t.background : '#ffffff',
+        dash: DASHED, active: active(o), handle: o.draggable !== false && (active(o) || !!o.draft),
+        ...(o.name ? { edge: `${o.name} ${this.linePrice(price)}` } : null)
+      })
+    }
+    return lines
+  }
+
+  private paintPhonePrices(p: Painter): void {
+    const t = this.theme
+    const n = this.series.length
+    const last = this.lastClose()
+    let mark
+    if (this.showLastPrice && last !== undefined) {
+      const remaining = barCloseTime(this.series.time[n - 1]!, this.interval, this.tz) - this.now() / 1000
+      const up = n < 2 || last >= this.series.close[n - 2]!
+      const y = this.mainScale.toY(last)
+      const fill = t.lastPrice ?? (up ? (t.buy ?? t.up) : (t.sell ?? t.down))
+      mark = {
+        y, text: this.formatPrice(last), fill, ink: t.lastPrice ? t.background : '#ffffff', noteColor: t.text,
+        note: this.showCountdown && isIntraday(this.interval) && remaining >= 0 && remaining <= this.step ? formatCountdown(remaining) : undefined
+      }
+      // on past the axis, beside the controls that float there
+      if (this.insets.right && y >= this.mainPane.top && y <= this.mainPane.bottom) this.hLine(p, y, t.lastPrice ?? (up ? t.up : t.down), DOTTED, this.plotWidth + this.axisWidth, this.width)
+    }
+    this.priceBoxes = paintPrices(p, this.phonePlace(), this.phoneLines(), mark, this.priceLabelYs, this.tagScale)
+  }
+
+  private paintPhoneLegends(p: Painter, at: number | undefined): void {
+    const t = this.theme
+    const n = this.series.length
+    const pointed = at !== undefined
+    const idx = pointed ? Math.max(0, Math.min(n - 1, at)) : n - 1
+    const place = this.phonePlace()
+    this.legendBoxes = []
+    const plain = (name: string, value: string, color = t.textStrong): LegendItem => ({ name, value, nameColor: t.text, color })
+    const valuesOf = (ind: IndicatorInstance): LegendItem[] => {
+      const first: LegendItem = { id: ind.id, name: ind.label, nameColor: ind.hidden ? t.textFaint : t.text, color: t.text }
+      if (ind.hidden) return [first]
+      const values = ind.outputs.flatMap((spec, o) => {
+        const j = idx - (spec.offset ?? 0)
+        const v = ind.out[o] && j >= 0 && j < n ? ind.out[o]![j]! : NaN
+        if (spec.legend === false || v !== v) return []
+        return [{ value: this.formatIndicator(ind, v), color: spec.style === 'histogram' ? (v >= 0 ? t.up : t.down) : spec.color }]
+      })
+      const [own, ...more] = values
+      return [{ ...first, ...own }, ...(pointed || ind.def.placement === 'pane' ? more : []).map((v) => ({ id: ind.id, name: v.value, nameColor: v.color, color: v.color }))]
+    }
+    if (this.legend === 'always' || pointed) {
+      const items: LegendItem[] = []
+      if (this.titled) {
+        items.push({ name: this.symbol, value: n ? this.formatPrice(this.series.close[idx]!) : '', nameColor: t.textStrong, color: t.textStrong, strong: true })
+        items.push({ name: this.intervalText, nameColor: t.text, color: t.text })
+      }
+      if (this.opts.legendTag) items.push({ name: this.opts.legendTag, nameColor: t.accent, color: t.accent, boxed: true })
+      if (n > 0 && (!this.titled || pointed)) {
+        const d = this.display
+        const c = d.close[idx]!
+        items.push(plain('O', this.formatPrice(d.open[idx]!)), plain('H', this.formatPrice(d.high[idx]!)), plain('L', this.formatPrice(d.low[idx]!)), plain('C', this.formatPrice(c)))
+        if (pointed) {
+          const prev = idx > 0 ? this.series.close[idx - 1]! : this.series.open[idx]!
+          const pct = prev ? (this.series.close[idx]! / prev - 1) * 100 : 0
+          items.push({ name: `${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`, nameColor: pct >= 0 ? t.up : t.down, color: t.text })
+          if (this.showVolume) items.push(plain('Vol', formatVolume(this.series.volume[idx]!)))
+        }
+      }
+      if (this.compare) {
+        const al = this.compare.aligned
+        const base = al[this.i0]!, v = al[Math.min(idx, al.length - 1)]!
+        const move = v === v && base ? (v / base - 1) * 100 : NaN
+        items.push({ name: this.compare.symbol, value: move === move ? `${move >= 0 ? '+' : '−'}${Math.abs(move).toFixed(2)}%` : '–', nameColor: this.compare.color, color: this.compare.color })
+      }
+      const own = this.titled && !pointed ? [] : this.mainPane.indicators.flatMap(valuesOf)
+      if (own[0] && items.length) own[0] = { ...own[0], line: true }
+      this.legendBoxes.push(...paintLegend(p, place, [...items, ...own], this.plotWidth - 4, pointed ? 3 : 2))
+    }
+    const studies = this.panes.length - 1
+    for (let k = 1; k <= studies; k++) {
+      const pane = this.panes[k]!
+      if (!pane.height) continue
+      const paged = studies > PHONE.studies && k === this.firstStudy
+      this.legendBoxes.push(...paintLegend(p, { ...place, top: pane.top, bottom: pane.bottom }, pane.indicators.flatMap(valuesOf), this.plotWidth - (paged ? 48 : 4), 1))
+      if (!paged) continue
+      const text = `${Math.ceil(k / PHONE.studies)} of ${Math.ceil(studies / PHONE.studies)}`
+      p.setFont(t.fontSize, 600)
+      p.setFillColor(t.accent)
+      p.fillText(text, this.plotWidth - 6, pane.top + 9, 'right', 'middle')
+      this.legendBoxes.push({ kind: 'page', ids: [], x0: this.plotWidth - 46, x1: this.plotWidth, y0: pane.top, y1: pane.top + 18 })
+    }
+  }
+
+  /** A finger lifted where it came down: the tag, name or line there does what it does. */
+  private tapPhone(x: number, y: number): void {
+    const slack = this.lineId ? 6 : 10
+    const box = boxAt(this.legendBoxes, x, y) ?? boxAt([...this.lineBoxes, ...this.priceBoxes], x, y, slack)
+    if (box?.kind === 'page') {
+      this.firstStudy += PHONE.studies
+      if (this.firstStudy >= this.panes.length) this.firstStudy = 1
+      this.invalidate(LAYER_ALL)
+      return
+    }
+    if (box && box.kind !== 'handle') {
+      if (box.kind === 'edge') this.showLines(true)
+      this.tapped(box.kind, box.ids, x, y)
+      return
+    }
+    if (box) return
+    if (y < this.mainPane.top || y > this.mainPane.bottom) return this.selectLine(null)
+    // the nearest line, whoever it belongs to
+    let near: { kind: 'order' | 'alert'; id: string } | undefined
+    let far = 14
+    const lines = [...this.orders.map((l) => ({ kind: 'order' as const, l })), ...this.alerts.map((l) => ({ kind: 'alert' as const, l }))]
+    for (const { kind, l } of lines) {
+      const d = Math.abs(this.lineY(l) - y)
+      if (d <= far) [near, far] = [{ kind, id: l.id }, d]
+    }
+    const drawing = this.drawingAt(x, y)
+    if (drawing && (!near || far > MOUSE_REACH)) {
+      this.selectLine(null)
+      return this.select(drawing.id)
+    }
+    if (!near) {
+      this.selectLine(null)
+      this.select(null)
+      return
+    }
+    const there = lines.filter(({ kind, l }) => kind === near.kind && Math.abs(this.lineY(l) - this.lineY(lines.find((o) => o.l.id === near.id)!.l)) <= SAME_SPOT)
+    this.tapped(near.kind, there.map(({ l }) => l.id).reverse(), x, y)
+  }
+
+  private tapped(kind: ChartTap['kind'], ids: string[], x: number, y: number): void {
+    const again = ids.includes(this.lineId ?? '')
+    if ((kind === 'order' || kind === 'alert') && ids.length === 1) {
+      this.select(null)
+      this.selectLine(ids[0]!)
+    }
+    this.opts.onTap?.({ kind, ids, x, y, again })
   }
 
   /** The bar and height the crosshair is at: the pointer's own, else the one shared by another chart while its bar is in view (cy: NaN when its price is not). */
@@ -1929,7 +2279,7 @@ export class ChartEngine {
   private paneAt(y: number): number {
     for (let k = 0; k < this.panes.length; k++) {
       const p = this.panes[k]!
-      if (y >= p.top - 1 && y < p.bottom + 1) return k
+      if (p.height && y >= p.top - 1 && y < p.bottom + 1) return k
     }
     return -1
   }
@@ -1940,10 +2290,16 @@ export class ChartEngine {
     const { top, right, bottom, left } = this.insets
     if ((top && y < top) || (bottom && y > this.height - bottom) || (left && x < left) || (right && x > this.width - right)) return { kind: 'none' }
     if (y >= this.timeAxisY) return x < plotW ? { kind: 'time-axis' } : { kind: 'none' }
-    for (let k = 1; k < this.panes.length; k++) if (Math.abs(y - (this.panes[k]!.top - 1)) <= 3) return { kind: 'separator', index: k }
+    if (!this.phone) for (let k = 1; k < this.panes.length; k++) if (Math.abs(y - (this.panes[k]!.top - 1)) <= 3) return { kind: 'separator', index: k }
     const pane = this.paneAt(y)
     if (pane < 0) return { kind: 'none' }
     if (x >= plotW) return { kind: 'price-axis', pane }
+    if (pane === 0 && this.phone) {
+      const line = this.lineInHand(x, y)
+      if (line) return line.alert ? { kind: 'alert', id: line.id } : { kind: 'order', id: line.id, ids: [line.id] }
+      const drawing = this.drawingAt(x, y)
+      return drawing ? { kind: 'drawing', ...drawing } : { kind: 'pane', pane }
+    }
     if (pane === 0) {
       const crosses = this.cancelsAt(x, y)
       if (crosses.length) return { kind: 'order-cancel', id: crosses[0]!, ids: crosses }
@@ -1956,18 +2312,38 @@ export class ChartEngine {
         if (a.draggable === false) continue
         if (Math.abs(this.lineY(a) - y) <= MOUSE_REACH) return { kind: 'alert', id: a.id }
       }
-      const sel = this.selectedId ? this.drawings.find((d) => d.id === this.selectedId) : undefined
-      if (sel) {
-        const h = hitTestDrawing(sel, this.coords, x, y, true)
-        if (h !== HIT_NONE) return { kind: 'drawing', id: sel.id, handle: h }
-      }
-      for (let k = this.drawings.length - 1; k >= 0; k--) {
-        const d = this.drawings[k]!
-        const h = hitTestDrawing(d, this.coords, x, y, d.id === this.selectedId)
-        if (h !== HIT_NONE) return { kind: 'drawing', id: d.id, handle: h }
-      }
+      const drawing = this.drawingAt(x, y)
+      if (drawing) return { kind: 'drawing', ...drawing }
     }
     return { kind: 'pane', pane }
+  }
+
+  /** The drawing at (x, y), the selected one first, and which of its handles. */
+  private drawingAt(x: number, y: number): { id: string; handle: number } | undefined {
+    const sel = this.selectedId ? this.drawings.find((d) => d.id === this.selectedId) : undefined
+    if (sel) {
+      const h = hitTestDrawing(sel, this.coords, x, y, true)
+      if (h !== HIT_NONE) return { id: sel.id, handle: h }
+    }
+    for (let k = this.drawings.length - 1; k >= 0; k--) {
+      const d = this.drawings[k]!
+      const h = hitTestDrawing(d, this.coords, x, y, d.id === this.selectedId)
+      if (h !== HIT_NONE) return { id: d.id, handle: h }
+    }
+    return undefined
+  }
+
+  /** Phone look: the line a finger at (x, y) can drag: the one in hand, or one of an order being written. */
+  private lineInHand(x: number, y: number): { id: string; at: string[]; alert: boolean; price: number; grab: number } | null {
+    const { top, bottom } = this.mainPane
+    const near = (l: OrderLine | AlertLine, reach: number) => {
+      const at = this.lineY(l)
+      return l.draggable !== false && at >= top && at <= bottom && Math.abs(at - y) <= reach
+    }
+    const order = this.orders.find((o) => o.id === this.lineId && near(o, TOUCH_REACH)) ?? this.orders.filter((o) => o.draft && near(o, TOUCH_REACH)).sort((a, b) => Math.abs(this.lineY(a) - y) - Math.abs(this.lineY(b) - y))[0]
+    const line = order ?? this.alerts.find((a) => a.id === this.lineId && near(a, TOUCH_REACH))
+    if (!line || x > this.plotWidth) return null
+    return { id: line.id, at: order ? [line.id] : [], alert: !order, price: this.pending.get(line.id) ?? line.price, grab: y - this.lineY(line) }
   }
 
   /**
@@ -2055,6 +2431,7 @@ export class ChartEngine {
 
   /** The draggable order or alert line a finger at (x, y) is on or next to: the one whose label it is on, else the nearest. */
   private lineNear(x: number, y: number): { id: string; at: string[]; alert: boolean; price: number; grab: number } | null {
+    if (this.phone) return this.lineInHand(x, y)
     const label = this.labelAt(x, y)
     if (label) {
       const top = this.orders.find((o) => o.id === label[0])
@@ -2244,6 +2621,8 @@ export class ChartEngine {
       }
       case 'drawing': {
         const d = this.drawings.find((x) => x.id === hit.id)!
+        // a finger moves the chart, also across a drawing: a tap comes first
+        if (this.phone && this.selectedId !== d.id) return this.startPan(x, y, 0, pointer, time)
         this.select(d.id)
         if (d.locked) return
         this.drag = {
@@ -2262,7 +2641,7 @@ export class ChartEngine {
         this.drag = { kind: 'separator', index: hit.index, lastY: y }
         return
       case 'price-axis':
-        this.drag = { kind: 'price-axis', pane: hit.pane, lastY: y }
+        this.drag = { kind: 'price-axis', pane: hit.pane, lastY: y, moved: false }
         return
       case 'time-axis':
         this.drag = { kind: 'time-axis', lastX: x }
@@ -2276,7 +2655,7 @@ export class ChartEngine {
   }
 
   private startPan(x: number, y: number, pane: number, pointer: string, time: number): void {
-    if (this.selectedId) this.select(null)
+    if (this.selectedId && !this.phone) this.select(null)
     if (this.touchCrosshair && pointer === 'touch') {
       this.drag = { kind: 'touch-crosshair', moved: false }
       return
@@ -2325,6 +2704,8 @@ export class ChartEngine {
       case 'price-axis': {
         const pane = this.panes[d.pane]
         if (!pane || pane.scale.fixed) return
+        if (this.phone && !d.moved && Math.abs(y - d.lastY) < 3) return
+        d.moved = true
         // As TradingView does: up stretches the prices and down squeezes them, about the middle, and
         // the same distance does more near the bottom. Each step's ratio multiplies out to the whole drag's.
         const reach = (at: number) => Math.max(0, pane.top + pane.height - at) + pane.height * 0.2
@@ -2402,7 +2783,7 @@ export class ChartEngine {
         if (!d.moved && pointer === 'touch' && this.touchCrosshair) {
           this.touchCrosshair = false
           this.setCrosshair(0, 0, false)
-        }
+        } else if (!d.moved && this.phone) this.tapPhone(x, y)
         return
       case 'touch-crosshair':
         if (!d.moved) {
@@ -2417,6 +2798,8 @@ export class ChartEngine {
           if (d.at.length < 2) this.pending.set(d.id, d.price)
           if (d.alert) this.opts.onAlertDrag?.(d.id, d.price)
           else this.opts.onOrderDrag?.(d.id, d.price, d.at)
+          // the range stood still under the finger: from here it moves to what fits
+          if (this.phone && this.motion && this.mainScale.autoScale) this.refit = { min: this.mainScale.min, max: this.mainScale.max }
           this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
         }
         return
@@ -2433,6 +2816,10 @@ export class ChartEngine {
         this.createUp(x, y, d.moved)
         return
       case 'price-axis':
+        // a line's price, or the tag of one out of view, stands over the axis
+        if (!d.moved && this.phone) return this.tapPhone(x, y)
+        this.emitState()
+        return
       case 'time-axis':
       case 'separator':
         this.emitState()
@@ -2521,7 +2908,10 @@ export class ChartEngine {
     const hit = this.hitTest(x, y)
     if (hit.kind === 'price-axis') {
       const p = this.panes[hit.pane]
-      if (p) {
+      if (p && this.phone && p.main) {
+        this.wide = false
+        this.fitAgain()
+      } else if (p) {
         p.scale.autoScale = true
         this.invalidate(LAYER_ALL)
         this.emitState()

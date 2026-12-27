@@ -4,9 +4,11 @@ import { useLayoutEffect, useState, type RefObject } from 'react'
 export function useSize(ref: RefObject<HTMLElement | null>) {
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [el, setEl] = useState<HTMLElement | null>(null)
-  // after every render: a ref tells nobody when it changes
+  // after every render: a ref tells nobody when it changes. Set only then: with
+  // another update on its way, One draws again even for the value it has, and
+  // an effect that sets it every time never lets go of the main thread
   useLayoutEffect(() => {
-    setEl(ref.current)
+    if (ref.current !== el) setEl(ref.current)
   })
   useLayoutEffect(() => {
     if (!el) return

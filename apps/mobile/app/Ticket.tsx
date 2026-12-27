@@ -101,7 +101,9 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, 
   useLayoutEffect(() => {
     // both at once: what is around the graph is as tall whatever the graph is
     const h = (e: HTMLElement | null) => e?.getBoundingClientRect().height ?? 0
-    if (partH) setRest(Math.ceil(h(part.current) - h(graph.current)))
+    const now = Math.ceil(h(part.current) - h(graph.current))
+    // one that is set every time draws again without end (app/size.ts)
+    if (partH && now !== rest) setRest(now)
   })
   const k = barText(useTextScale())
   const plot = room && rest ? plotIn(room - headH - rest - footH, k) : PLOT

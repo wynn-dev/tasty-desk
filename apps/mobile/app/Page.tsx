@@ -5,7 +5,7 @@ import { useIsFocused, useSafeAreaInsets } from 'one'
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react'
 import { railed, underBars, type Insets } from '../lib/layout'
 import { createStore, useStore } from '../lib/store'
-import { layoutOverride } from '../lib/testing'
+import { auditing, layoutOverride } from '../lib/testing'
 import { ui } from '../lib/state'
 import { useWindowShape } from './reserve'
 import { useDark } from './theme'
@@ -28,6 +28,8 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
   const bars = useSafeAreaInsets()
   const forced = useStore(layoutOverride, (s) => s?.insets)
   const shown = useIsFocused()
+  // UIKit keeps other tabs mounted. Only the focused page is on screen.
+  const skip = useStore(auditing) && !shown
   const full = useStore(ui, (s) => s.chartFullscreen)
   // an iPad has its tabs at the top
   const below = useWindowShape().horizontal !== 'regular'
@@ -49,7 +51,7 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
     if (shown) barInsets.set(insets)
   }, [shown, insets])
   return (
-    <div className={useDark() ? 'td' : 'td td-light'} data-testid={testID}>
+    <div className={useDark() ? 'td' : 'td td-light'} data-testid={testID} data-audit={skip ? 'skip' : undefined}>
       <ScreenShown.Provider value={shown}>{children(insets)}</ScreenShown.Provider>
     </div>
   )

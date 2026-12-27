@@ -2,13 +2,14 @@
 // where there is room. lib/layout.ts says where each stands. The chart's plot
 // runs beneath the system's bars.
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { useHeaderHeight } from 'one'
+import { useHeaderHeight, useWindowSize } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import { haptic } from '../lib/haptics'
 import { clearIn, dragPane, panesIn, railed, rowsTop, SASH, type Insets, type LayoutInput, type Rect } from '../lib/layout'
 import { ticketOpen, type Tab } from '../lib/nav'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
+import { auditing } from '../lib/testing'
 import { ChartPanel } from './ChartPanel'
 import { Page, Pane } from './Page'
 import { useWindowShape } from './reserve'
@@ -27,6 +28,9 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   const panes = useMemo(() => panesIn(shape, tab, { ticket, full, sizes, insets }), [shape, tab, ticket, full, sizes, insets])
   // the navigation bar is no safe area: a chart runs beneath it, rows begin under it
   const bar = useHeaderHeight()
+  // auditScreen measures the forced pose from the bottom of the simulator.
+  const win = useWindowSize()
+  const marginTop = useStore(auditing) ? Math.max(0, win.height - shape.height) : undefined
   // the search field is part of it, in a rail's window too
   const top = tab === 'search' ? Math.max(insets.top, bar) : rowsTop(insets, bar)
   const chart = useMemo(() => {
@@ -37,7 +41,7 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   }, [panes, shape, insets, top, tab, full])
   const mine = useMemo(() => panes.own && clearIn(panes.own, shape, { ...insets, top }, panes.ticket), [panes, shape, insets, top])
   return (
-    <div className="grow" style={{ position: 'relative' }}>
+    <div className="grow" style={{ position: 'relative', marginTop }}>
       {panes.chart && chart ? (
         <div key="chart" className="col" style={place(panes.chart)}>
           <ChartPanel clear={chart} />

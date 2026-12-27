@@ -244,6 +244,7 @@ export class ChartEngine {
   private motion = true
   private tagScale = 1
   private titled = false
+  private trouble?: string
   /** The first study pane that shows; `PHONE.studies` do. */
   private firstStudy = 1
   private lineBoxes: PhoneBox[] = []
@@ -1298,10 +1299,11 @@ export class ChartEngine {
     this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 
-  /** Phone look: the legend names the symbol, its price and the interval, for a chart alone on the screen. */
-  setTitled(on: boolean): void {
-    if (this.titled === on) return
+  /** Phone look: the legend names the symbol, its price and the interval, for a chart alone on the screen. `trouble`: why that price may be old. */
+  setTitled(on: boolean, trouble?: string): void {
+    if (this.titled === on && this.trouble === trouble) return
     this.titled = on
+    this.trouble = trouble
     this.invalidate(LAYER_OVERLAY)
   }
 
@@ -2187,10 +2189,11 @@ export class ChartEngine {
     if (!inHand && (this.legend === 'always' || pointed)) {
       const items: LegendItem[] = []
       if (this.titled) {
-        items.push({ name: this.symbol, value: n ? this.formatPrice(this.series.close[idx]!) : '', nameColor: t.textStrong, color: t.textStrong, strong: true })
+        items.push({ name: this.symbol, value: n ? this.formatPrice(this.series.close[idx]!) : '', nameColor: t.textStrong, color: this.trouble ? t.text : t.textStrong, strong: true })
         items.push({ name: this.intervalText, nameColor: t.text, color: t.text })
       }
       if (this.opts.legendTag) items.push({ name: this.opts.legendTag, nameColor: t.accent, color: t.accent, boxed: true })
+      if (this.titled && this.trouble) items.push({ name: this.trouble, nameColor: t.textStrong, color: t.textStrong })
       if (n > 0 && (!this.titled || pointed)) {
         const d = this.display
         const c = d.close[idx]!

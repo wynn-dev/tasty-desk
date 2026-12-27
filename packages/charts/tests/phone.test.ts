@@ -222,6 +222,17 @@ describe('the phone look', () => {
     expect(p.overlay.texts()).toContain('SIM')
   })
 
+  it('says beside an old price, alone on the screen, why it is old', () => {
+    const { chart, paint } = phone({ legendTag: 'SIM' })
+    chart.setTitled(true)
+    expect(paint().right).not.toContain('Offline since 17:09')
+    chart.setTitled(true, 'Offline since 17:09')
+    expect(paint().right).toContain('Offline since 17:09')
+    // where a bar says it, the legend does not
+    chart.setTitled(false, 'Offline since 17:09')
+    expect(paint().right).not.toContain('Offline since 17:09')
+  })
+
   it('stands every price at its row while it follows a table, and gives the drag up or down to it', () => {
     const { chart, p, paint } = phone()
     const { min, max } = chart.mainScale

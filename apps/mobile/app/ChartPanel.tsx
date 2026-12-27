@@ -18,7 +18,7 @@ import { chartHere, type ChartControls } from '../lib/chartHere'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
 import { conn } from '../lib/conn'
-import { connWords } from '../lib/connWords'
+import { connWords, lastReady } from '../lib/connWords'
 import { dragged, dropDragged } from '../lib/draggedOrder'
 import { dragFeel, ticker } from '../lib/dragFeel'
 import { useStrikeScale } from '../lib/followed'
@@ -165,7 +165,8 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
     barSheet.set('indicators')
     return () => barSheet.set((s) => (s === 'indicators' ? null : s))
   }, [open])
-  useEffect(() => engine.setTitled(full), [engine, full])
+  const { trouble } = connWords(c, useStore(lastReady))
+  useEffect(() => engine.setTitled(full, trouble), [engine, full, trouble])
   useEffect(() => engine.setMotion(motion), [engine, motion])
   useEffect(() => engine.setTagScale(Math.max(1, tags)), [engine, tags])
   const tag = full ? simulated(c.status?.env) : undefined

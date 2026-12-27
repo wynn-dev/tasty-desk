@@ -109,7 +109,7 @@ test(
     await until(app, exists(app, 'page-lists'), 'the desk')
     await refixture(app, { tab: 'portfolio' })
     await until(app, exists(app, 'page-portfolio'), 'Portfolio')
-    await app.getByTestId('open-settings').tap()
+    await app.getByRole('button', { name: 'Settings' }).tap()
     await until(app, exists(app, 'settings-conn'), 'Settings')
     for (const link of ['tastydesk://hello', 'tastydesk://nosuchroute/deeper?x=1', 'tastydesk:///pairing']) {
       openLink(link)

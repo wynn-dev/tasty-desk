@@ -48,7 +48,7 @@ test(
   async () => {
     const app = await desk()
     await refixture(app, { tab: 'portfolio', biometry: 'fail,wrong,pass', lockin: '8000' })
-    await app.getByTestId('open-settings').tap()
+    await app.getByRole('button', { name: 'Settings' }).tap()
     await until(app, exists(app, 'settings-conn'), 'Settings')
     await unlockInThree(app)
     await until(app, exists(app, 'settings-conn'), 'Settings, still open')

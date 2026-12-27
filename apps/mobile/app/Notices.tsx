@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
 import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
 import { conn } from '../lib/conn'
 import { noticesMost } from '../lib/layout'
-import { orderToShow, ticketOpen } from '../lib/nav'
+import { barSheet, orderToShow, ticketOpen } from '../lib/nav'
 import { opened } from '../lib/openedLink'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -41,13 +41,14 @@ function useNotices(): Notice[] {
   ]
 }
 
-/** Over the screens: above the bar, or at the top while a ticket's sheet has the bottom. */
+/** Over the screens: above the bar, or at the top while a sheet has the bottom. */
 export function FloatingNotices() {
   const list = useNotices()
   const bars = useStore(barInsets)
   const shape = useStore(windowShape)
   const beside = useTicketBeside()
-  const sheet = useStore(ticketOpen) && !beside
+  const writing = useStore(ticketOpen) && !beside
+  const sheet = useStore(barSheet, (s) => !!s) || writing
   const dark = useDark()
   const [all, setAll] = useState(false)
   const many = list.length > FEW

@@ -4,7 +4,6 @@ import { Tabs, usePathname, useRouter } from 'one'
 import { useEffect, useRef } from 'react'
 import { SymbolBar } from '../../app/SymbolBar'
 import { useDark } from '../../app/theme'
-import { useTicketBeside } from '../../app/TicketPlace'
 import { barSheet, orderToShow, pathOf, stood, tabAt, TABS, ticketOpen } from '../../lib/nav'
 import { ui } from '../../lib/state'
 import { useStore } from '../../lib/store'
@@ -39,12 +38,11 @@ function useTabFollows() {
 export default function TabsLayout() {
   useTabFollows()
   const full = useStore(ui, (s) => s.chartFullscreen)
-  const beside = useTicketBeside()
   const dark = useDark()
   const writing = useStore(ticketOpen)
   const sheet = useStore(barSheet, (s) => !!s)
   // a sheet would let it show through, and a ticket beside the chart has the symbol and its own button
-  const bar = !full && !writing && !(sheet && !beside)
+  const bar = !full && !writing && !sheet
   return (
     <Tabs
       screenOptions={{

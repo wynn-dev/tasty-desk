@@ -25,7 +25,7 @@ export function NoticeStrip({ sign, title, children, onOpen, onClose, testID }: 
     </>
   )
   return (
-    <UI.Glass tint={dark ? 'rgba(30, 30, 32, 0.94)' : 'rgba(255, 255, 255, 0.94)'} className="notice" style={{ borderRadius: 22 }} role="alert" data-testid={testID}>
+    <UI.Glass tint={dark ? 'rgba(30, 30, 32, 0.94)' : 'rgba(240, 240, 242, 0.96)'} className="notice" style={{ borderRadius: 22 }} role="alert" data-testid={testID}>
       <span className="noticeSign">
         <iOS.Image systemName={name} swiftStyle={{ fontSize: 21, width: 26, height: 26, foregroundStyle: dark ? onDark : onLight }} />
       </span>

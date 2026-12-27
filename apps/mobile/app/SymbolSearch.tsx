@@ -129,30 +129,35 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
 
   const message = !online ? 'Search needs the server' : error ? plainWords(error) : results?.length === 0 && q ? `Nothing for ${q}` : ''
   const height = Math.round(53 * scale)
+  const hits = rows.map(r => (
+    <ResultRow
+      key={r.symbol}
+      item={r}
+      busy={busy}
+      height={height}
+      onPick={() => void pick(r.symbol)}
+      add={showAdd ? {
+        list: list?.name ?? 'Main',
+        added: !!list?.items.some(it => it.symbol === r.symbol),
+        locked: !!listsLocked(c, lists.rev),
+        onAdd: () => void pick(r.symbol, true)
+      } : undefined}
+    />
+  ))
   return (
     <div className="col grow" data-testid="search-page">
       {message ? <span className={error ? 'down' : 'muted'} style={{ padding: 18 }}>{message}</span> : null}
       {spinner ? <UI.Spinner size="regular" aria-label="Searching" /> : null}
-      <iOS.List listStyle="plain" style={{ flex: 1 }} swiftStyle={{ scrollContentBackground: 'hidden' }}>
-        {rows.map(r => (
-          <iOS.VStack key={r.symbol} swiftStyle={{ listRowSeparator: { visibility: 'hidden', edges: 'all' }, listRowInsets: { edges: 'all', length: 0 } }}>
-            <iOS.Slot height={height}>
-            <ResultRow
-              item={r}
-              busy={busy}
-              height={height}
-              onPick={() => void pick(r.symbol)}
-              add={showAdd ? {
-                list: list?.name ?? 'Main',
-                added: !!list?.items.some(it => it.symbol === r.symbol),
-                locked: !!listsLocked(c, lists.rev),
-                onAdd: () => void pick(r.symbol, true)
-              } : undefined}
-            />
-            </iOS.Slot>
-          </iOS.VStack>
-        ))}
-      </iOS.List>
+      {/* The native list's Slot has no height in a One sheet with the keyboard up. */}
+      {showAdd ? (
+        <iOS.List listStyle="plain" style={{ flex: 1 }} swiftStyle={{ scrollContentBackground: 'hidden' }}>
+          {hits.map(hit => (
+            <iOS.VStack key={hit.key} swiftStyle={{ listRowSeparator: { visibility: 'hidden', edges: 'all' }, listRowInsets: { edges: 'all', length: 0 } }}>
+              <iOS.Slot height={height}>{hit}</iOS.Slot>
+            </iOS.VStack>
+          ))}
+        </iOS.List>
+      ) : <div className="col grow scroll">{hits}</div>}
     </div>
   )
 }
@@ -193,11 +198,10 @@ function ResultRow({ item, height, busy, onPick, add }: {
   )
 }
 
-export function SymbolSearch({ open, onClose, list, mode = 'add' }: {
+export function SymbolSearch({ open, onClose, list }: {
   open: boolean
   onClose: () => void
-  list?: string
-  mode?: 'add' | 'select'
+  list: string
 }) {
   const [query, setQuery] = useState('')
   const [submit, setSubmit] = useState(0)
@@ -213,16 +217,16 @@ export function SymbolSearch({ open, onClose, list, mode = 'add' }: {
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <SheetBody tall testID="watch-search" style={{ flex: 1, minHeight: 0 }}>
-            <div className="col grow" style={{ paddingBottom: 'var(--end, 0px)' }}>
+            <div className="col grow">
               <div className="row" style={{ padding: '16px 18px 0' }}>
-                <span className="section-head grow">{list ? `Add to ${list}` : 'Find'}</span>
+                <span className="section-head grow">Add to {list}</span>
                 <button type="button" className="iconBtn" onClick={onClose}>Cancel</button>
               </div>
               <SymbolField autoFocus onChange={setQuery} onSubmit={text => {
                 setQuery(text)
                 setSubmit(n => n + 1)
               }} />
-              <SearchResults submit={submit} query={query} addTo={mode === 'add' ? list : undefined} onSelect={inst => {
+              <SearchResults submit={submit} query={query} addTo={list} onSelect={inst => {
                 selectSymbol(inst)
                 onClose()
               }} />

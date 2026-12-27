@@ -27,3 +27,7 @@
   min-width: calc(82px * var(--fs));
   font-weight: 500;
 }
+.sheetBody .searchRow {
+  flex: none;
+  background-color: transparent;
+}

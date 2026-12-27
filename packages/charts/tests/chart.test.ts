@@ -3,6 +3,7 @@ import { ChartEngine } from '../src/chart/chart.ts'
 import { LAYER_ALL, LAYER_BACKGROUND, LAYER_MAIN, LAYER_OVERLAY, type ChartOptions } from '../src/chart/types.ts'
 import { DRAWING_TYPES, POINT_COUNT, type Drawing } from '../src/drawings/types.ts'
 import { HIT_BODY, HIT_NONE, hitTestDrawing, riskReward, fibPrice } from '../src/drawings/tools.ts'
+import type { Painter } from '../src/render/painter.ts'
 import { RecordingPainter } from '../src/render/recording.ts'
 import { randomBars } from './helpers.ts'
 
@@ -265,7 +266,7 @@ describe('floating bars', () => {
     chart.render(p, 100)
     const mid = y()
     expect(mid).not.toBe(start)
-    expect(chart.timeScale.x(420)).toBe(x)
+    expect(chart.timeScale.x(420)).toBeCloseTo(x, 9)
     chart.setInsets({})
     chart.render(p, 110)
     expect(y()).toBe(mid)
@@ -278,7 +279,65 @@ describe('floating bars', () => {
     chart.render(p, 600)
     expect(chart.mainPane.top).toBe(insets.top)
     expect(y()).toBe(start)
-    expect(chart.timeScale.x(420)).toBe(x)
+    expect(chart.timeScale.x(420)).toBeCloseTo(x, 9)
+  })
+
+  it('keeps new bars visible when controls return and follows a pan into the space they free', () => {
+    const onLatestInView = vi.fn()
+    const { chart, p } = makeChart({ onLatestInView })
+    chart.resize(466, 678)
+    chart.render(p)
+    const ts = chart.timeScale
+    const append = (now: number) => {
+      const last = chart.series.bar(chart.series.length - 1)
+      chart.updateBar({ ...last, time: last.time + 60 })
+      chart.render(p, now)
+    }
+    chart.setInsets({ right: 84 })
+    for (const now of [0, 100, 200]) {
+      append(now)
+      expect(ts.x(chart.series.length - 1) + ts.barSpacing / 2).toBeLessThanOrEqual(chart.plotWidth)
+    }
+    expect(onLatestInView).not.toHaveBeenCalledWith(false)
+    chart.scrollToLatest()
+    chart.render(p, 250)
+    const x = ts.x(chart.series.length - 1)
+    chart.setInsets({})
+    chart.render(p, 300)
+    chart.render(p, 500)
+    expect(ts.x(chart.series.length - 1)).toBeCloseTo(x)
+    ts.scrollBy(70)
+    append(600)
+    expect(ts.followLatest).toBe(true)
+    expect(ts.x(chart.series.length - 1)).toBeCloseTo(x + 70)
+    chart.setInsets({ right: 84 })
+    chart.render(p, 700)
+    chart.resize(951, 669)
+    chart.render(p, 900)
+    expect(ts.width).toBe(chart.plotWidth)
+  })
+
+  it('continues indicators, fills, comparison and baseline past the floating price axis', () => {
+    const { chart, p } = makeChart({ insets })
+    chart.resize(466, 678)
+    chart.addIndicator('bb')
+    chart.setCompare(randomBars(500, 7, T0, 60))
+    chart.timeScale.scrollBy(180)
+    const line = vi.spyOn(p.main as Painter, 'lineTo')
+    chart.render(p)
+    // Upper, middle and lower bands, both sides of their fill and the comparison.
+    const edge = chart.timeScale.x(Math.ceil(chart.timeScale.indexAt(chart.width)))
+    expect(line.mock.calls.filter(([x]) => x === edge)).toHaveLength(6)
+    chart.setSeriesType('baseline')
+    chart.render(p)
+    expect(p.main.ops.filter((op) => op.op === 'clip' && op.w === chart.plotWidth)).toHaveLength(0)
+  })
+
+  it('keeps the position badge inside the left inset', () => {
+    const { chart, p } = makeChart({ insets })
+    chart.setPositions([{ id: 'p', price: chart.series.close[499]!, quantity: 10 }])
+    chart.render(p)
+    expect(p.main.ops).toContainEqual(expect.objectContaining({ op: 'fillRect', x: insets.left + 8 }))
   })
 
   it('uses the same screen coordinates for pan, pinch, crosshair, drawings and order drags', () => {

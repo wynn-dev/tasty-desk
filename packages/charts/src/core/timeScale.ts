@@ -48,6 +48,11 @@ export class TimeScale {
     return to >= from
   }
 
+  /** Keep bars in place as the axis moves, stopping before it covers the live bar. */
+  moveRightEdge(dx: number): void {
+    this.rightIndex = Math.max(this.followLatest ? this.lastIndex : 1, this.rightIndex + dx / this.barSpacing)
+  }
+
   /** Pan by dx media px (positive = drag right = look into the past). */
   scrollBy(dx: number): void {
     this.rightIndex = this.right - dx / this.barSpacing

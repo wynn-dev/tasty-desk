@@ -180,7 +180,6 @@ export class ChartEngine {
   readonly timeScale = new TimeScale()
   readonly panes: Pane[] = [new Pane(3, true)]
   private readonly volScale = new PriceScale()
-  private timelineGutter = 0
   private readonly priceLabelYs: number[] = []
   private insets: ChartInsets = { top: 0, right: 0, bottom: 0, left: 0 }
   private transition?: { from: ChartInsets; to: ChartInsets; start?: number }
@@ -460,7 +459,6 @@ export class ChartEngine {
     if (prev.top === top && prev.right === right && prev.bottom === bottom && prev.left === left) return
     const to = { top: Math.max(0, top), right: Math.max(0, right), bottom: Math.max(0, bottom), left: Math.max(0, left) }
     if (this.mainPane.height && this.series.length) {
-      this.timelineGutter ||= this.axisWidth + this.insets.right
       this.transition = { from: { ...this.insets }, to }
     } else {
       this.insets = to
@@ -509,7 +507,6 @@ export class ChartEngine {
 
   scrollToLatest(): void {
     this.kinetic.reset()
-    this.timelineGutter = 0
     this.timeScale.scrollToLatest()
     this.invalidate(LAYER_ALL)
   }
@@ -538,7 +535,6 @@ export class ChartEngine {
   /** Show the last `bars` bars. */
   showLast(bars: number): void {
     // applied in frame(), after layout and data preparation, so width and last index are current
-    if (bars > 0) this.timelineGutter = 0
     this.pendingShowLast = bars
     this.invalidate(LAYER_ALL)
   }
@@ -832,7 +828,6 @@ export class ChartEngine {
 
   resize(width: number, height: number): void {
     if (width === this.width && height === this.height) return
-    if (this.width !== width && !this.transition) this.timelineGutter = 0
     this.width = width
     this.height = height
     this.invalidate(LAYER_ALL)
@@ -848,9 +843,11 @@ export class ChartEngine {
       move.start ??= now
       const t = Math.min(1, Math.max(0, (now - move.start) / 200))
       const f = t * t * (3 - 2 * t)
+      const right = this.insets.right
       for (const edge of ['top', 'right', 'bottom', 'left'] as const) {
         this.insets[edge] = move.from[edge] + (move.to[edge] - move.from[edge]) * f
       }
+      if (right !== this.insets.right) this.timeScale.moveRightEdge(right - this.insets.right)
       if (t === 1) this.transition = undefined
       this.dirty |= LAYER_ALL
     }
@@ -935,9 +932,7 @@ export class ChartEngine {
       p.scale.height = p.height
       y += h
     }
-    // The price axis floats independently of the timeline. Keep its original
-    // footprint across inset changes, including changes in tick label width.
-    this.timeScale.width = this.timelineGutter ? Math.max(1, this.width - this.timelineGutter) : this.plotWidth
+    this.timeScale.width = this.plotWidth
     const c = this.coords
     c.left = 0
     c.right = this.plotWidth
@@ -1314,9 +1309,10 @@ export class ChartEngine {
     // user pans past an axis, continue drawing on the far side of it.
     const beyond = this.insets.right && p.clipOutRect && ts.x(n - 1) + ts.barSpacing / 2 > plotW + this.axisWidth
     const below = this.insets.bottom && p.clipOutRect && this.panes.length === 1 && (!ms.autoScale || beyond)
+    const right = beyond ? this.width : plotW
     const i1 = beyond ? Math.min(n - 1, Math.ceil(ts.indexAt(this.width))) : this.i1
     p.save()
-    p.clipRect(0, 0, beyond ? this.width : plotW, below ? this.height : mp.bottom)
+    p.clipRect(0, 0, right, below ? this.height : mp.bottom)
     if (below) p.clipOutRect?.(0, this.timeAxisY, this.width, TIME_AXIS_H)
     if (beyond) p.clipOutRect?.(plotW, 0, this.axisWidth, this.timeAxisY)
     if (i1 >= i0) {
@@ -1326,7 +1322,7 @@ export class ChartEngine {
         if (this.opts.volumeOverlay) p.setAlpha(1)
       }
       // indicator fills sit under the price
-      for (const ind of mp.indicators) if (!ind.hidden) this.paintIndicatorFills(p, ind, ms)
+      for (const ind of mp.indicators) if (!ind.hidden) this.paintIndicatorFills(p, ind, ms, i1)
       switch (this.seriesType) {
         case 'bars':
           drawOhlcBars(p, disp, i0, i1, ts, ms, t.up, t.down)
@@ -1341,13 +1337,13 @@ export class ChartEngine {
           drawArea(p, disp.close, Math.max(0, i0 - 1), Math.min(n - 1, i1 + 1), ts, ms, t.line1, t.areaTop, t.areaBottom, mp.bottom)
           break
         case 'baseline':
-          drawBaseline(p, disp.close, Math.max(0, i0 - 1), Math.min(n - 1, i1 + 1), ts, ms, disp.close[i0]!, t.up, t.down, 'rgba(38,182,124,0.14)', 'rgba(240,68,79,0.14)', 0, plotW, t.baseline)
+          drawBaseline(p, disp.close, Math.max(0, i0 - 1), Math.min(n - 1, i1 + 1), ts, ms, disp.close[i0]!, t.up, t.down, 'rgba(38,182,124,0.14)', 'rgba(240,68,79,0.14)', 0, right, t.baseline)
           break
         default:
           drawCandles(p, disp, i0, i1, ts, ms, t.up, t.down)
       }
-      if (this.compare && ms.mode === 'percent') this.paintCompare(p)
-      for (const ind of mp.indicators) if (!ind.hidden) this.paintIndicator(p, ind, mp)
+      if (this.compare && ms.mode === 'percent') this.paintCompare(p, i1)
+      for (const ind of mp.indicators) if (!ind.hidden) this.paintIndicator(p, ind, mp, i1, right)
     }
     // drawings (the one being edited is drawn on the overlay)
     const active = this.activeDrawingId()
@@ -1408,18 +1404,18 @@ export class ChartEngine {
     p.restore()
   }
 
-  private paintIndicatorFills(p: Painter, ind: IndicatorInstance, sc: PriceScale): void {
+  private paintIndicatorFills(p: Painter, ind: IndicatorInstance, sc: PriceScale, i1 = this.i1): void {
     const fills = ind.def.fills?.(ind.params, this.theme)
-    if (!fills || this.i1 < this.i0) return
+    if (!fills || i1 < this.i0) return
     for (const f of fills) {
       const oa = ind.outputs[f.a]!
       const off = oa.offset ?? 0
-      const j0 = Math.max(0, this.i0 - off - 1), j1 = Math.min(this.series.length - 1, this.i1 - off + 1)
+      const j0 = Math.max(0, this.i0 - off - 1), j1 = Math.min(this.series.length - 1, i1 - off + 1)
       if (ind.out[f.a] && ind.out[f.b]) drawFill(p, ind.out[f.a]!, ind.out[f.b]!, j0, j1, off, this.timeScale, sc, f)
     }
   }
 
-  private paintIndicator(p: Painter, ind: IndicatorInstance, pane: Pane): void {
+  private paintIndicator(p: Painter, ind: IndicatorInstance, pane: Pane, i1 = this.i1, right = this.plotWidth): void {
     if (ind.def.draw) {
       ind.def.draw({
         painter: p,
@@ -1427,9 +1423,9 @@ export class ChartEngine {
         bars: this.series,
         params: ind.params,
         from: this.i0,
-        to: this.i1,
+        to: i1,
         left: 0,
-        right: this.plotWidth,
+        right,
         top: pane.top,
         bottom: pane.bottom,
         toY: (v) => pane.scale.toY(v),
@@ -1442,12 +1438,12 @@ export class ChartEngine {
       const vals = ind.out[o]
       if (!vals || ind.style[spec.key]?.visible === false) continue
       const off = spec.offset ?? 0
-      const j0 = Math.max(0, this.i0 - off - 1), j1 = Math.min(this.series.length - 1, this.i1 - off + 1)
+      const j0 = Math.max(0, this.i0 - off - 1), j1 = Math.min(this.series.length - 1, i1 - off + 1)
       drawOutput(p, spec, vals, j0, j1, this.timeScale, pane.scale)
     }
   }
 
-  private paintCompare(p: Painter): void {
+  private paintCompare(p: Painter, i1: number): void {
     const c = this.compare!
     const al = c.aligned
     const base = al[this.i0]!
@@ -1458,7 +1454,7 @@ export class ChartEngine {
     p.setLineDash(SOLID)
     p.beginPath()
     let pen = false
-    for (let i = Math.max(0, this.i0 - 1); i <= Math.min(this.series.length - 1, this.i1 + 1); i++) {
+    for (let i = Math.max(0, this.i0 - 1); i <= Math.min(this.series.length - 1, i1 + 1); i++) {
       const v = al[i]!
       if (v !== v) {
         pen = false
@@ -1508,7 +1504,7 @@ export class ChartEngine {
         text += `   ${pnl >= 0 ? '+' : '−'}${Math.abs(pnl).toFixed(2)}`
       }
     }
-    labelBox(p, text, 8, y, 'left', color, t.background, 10)
+    labelBox(p, text, this.insets.left + 8, y, 'left', color, t.background, 10)
   }
 
   private paintOrder(p: Painter, o: OrderLine, overridePrice?: number): void {

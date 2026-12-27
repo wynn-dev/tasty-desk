@@ -5,7 +5,7 @@ import { replacements } from '@tasty-desk/core/replaced'
 import type { Order, Position } from '@tasty-desk/core/types'
 import { iOS } from 'one/ios'
 import * as UI from 'one/ui'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react'
 import { alertsToShow, removeAlerts, seenAlert, useAlerts, useAlertsLocked } from '../lib/alerts'
 import { orderToShow } from '../lib/nav'
 import { brackets, lostOf } from '../lib/brackets'
@@ -23,7 +23,7 @@ import { openContract } from '../lib/openContract'
 import { bracketMates, selectAccount, ticketPhase } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, totals, viewOf, type PositionView } from '../lib/pnl'
-import { portfolioKey, portfolioPlace } from '../lib/portfolio'
+import { portfolioKey, portfolioPlace, portfolioToShow } from '../lib/portfolio'
 import { exitsOf, trackOf, type Exit } from '../lib/positionTrack'
 import { useQuoteBook } from '../lib/quotes'
 import { selectSymbol, ui, type PortfolioPart } from '../lib/state'
@@ -79,7 +79,7 @@ function AccountHead({ positions, loading }: { positions: PositionView[]; loadin
         <div className="row pfWrap" style={{ columnGap: 12 }}>
           <span className="pfTotal" aria-label={'Net liquidation ' + value(money(b?.netLiq))} data-testid="net-liq">{dollars(b?.netLiq)}</span>
           <div className="row pfWrap" style={{ gap: 6 }}>
-            <span className={'pfMain ' + tone(day, old)} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
+            <span className={'pfMain ' + tone(day, old)} style={{ minWidth: pt(70), textAlign: 'right' }} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
             <span className="muted">{a && a.accounts.length > 1 ? 'today ' + suffix : 'today'}</span>
           </div>
         </div>
@@ -103,14 +103,17 @@ function AccountHead({ positions, loading }: { positions: PositionView[]; loadin
 }
 
 /** An unconfirmed size stays the server's last report, even after the refresh. */
-function PendingSize({ symbol }: { symbol: string }) {
-  const state = useSettling(symbol)
+function PendingSize() {
   const [show, setShow] = useState(false)
   useEffect(() => {
     const spin = setTimeout(() => setShow(true), 300)
     return () => clearTimeout(spin)
   }, [])
-  return state === 'late' ? <span className="muted">{SETTLING_WORDS.late}</span> : <span aria-label="Size unconfirmed" style={{ width: 18 }}>{show ? <UI.Spinner size="regular" color="#9a9a9e" /> : null}</span>
+  return <div aria-label="Size unconfirmed" style={{ width: 18, height: 18 }}>{show ? <UI.Spinner size="regular" color="#9a9a9e" /> : null}</div>
+}
+
+function LateSize({ symbol }: { symbol: string }) {
+  return useSettling(symbol) === 'late' ? <span className="muted">{SETTLING_WORDS.late}</span> : null
 }
 
 function Track({ row, exits }: { row: PositionView; exits: Exit[] }) {
@@ -171,7 +174,7 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
                   <div className="row pfWrap" style={{ columnGap: 8 }}>
                     <span className="pfMain">{name}</span>
                     <span className={p.stale || !live ? 'muted' : 'pfSize'}>{sizeOf(p)}</span>
-                    {p.stale ? <PendingSize symbol={p.symbol} /> : null}
+                    {p.stale ? <PendingSize /> : null}
                     {warning ? <span className={live && warning === 'Stop lost' ? 'down' : 'muted'}>{warning}</span> : null}
                     <span className="grow" />
                     {width >= 440 ? <span className="muted">Δ {greek(v.delta)}{isOption(p.instrumentType) ? '   θ ' + greek(v.theta) : ''}</span> : null}
@@ -183,6 +186,7 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
                     <span className={stale ? 'muted pfPrice' : 'pfPrice'} style={{ textAlign: 'right' }}>{now}</span>
                     <span className={'pfDay ' + tone(day, stale)}>{profit(day)}</span>
                   </div>
+                  {p.stale ? <LateSize symbol={p.symbol} /> : null}
                 </button>
                 {expanded === p.key ? <PositionDetail row={v} working={working} exits={exits} id={testID} /> : null}
                 </div>
@@ -216,10 +220,10 @@ function PositionDetail({ row, working, exits, id }: { row: PositionView; workin
       {offered.kind === 'orders' ? offered.orders.map((o) => {
         const exit = exits.find((e) => e.order.id === o.id)
         return (
-          <div className="row pfWrap" style={{ gap: 8 }} key={o.id}>
+          <div className={live ? 'row pfWrap' : 'row pfWrap muted'} style={{ gap: 8 }} key={o.id}>
             <div className="col" style={{ flex: '1 1 124px' }}>
               <span>{exit ? exit.kind : legs(o)} {value(priceOf(o, known))}</span>
-              <span className="muted">{exit ? (p.quantity < 0 ? 'Buy ' : 'Sell ') + (o.legs[0].quantity ? leftOf(o, o.legs[0]) : '?') + ', ' + exit.state.toLowerCase() : orderStatusText(o)}</span>
+              <span className="muted">{exit ? (p.quantity < 0 ? 'Buy ' : 'Sell ') + (o.legs[0].quantity ? leftOf(o, o.legs[0]) : '–') + ', ' + exit.state.toLowerCase() : orderStatusText(o)}</span>
             </div>
             <OrderActions order={o} compact />
           </div>
@@ -228,7 +232,7 @@ function PositionDetail({ row, working, exits, id }: { row: PositionView; workin
       {c.tradeKey === 'setup' ? <span className="muted">Turn on the trade key</span> : null}
       <div className="row pfWrap" style={{ gap: 7 }}>
         {offered.kind !== 'orders' ? (
-          <button type="button" className="pfAction pfPrimary" disabled={!live || !gate.canTrade || offered.kind === 'updating'} data-testid={id + '-trade'} onClick={() => openPosition(p, working)}>Trade</button>
+          <button type="button" className="pfAction pfPrimary" disabled={!live || !gate.canPreview || offered.kind === 'updating'} data-testid={id + '-trade'} onClick={() => openPosition(p, working)}>Trade</button>
         ) : null}
         <button type="button" className="pfAction" disabled={!instrument} data-testid={id + '-chart'} onClick={() => instrument && selectSymbol(instrument, 'chart')}>Chart</button>
         <button type="button" className="pfAction" disabled={!instrument && !isOption(p.instrumentType)} data-testid={id + '-options'} onClick={options}>Options</button>
@@ -505,20 +509,24 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
 type Place = ReturnType<typeof portfolioPlace>
 
 function List({ place, part, children }: { place: Place; part: PortfolioPart; children: ReactNode }) {
-  const scroller = useRef<{ scrollTo(o: { x: number; y: number; animated: boolean }): void } | null>(null)
-  const restoring = useRef(true)
+  const scroller = useRef<ComponentRef<typeof UI.Scroll>>(null)
   const request = useStore(orderToShow)
+  const restoring = useRef(!request)
   const offset = useRef(place.place[part])
+  // Once a notice has taken us to an order, don't jump back when its row resizes.
+  useEffect(() => {
+    if (request) restoring.current = false
+  }, [request])
   useEffect(() => () => place.scroll(part, offset.current), [place, part])
   return (
     <UI.Scroll
-      ref={scroller as never}
+      ref={scroller}
       style={{ flex: 1 }}
       onContentLayout={() => {
         if (!request && restoring.current && offset.current > 0) scroller.current?.scrollTo({ x: 0, y: offset.current, animated: false })
       }}
       onScroll={(e) => {
-        if (e.phase === 'drag-start' || e.phase === 'scroll-to-top') restoring.current = false
+        if (e.userInitiated || e.phase === 'drag-start' || e.phase === 'scroll-to-top') restoring.current = false
         if (restoring.current) return
         offset.current = Math.max(0, Math.min(e.offset.y, e.content.height - e.viewport.height))
         if (e.phase === 'drag-end' || e.phase === 'momentum-end' || e.phase === 'scroll-to-top') place.scroll(part, offset.current)
@@ -545,7 +553,7 @@ function Portfolio({ id }: { id?: string }) {
   const scale = useTextScale()
   const loading = !a || a.loaded === false && !a.balances && !a.positions.length && !a.orders.length
   const positions = usePositions()
-  const choice = useStore(ui, (s) => s.portfolio)
+  const choice = useStore(portfolioToShow)
   const requested = useStore(orderToShow)
   const sending = useStore(ticketPhase, (p) => p.kind === 'sending')
   useEffect(() => {
@@ -560,14 +568,14 @@ function Portfolio({ id }: { id?: string }) {
       setPart('orders')
     }
   }, [a, requested, part, place, sending])
-  const previous = useRef(choice)
   useEffect(() => {
-    if (previous.current !== choice) {
-      previous.current = choice
+    if (!id || !choice) return
+    portfolioToShow.set(null)
+    if (!requested) {
       place.select(choice)
       setPart(choice)
     }
-  }, [choice, place])
+  }, [id, choice, place, requested])
   const header = (
     <>
       <AccountHead positions={positions} loading={loading} />

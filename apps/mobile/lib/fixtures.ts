@@ -9,6 +9,7 @@ import type { LayoutInput } from './layout'
 import { lock, lockNow } from './lock'
 import { newTicket } from './orders'
 import { stored, writeJson } from './persist'
+import { portfolioToShow } from './portfolio'
 import { sent } from './sent'
 import { closeTicket, knownTab, openTicket, type Tab } from './nav'
 import { settings, ui, type VolViewId } from './state'
@@ -28,6 +29,7 @@ function show(what: string) {
   if (what === 'ticket') openTicket()
   else closeTicket()
   const part = what === 'orders' || what === 'positions' ? what : undefined
+  if (part) portfolioToShow.set(part)
   ui.set((s) => ({ ...s, tab: part ? 'portfolio' : what === 'ticket' ? s.tab : knownTab(what) satisfies Tab, portfolio: part ?? s.portfolio, chartFullscreen: false }))
 }
 
@@ -40,6 +42,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     await unpair()
     for (const k of One.Storage.getAllKeys()) if (k.startsWith(stored('td.'))) One.Storage.removeItem(k)
     sent.set([])
+    portfolioToShow.set(null)
     // `fresh=1`: as if the app had just been installed
     setNewInstall(p.get('fresh') === '1')
     newTicket(emptyDraft())

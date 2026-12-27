@@ -2,6 +2,11 @@
 // No figures, symbols or orders are saved here.
 import { readJson, writeJson } from './persist'
 import type { PortfolioPart } from './state'
+import { createStore } from './store'
+
+/** A request to open a list, even before Portfolio mounts or the account arrives.
+ * A plain tab change makes no request and restores the account's own choice. */
+export const portfolioToShow = createStore<PortfolioPart | null>(null)
 
 export function portfolioKey(server?: string, env?: string, account?: string) {
   return server && env && account ? 'td.portfolio.' + JSON.stringify([server, env, account]) : undefined

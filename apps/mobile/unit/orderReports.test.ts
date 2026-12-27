@@ -1,14 +1,15 @@
 import { createElement, type ReactNode } from 'react'
 import { createRequire } from 'node:module'
 import { expect, it, vi } from 'vitest'
-import type { Order, Position } from '@tasty-desk/core/types'
+import type { Order, OrderIntent, Position } from '@tasty-desk/core/types'
 import { fitColumns } from '../lib/chain'
 import { ordersForChart } from '../lib/orderRows'
 import { noLegReports, legReports, option, neighbor, partialVertical, reports, thenLive } from '../../../packages/core/tests/orderReports'
 import { ChangePrice } from '../app/ChangePrice'
 import { ChainGrid, useChainMarks } from '../app/chain/Grid'
-import { Orders } from '../app/Account'
+import { AccountScreen, Orders } from '../app/Account'
 import { account } from '../lib/data'
+import { intents } from '../lib/intents'
 
 const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-dom/server')
 
@@ -16,7 +17,7 @@ const permissions = vi.hoisted(() => ({ now: ['modify'], readOnly: false }))
 
 // Render the screen with a paired device, synchronous snapshots and plain swipe controls.
 vi.mock('one', () => ({ One: {} }))
-vi.mock('one/ios', () => ({ iOS: { ContentUnavailableView: () => null, Gauge: () => null } }))
+vi.mock('one/ios', () => ({ iOS: { ContentUnavailableView: () => null, Gauge: () => null, Picker: () => null, Text: () => null } }))
 vi.mock('one/ui', () => ({
   Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' },
   Scroll: ({ children }: { children: ReactNode }) => children,
@@ -28,21 +29,46 @@ vi.mock('../lib/store', async (real) => ({ ...await real(), useStore: (store: { 
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet: () => {} }))
 vi.mock('../lib/alerts', () => ({ useAlerts: () => [], alertsToShow: () => [], useAlertsLocked: () => null }))
 vi.mock('../lib/orderEntry', () => ({}))
-vi.mock('../lib/orders', () => ({ bracketMates: () => [], changePhase: { get: () => ({ kind: 'editing' }) } }))
+vi.mock('../lib/orders', () => ({ bracketMates: () => [], ticketPhase: { get: () => ({ kind: 'editing' }) }, changePhase: { get: () => ({ kind: 'editing' }) } }))
 vi.mock('../lib/openContract', () => ({}))
-vi.mock('../lib/quotes', () => ({ useQuoteBook: () => ({ fresh: () => false }), useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
+vi.mock('../lib/quotes', () => ({ useQuoteBook: () => ({ quote: () => undefined, fresh: () => false }), useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
 vi.mock('../lib/subs', () => ({ useTicks: () => undefined, useQuoteSubs: () => {} }))
 vi.mock('../app/SheetBody', () => ({ SheetBody: ({ children }: { children: ReactNode }) => children, SheetTitle: 'h2' }))
 vi.mock('../app/visible', () => ({ SaysOutcome: () => null, useVisible: () => true }))
 vi.mock('../app/PriceBox', () => ({ PriceBox: () => null }))
 vi.mock('../app/reserve', () => ({ windowShape: { get: () => null } }))
-vi.mock('../app/IntentNotice', () => ({}))
+vi.mock('../app/IntentNotice', () => ({ IntentNotice: ({ testID }: { testID: string }) => testID }))
 vi.mock('../app/IntentView', () => ({}))
 
 function screen(...orders: Order[]) {
   account.set({ accounts: [], positions: [], orders })
   return renderToStaticMarkup(createElement(Orders, {}))
 }
+
+it('puts unknown sends with Check now above newer pending sends and working orders', () => {
+  const action = (id: string, outcome: string) => ({ id, outcome, principal: { kind: 'device', id: 'dev_1' } }) as OrderIntent
+  intents.set([action('new', 'pending'), action('check', 'unknown')])
+  try {
+    expect(screen(neighbor)).toMatch(/intent-check.*intent-new.*data-testid="order-/)
+  } finally {
+    intents.set([])
+  }
+})
+
+it('shows only the last position size through a fill and waits for the account to confirm it', () => {
+  const position: Position = { key: 'held', accountNumber: neighbor.accountNumber, symbol: 'AMD', underlying: 'AMD', instrumentType: 'Equity', quantity: 50, stale: true }
+  const fill: Order = { ...neighbor, status: 'Filled', legs: [{ symbol: 'AMD', instrumentType: 'Equity', action: 'Buy to Open', quantity: 5 }] }
+  const show = (p: Position) => {
+    account.set({ accounts: [], positions: [p], orders: [fill] })
+    return renderToStaticMarkup(createElement(AccountScreen))
+  }
+  const pending = show(position)
+  expect(pending).toContain('AMD, 50 shares, Size unconfirmed, No exits, average –, now –')
+  expect(pending).not.toContain('55 shares')
+  const confirmed = show({ ...position, stale: false, quantity: 54 })
+  expect(confirmed).toContain('AMD, 54 shares, No exits')
+  expect(confirmed).not.toContain('Size unconfirmed')
+})
 
 it.each(reports)('$status order with $field $how leaves both rows intact', ({ working, field, order }) => {
   const complete = screen(neighbor).match(/<section>.*?<\/section>/)![0]

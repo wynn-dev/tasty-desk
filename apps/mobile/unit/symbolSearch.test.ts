@@ -1,16 +1,23 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { SymbolSearch } from '../app/SymbolSearch'
+import { SearchResults, SymbolSearch } from '../app/SymbolSearch'
 import { mount } from './hooks'
 
 const { call, addSymbol, selectSymbol } = vi.hoisted(() => ({ call: vi.fn(), addSymbol: vi.fn(async () => {}), selectSymbol: vi.fn() }))
 vi.mock('react', async (real) => ({ ...(await real<object>()), ...(await import('./hooks')).hooks }))
 vi.mock('../lib/conn', () => ({ call, conn: { get: () => ({ state: 'ready' }) } }))
-vi.mock('../lib/store', () => ({ useStore: (s: { get(): unknown }, select: (x: unknown) => unknown) => select(s.get()) }))
+vi.mock('one/ios', () => ({ iOS: { List: 'list', Slot: 'slot', NavigationStack: 'nav', Toolbar: 'header', ToolbarItem: 'button', Button: 'button' } }))
+vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' } }))
+vi.mock('../lib/store', () => ({ useStore: (s: { get(): unknown }, select?: (x: unknown) => unknown) => select ? select(s.get()) : s.get() }))
+vi.mock('../lib/data', () => ({ watchlists: { get: () => ({ lists: [] }) } }))
+vi.mock('../lib/recentSymbols', () => ({ recentSymbols: { get: () => [] } }))
+vi.mock('../lib/quotes', () => ({}))
+vi.mock('../lib/subs', () => ({ useQuoteSubs() {} }))
+vi.mock('../app/theme', () => ({}))
 vi.mock('../lib/haptics', () => ({ haptic: { success() {}, error() {} } }))
 vi.mock('../lib/lists', () => ({ addSymbol }))
-vi.mock('../lib/state', () => ({ selectSymbol }))
-vi.mock('../lib/textScale', () => ({ pt: (n: number) => n }))
-vi.mock('../app/SheetBody', () => ({ TallSheet: 'section' }))
+vi.mock('../lib/state', () => ({ selectSymbol, ui: { get: () => ({ watchlist: 'Main' }) } }))
+vi.mock('../lib/textScale', () => ({ useTextScale: () => 1 }))
+vi.mock('../app/SheetBody', () => ({ SheetBody: 'section' }))
 
 const GME = { symbol: 'GME', streamerSymbol: 'GME', instrumentType: 'Equity' }
 const props = { open: true, list: 'Main', onClose: vi.fn() }
@@ -19,12 +26,30 @@ let refuse: (e: Error) => void
 
 /** The search with GME typed and its exact look-up tapped, the server not having answered yet. */
 function looking() {
-  const search = mount(SymbolSearch, props)
-  search.render()
-  search.find((e) => e.type === 'input')!.props.onChange({ target: { value: 'gme' } })
-  search.render()
-  const done: Promise<void> = search.find((e) => e.props.symbol === 'GME')!.props.onPick('GME')
-  return { search, done }
+  const sheet = mount(SymbolSearch, props)
+  sheet.render()
+  sheet.find(e => e.props.swiftStyle?.searchable)!.props.swiftStyle.searchable.onChange('gme')
+  sheet.render()
+  const results = () => mount(SearchResults, sheet.find(e => e.type === SearchResults)!.props)
+  let child = results()
+  child.render()
+  // The keyboard submits the exact spelling even if suggestions are still coming.
+  child.render({ ...sheet.find(e => e.type === SearchResults)!.props, submit: 1 })
+  const search = {
+    unmount() { child.unmount(); sheet.unmount() },
+    render(next = props) {
+      sheet.render(next)
+      if (!next.open) {
+        expect(sheet.find(e => e.type === SearchResults)).toBeUndefined()
+        child.unmount()
+      } else {
+        child = results()
+        child.render()
+      }
+    },
+    get shown() { return child.shown }
+  }
+  return { search, done: new Promise(resolve => setTimeout(resolve, 0)) }
 }
 
 beforeEach(() => {

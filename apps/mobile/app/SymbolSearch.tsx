@@ -1,137 +1,234 @@
-// Symbol search with live suggestions (symbols.search, debounced), then
-// symbols.resolve for the exact instrument (stocks, ETFs, /futures, options).
 import { plainWords } from '@tasty-desk/core/orderWords'
-import { instrumentTypeOfSymbol, nameOf } from '@tasty-desk/core/symbols'
+import { classifyInput, nameOfSymbol, occToStreamer } from '@tasty-desk/core/symbols'
 import type { Instrument } from '@tasty-desk/core/types'
+import { iOS } from 'one/ios'
+import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { call, conn } from '../lib/conn'
+import { watchlists } from '../lib/data'
+import { dayChange, dayChangePct, dir, pct, px } from '../lib/format'
 import { haptic } from '../lib/haptics'
-import { addSymbol } from '../lib/lists'
-import { selectSymbol } from '../lib/state'
+import { addSymbol, listsLocked } from '../lib/lists'
+import { useFresh, useQuote } from '../lib/quotes'
+import { recentSymbols } from '../lib/recentSymbols'
+import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
-import { pt } from '../lib/textScale'
-import { TallSheet } from './SheetBody'
+import { useQuoteSubs } from '../lib/subs'
+import { useTextScale } from '../lib/textScale'
+import { SheetBody } from './SheetBody'
+import { useDark } from './theme'
 
-export function SymbolSearch({
-  open,
-  onClose,
-  list,
-  mode = 'add'
-}: {
-  open: boolean
-  onClose: () => void
-  list?: string
-  /** add to the list, or just switch every panel to the symbol */
-  mode?: 'add' | 'select'
-}) {
-  const [query, setQuery] = useState('')
-  const [results, setResults] = useState<{ symbol: string; description: string }[]>([])
-  const [error, setError] = useState<string | null>(null)
+interface Match {
+  symbol: string
+  description?: string
+  streamerSymbol?: string
+}
+
+interface ResultsProps {
+  query: string
+  onSelect: (inst: Instrument) => void
+  addTo?: string
+  /** Only the Search tab offers Add alongside each result. */
+  showAdd?: boolean
+  submit?: number
+}
+
+// The search endpoint returns names, not quote keys. A futures product
+// needs the server to pick the front contract before we can display a price.
+async function suggest(query: string): Promise<Match[]> {
+  const kind = classifyInput(query).kind
+  if (kind !== 'equity' && kind !== 'future-product') return [await call('symbols.resolve', { input: query })]
+  const found = (await call('symbols.search', { query })).slice(0, 25)
+  if (kind === 'future-product' && !found.length && query.length > 1) return [await call('symbols.resolve', { input: query })]
+  const rows = await Promise.all(found.map(async (hit): Promise<Match> => {
+    if (hit.symbol.startsWith('/')) {
+      try {
+        return await call('symbols.resolve', { input: hit.symbol })
+      } catch {
+        return hit
+      }
+    }
+    return { ...hit, streamerSymbol: occToStreamer(hit.symbol) ?? hit.symbol }
+  }))
+  return [...new Map(rows.map(row => [row.symbol, row])).values()]
+}
+
+export function SearchResults({ query, onSelect, addTo, showAdd = false, submit = 0 }: ResultsProps) {
+  const q = query.trim().toUpperCase()
+  const c = useStore(conn)
+  const online = c.state === 'ready'
+  const lists = useStore(watchlists)
+  const current = useStore(ui, s => s.watchlist)
+  const list = lists.lists.find(l => l.name === current) ?? lists.lists[0]
+  const recent = useStore(recentSymbols)
+  const [results, setResults] = useState<Match[] | null>(null)
+  const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const online = useStore(conn, (c) => c.state === 'ready')
+  const [spinner, setSpinner] = useState(false)
+  const lastSubmit = useRef(submit)
   const seq = useRef(0)
-  /** the look-up under way; closing the search drops it */
-  const lookUp = useRef(0)
+  const rows = !online ? [] : q ? results ?? [] : recent
+  const scale = useTextScale()
+  useQuoteSubs(rows.map(r => r.streamerSymbol))
 
   useEffect(() => {
-    if (!open) {
-      setQuery('')
-      setResults([])
-      setError(null)
-      setBusy(false)
-    }
-    return () => void lookUp.current++
-  }, [open])
-
-  useEffect(() => {
-    const q = query.trim()
-    if (!q || !online) {
-      setResults([])
-      return
-    }
-    const n = ++seq.current
-    const t = setTimeout(() => {
-      call('symbols.search', { query: q })
-        .then((r) => n === seq.current && setResults(r.slice(0, 25)))
-        .catch(() => n === seq.current && setResults([]))
+    setResults(null)
+    setBusy(false)
+    setError('')
+    let active = true
+    const t = setTimeout(async () => {
+      if (!q || !online) return
+      try {
+        const matches = await suggest(q)
+        if (active) setResults(matches)
+      } catch (e) {
+        if (active) setError((e as Error).message)
+      }
     }, 140)
-    return () => clearTimeout(t)
-  }, [query, online])
+    return () => {
+      active = false
+      seq.current++
+      clearTimeout(t)
+    }
+  }, [q, online])
 
-  async function pick(symbol: string) {
-    const n = ++lookUp.current
+  const loading = online && !error && (busy || (!!q && !results))
+  useEffect(() => {
+    setSpinner(false)
+    if (!loading) return
+    const t = setTimeout(() => setSpinner(true), 300)
+    return () => clearTimeout(t)
+  }, [loading, q])
+
+  async function pick(symbol: string, add = false) {
+    if (!online || busy) return
+    const n = ++seq.current
     setBusy(true)
-    setError(null)
+    setError('')
     try {
-      const inst: Instrument = await call('symbols.resolve', { input: symbol })
-      if (n !== lookUp.current) return
+      const inst = await call('symbols.resolve', { input: symbol })
+      if (n !== seq.current) return
+      if (add || addTo) await addSymbol(addTo ?? list?.name ?? 'Main', inst)
+      if (n !== seq.current) return
+      if (!add) onSelect(inst)
       haptic.success()
-      if (mode === 'add' && list) await addSymbol(list, inst)
-      if (n !== lookUp.current) return
-      selectSymbol(inst)
-      onClose()
     } catch (e) {
-      if (n !== lookUp.current) return
-      haptic.error()
+      if (n !== seq.current) return
       setError((e as Error).message)
+      haptic.error()
     } finally {
-      if (n === lookUp.current) setBusy(false)
+      if (n === seq.current) setBusy(false)
     }
   }
+  useEffect(() => {
+    if (submit === lastSubmit.current) return
+    lastSubmit.current = submit
+    if (q) void pick(q)
+  }, [submit])
 
+  const message = !online ? 'Search needs the server' : error ? plainWords(error) : results?.length === 0 && q ? `Nothing for ${q}` : ''
+  const height = Math.round(53 * scale)
   return (
-    <TallSheet
-      open={open}
-      title={mode === 'add' ? `Add to ${list ?? 'watchlist'}` : 'Symbol'}
-      share={0.92}
-      onClose={onClose}
-      top={
-        <div className="section">
-          <input
-            className="input"
-            data-testid="search-input"
-            aria-label="Search symbols"
-            placeholder="AAPL, /ES, SPY 250117C600…"
-            autoCapitalize="characters"
-            autoCorrect="off"
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery((e.target as HTMLInputElement).value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && query.trim()) void pick(query.trim().toUpperCase())
-            }}
-          />
-          {!online ? <span className="bannerWarn" style={{ fontSize: pt(12) }}>Offline: search needs the server.</span> : null}
-          {error ? <span className="down" style={{ fontSize: pt(12) }}>{plainWords(error)}</span> : null}
-        </div>
-      }
-    >
-      {query.trim() && !results.some((r) => r.symbol.toUpperCase() === query.trim().toUpperCase()) ? (
-        <ResultRow symbol={query.trim().toUpperCase()} description="Look up exactly this" onPick={pick} busy={busy} />
-      ) : null}
-      {results.map((r) => (
-        <ResultRow key={r.symbol} symbol={r.symbol} description={r.description} onPick={pick} busy={busy} />
-      ))}
-    </TallSheet>
+    <div className="col grow" data-testid="search-page">
+      {message ? <span className={error ? 'down' : 'muted'} style={{ padding: 18 }}>{message}</span> : null}
+      {spinner ? <UI.Spinner size="regular" aria-label="Searching" /> : null}
+      <iOS.List listStyle="plain" style={{ flex: 1 }} swiftStyle={{ scrollContentBackground: 'hidden' }}>
+        {rows.map(r => (
+          <iOS.Slot key={r.symbol} height={height} swiftStyle={{ listRowSeparator: { visibility: 'hidden', edges: 'all' }, listRowInsets: { edges: 'all', length: 0 } }}>
+            <ResultRow
+              item={r}
+              busy={busy}
+              height={height}
+              onPick={() => void pick(r.symbol)}
+              add={showAdd ? {
+                list: list?.name ?? 'Main',
+                added: !!list?.items.some(it => it.symbol === r.symbol),
+                locked: !!listsLocked(c, lists.rev),
+                onAdd: () => void pick(r.symbol, true)
+              } : undefined}
+            />
+          </iOS.Slot>
+        ))}
+      </iOS.List>
+    </div>
   )
 }
 
-function ResultRow({ symbol, description, onPick, busy }: { symbol: string; description: string; onPick: (s: string) => void; busy: boolean }) {
+function ResultRow({ item, height, busy, onPick, add }: {
+  item: Match
+  height: number
+  busy: boolean
+  onPick: () => void
+  add?: { list: string; added: boolean; locked: boolean; onAdd: () => void }
+}) {
+  const q = useQuote(item.streamerSymbol)
+  const fresh = useFresh(item.streamerSymbol)
+  const name = nameOfSymbol(item.symbol)
+  const dark = useDark()
   return (
-    <button
-      type="button"
-      className="tr"
-      style={{ flex: 'none', minHeight: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', columnGap: 12, flexWrap: 'wrap' }}
-      disabled={busy}
-      data-testid={`search-result-${symbol}`}
-      onClick={() => onPick(symbol)}
-    >
-      <span className="sym" style={{ minWidth: 90, whiteSpace: 'nowrap' }}>
-        {nameOf(symbol, instrumentTypeOfSymbol(symbol))}
-      </span>
-      <span className="muted" style={{ flex: `1 1 ${pt(110)}`, textAlign: 'left', fontSize: pt(12), overflow: 'hidden', whiteSpace: 'nowrap' }}>
-        {description}
-      </span>
-    </button>
+    <div className="row searchRow" style={{ height }}>
+      <button type="button" className="row searchHit" disabled={busy} onClick={onPick} data-testid={`search-result-${item.symbol}`}>
+        <div className="col grow" style={{ textAlign: 'left' }}>
+          <span className="searchName">{name}</span>
+          {item.description ? <span className="muted">{item.description}</span> : null}
+        </div>
+        <div className="col" style={{ textAlign: 'right' }}>
+          <span className={fresh ? 'searchPrice' : 'searchPrice muted'}>{px(q?.last)}</span>
+          <span className={fresh ? dir(dayChange(q)) : 'muted'}>{pct(dayChangePct(q))}</span>
+        </div>
+      </button>
+      {add ? (
+        <button type="button" className="iconBtn" aria-label={add.added ? `${name} in ${add.list}` : `Add ${name} to ${add.list}`}
+          data-testid={`search-${add.added ? 'added' : 'add'}-${item.symbol}`} disabled={add.added || busy || add.locked} onClick={add.onAdd}>
+          <iOS.Image systemName={add.added ? 'checkmark' : 'plus'} swiftStyle={{
+            width: 20, height: 20, fontSize: 17,
+            foregroundStyle: add.added ? dark ? '#e8a93a' : '#8f5e07' : dark ? '#f2f2f2' : '#111111'
+          }} />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+export function SymbolSearch({ open, onClose, list, mode = 'add' }: {
+  open: boolean
+  onClose: () => void
+  list?: string
+  mode?: 'add' | 'select'
+}) {
+  const [query, setQuery] = useState('')
+  const [focused, setFocused] = useState(true)
+  useEffect(() => {
+    if (!open) {
+      setQuery('')
+      setFocused(true)
+    }
+  }, [open])
+  if (!open) return null
+  return (
+    <UI.Sheet.Root open onOpenChange={v => !v && onClose()}>
+      <UI.Sheet.Viewport>
+        <UI.Sheet.Popup>
+          <SheetBody tall style={{ height: '90vh' }}>
+            <iOS.NavigationStack style={{ flex: 1 }} swiftStyle={{
+              navigationTitleWithText: list ? `Add to ${list}` : 'Find',
+              navigationBarTitleDisplayMode: 'inline',
+              searchable: { value: query, onChange: setQuery },
+              searchFocused: { value: focused, onChange: setFocused }
+            }}>
+              <iOS.Toolbar>
+                <iOS.ToolbarItem placement="cancellationAction">
+                  <iOS.Button label="Cancel" onPress={onClose} />
+                </iOS.ToolbarItem>
+              </iOS.Toolbar>
+              <SearchResults query={query} addTo={mode === 'add' ? list : undefined} onSelect={inst => {
+                selectSymbol(inst)
+                onClose()
+              }} />
+            </iOS.NavigationStack>
+          </SheetBody>
+        </UI.Sheet.Popup>
+      </UI.Sheet.Viewport>
+    </UI.Sheet.Root>
   )
 }

@@ -32,6 +32,8 @@ export interface Painter extends TextMeasurer {
   restore(): void
   translate(x: number, y: number): void
   clipRect(x: number, y: number, w: number, h: number): void
+  /** Subtract a floating axis from the current clip. */
+  clipOutRect?(x: number, y: number, w: number, h: number): void
 
   setFillColor(color: string): void
   /** Vertical/linear gradient fill between two colors. */

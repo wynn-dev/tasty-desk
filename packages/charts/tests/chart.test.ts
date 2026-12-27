@@ -3,6 +3,7 @@ import { ChartEngine } from '../src/chart/chart.ts'
 import { LAYER_ALL, LAYER_BACKGROUND, LAYER_MAIN, LAYER_OVERLAY, type ChartOptions } from '../src/chart/types.ts'
 import { DRAWING_TYPES, POINT_COUNT, type Drawing } from '../src/drawings/types.ts'
 import { HIT_BODY, HIT_NONE, hitTestDrawing, riskReward, fibPrice } from '../src/drawings/tools.ts'
+import type { Painter } from '../src/render/painter.ts'
 import { RecordingPainter } from '../src/render/recording.ts'
 import { randomBars } from './helpers.ts'
 
@@ -197,6 +198,179 @@ describe('ChartEngine rendering', () => {
     expect(p.overlay.texts()).toContain('QQQ  ')
     chart.setCompare(null)
     expect(chart.mainScale.mode).toBe('normal')
+  })
+})
+
+describe('floating bars', () => {
+  const insets = { top: 88, right: 12, bottom: 92, left: 18 }
+
+  it('keeps the original band by default and gives overlay volume the same scale as hidden volume', () => {
+    const original = makeChart()
+    const off = makeChart({ volumeOverlay: false, insets: {} })
+    for (const layer of ['background', 'main', 'overlay'] as const) expect(off.p[layer].ops).toEqual(original.p[layer].ops)
+    expect(original.chart.mainScale.marginBottom).toBe(0.2)
+    const { chart, p } = makeChart({ volumeOverlay: true })
+    expect(chart.mainScale).toEqual(makeChart({ showVolume: false }).chart.mainScale)
+    const alpha = vi.spyOn(p.main, 'setAlpha')
+    const fill = vi.spyOn(p.main, 'fill')
+    chart.invalidate(LAYER_MAIN)
+    chart.render(p)
+    expect(alpha.mock.calls).toEqual([[0.5], [1]])
+    // Both volume paths are faint, both candle paths are at full strength.
+    expect(alpha.mock.invocationCallOrder[0]).toBeLessThan(fill.mock.invocationCallOrder[0]!)
+    expect(alpha.mock.invocationCallOrder[1]).toBeGreaterThan(fill.mock.invocationCallOrder[1]!)
+    expect(alpha.mock.invocationCallOrder[1]).toBeLessThan(fill.mock.invocationCallOrder[2]!)
+  })
+
+  it('fits price, axis labels, the legend and tags inside the bars while painting through to the edges', () => {
+    const { chart, p } = makeChart({ insets, volumeOverlay: true })
+    chart.resize(466, 678)
+    const ema = chart.addIndicator('ema')
+    chart.render(p)
+    expect(chart.mainPane.height).toBe(474)
+    expect(chart.hitTest(200, 574)).toEqual({ kind: 'time-axis' })
+    expect(chart.hitTest(399, 300)).toEqual({ kind: 'price-axis', pane: 0 })
+    for (let i = Math.ceil(chart.timeScale.indexAt(0)); i < chart.series.length; i++) {
+      expect(chart.mainScale.toY(chart.series.high[i]!)).toBeGreaterThan(insets.top)
+      expect(chart.mainScale.toY(chart.series.low[i]!)).toBeLessThan(562)
+    }
+    expect(p.overlay.texts()).toContain('00:45')
+    for (const op of [...p.background.ops, ...p.overlay.ops]) {
+      if (op.op !== 'text') continue
+      const w = op.text.length * op.size * p.background.advance
+      const x = op.align === 'center' ? op.x - w / 2 : op.x
+      expect(x).toBeGreaterThanOrEqual(insets.left)
+      expect(x + w).toBeLessThanOrEqual(466 - insets.right)
+      expect(op.y - op.size / 2).toBeGreaterThanOrEqual(insets.top)
+      expect(op.y + op.size / 2).toBeLessThanOrEqual(678 - insets.bottom)
+      if (op.text.startsWith('EMA')) expect(chart.indicatorAt(op.x, op.y)).toBe(ema)
+    }
+    chart.setAutoScale(false)
+    chart.timeScale.scrollBy(180)
+    chart.render(p)
+    expect(p.main.ops).toContainEqual({ op: 'clip', x: 0, y: 0, w: 466, h: 678 })
+    expect(p.main.ops).toContainEqual({ op: 'clipOut', x: 0, y: 562, w: 466, h: 24 })
+  })
+
+  it('keeps time fixed through an interrupted transition, eases autoscale and leaves manual prices alone', () => {
+    const { chart, p } = makeChart()
+    chart.timeScale.scrollBy(180)
+    chart.invalidate(LAYER_ALL)
+    chart.render(p)
+    const x = chart.timeScale.x(420)
+    const y = () => chart.mainScale.toY(chart.series.high[420]!)
+    const start = y()
+    chart.setInsets(insets)
+    chart.render(p, 0)
+    expect(y()).toBe(start)
+    chart.render(p, 100)
+    const mid = y()
+    expect(mid).not.toBe(start)
+    expect(chart.timeScale.x(420)).toBeCloseTo(x, 9)
+    chart.setInsets({})
+    chart.render(p, 110)
+    expect(y()).toBe(mid)
+    chart.render(p, 310)
+    expect(y()).toBeCloseTo(start)
+    expect(chart.animating).toBe(false)
+    chart.setAutoScale(false)
+    chart.setInsets(insets)
+    chart.render(p, 400)
+    chart.render(p, 600)
+    expect(chart.mainPane.top).toBe(insets.top)
+    expect(y()).toBe(start)
+    expect(chart.timeScale.x(420)).toBeCloseTo(x, 9)
+  })
+
+  it('keeps new bars visible when controls return and follows a pan into the space they free', () => {
+    const onLatestInView = vi.fn()
+    const { chart, p } = makeChart({ onLatestInView })
+    chart.resize(466, 678)
+    chart.render(p)
+    const ts = chart.timeScale
+    const append = (now: number) => {
+      const last = chart.series.bar(chart.series.length - 1)
+      chart.updateBar({ ...last, time: last.time + 60 })
+      chart.render(p, now)
+    }
+    chart.setInsets({ right: 84 })
+    for (const now of [0, 100, 200]) {
+      append(now)
+      expect(ts.x(chart.series.length - 1) + ts.barSpacing / 2).toBeLessThanOrEqual(chart.plotWidth)
+    }
+    expect(onLatestInView).not.toHaveBeenCalledWith(false)
+    chart.scrollToLatest()
+    chart.render(p, 250)
+    const x = ts.x(chart.series.length - 1)
+    chart.setInsets({})
+    chart.render(p, 300)
+    chart.render(p, 500)
+    expect(ts.x(chart.series.length - 1)).toBeCloseTo(x)
+    ts.scrollBy(70)
+    append(600)
+    expect(ts.followLatest).toBe(true)
+    expect(ts.x(chart.series.length - 1)).toBeCloseTo(x + 70)
+    chart.setInsets({ right: 84 })
+    chart.render(p, 700)
+    chart.resize(951, 669)
+    chart.render(p, 900)
+    expect(ts.width).toBe(chart.plotWidth)
+  })
+
+  it('continues indicators, fills, comparison and baseline past the floating price axis', () => {
+    const { chart, p } = makeChart({ insets })
+    chart.resize(466, 678)
+    chart.addIndicator('bb')
+    chart.setCompare(randomBars(500, 7, T0, 60))
+    chart.timeScale.scrollBy(180)
+    const line = vi.spyOn(p.main as Painter, 'lineTo')
+    chart.render(p)
+    // Upper, middle and lower bands, both sides of their fill and the comparison.
+    const edge = chart.timeScale.x(Math.ceil(chart.timeScale.indexAt(chart.width)))
+    expect(line.mock.calls.filter(([x]) => x === edge)).toHaveLength(6)
+    chart.setSeriesType('baseline')
+    chart.render(p)
+    expect(p.main.ops.filter((op) => op.op === 'clip' && op.w === chart.plotWidth)).toHaveLength(0)
+  })
+
+  it('keeps the position badge inside the left inset', () => {
+    const { chart, p } = makeChart({ insets })
+    chart.setPositions([{ id: 'p', price: chart.series.close[499]!, quantity: 10 }])
+    chart.render(p)
+    expect(p.main.ops).toContainEqual(expect.objectContaining({ op: 'fillRect', x: insets.left + 8 }))
+  })
+
+  it('uses the same screen coordinates for pan, pinch, crosshair, drawings and order drags', () => {
+    const onCrosshairMove = vi.fn(), onOrderDrag = vi.fn()
+    const { chart, p } = makeChart({ insets, volumeOverlay: true, onCrosshairMove, onOrderDrag })
+    chart.resize(402, 874)
+    chart.render(p)
+    const ts = chart.timeScale
+    const x = ts.x(470)
+    chart.handleGesture(down(x, 350, 'touch'))
+    chart.handleGesture(move(x + 35, 350, 'touch'))
+    chart.handleGesture(up(x + 35, 350, 'touch'))
+    expect(ts.x(470)).toBeCloseTo(x + 35)
+    for (const phase of ['start', 'change', 'end'] as const) {
+      chart.handleGesture({ type: 'pinch', phase, scale: phase === 'start' ? 1 : 1.5, focalX: x + 35, focalY: 350 })
+    }
+    chart.render(p)
+    const bar = chart.series.bar(470)
+    const at = x + 35, y = chart.coords.y(bar.close)
+    expect(chart.coords.x(bar.time)).toBeCloseTo(at)
+    chart.handleGesture(move(at, y))
+    expect(onCrosshairMove).toHaveBeenLastCalledWith(expect.objectContaining({ time: bar.time, price: expect.closeTo(bar.close, 8) }))
+    chart.setDrawingTool('trend')
+    chart.handleGesture(down(at, y, 'touch'))
+    chart.handleGesture(move(at + 42, y - 50, 'touch'))
+    chart.handleGesture(up(at + 42, y - 50, 'touch'))
+    expect(chart.getDrawings()[0]!.points[0]).toMatchObject({ time: bar.time, price: expect.closeTo(bar.close, 8) })
+    chart.setOrders([{ id: 'buy', price: chart.mainScale.fromY(500), quantity: 1, side: 'buy' }])
+    chart.render(p)
+    chart.handleGesture(down(55, 500, 'touch'))
+    chart.handleGesture(move(55, y, 'touch'))
+    chart.handleGesture(up(55, y, 'touch'))
+    expect(onOrderDrag).toHaveBeenCalledWith('buy', expect.closeTo(Math.round(bar.close * 100) / 100, 8), ['buy'])
   })
 })
 

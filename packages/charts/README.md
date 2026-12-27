@@ -93,6 +93,16 @@ engine.setDrawingTool('fib-retracement')
 | Host loop | `resize(w, h)`, `handleGesture(e)`, `frame(now) → dirtyMask`, `paint(layer, painter)`, `render({background, main, overlay})`, `animating`, `cursor`, `on(callbacks)` |
 | Hit testing | `hitTest(x, y)` returns an order, order-cancel, alert, drawing+handle, separator, price-axis, time-axis or pane |
 
+### Floating controls
+
+Pass `volumeOverlay: true` to `ChartEngine` for faint volume behind the price series. `showVolume` still turns it on and off.
+Pass `insets: { top, right, bottom, left }` for controls covering the chart, in points or CSS pixels.
+Call `engine.setInsets({ top, bottom })` when they move. Omitted sides are zero and `setInsets({})` clears them.
+Keep the canvas at full size and pass gestures in its coordinates. The host should keep drawing while
+`engine.animating` is true during the 200 ms transition. Neither option is saved in chart state.
+
+[466 × 678 pt](docs/overlay-466.png) and [402 × 874 pt](docs/overlay-402.png) in both themes, with the space for the host controls left open.
+
 ### Layers and the frame loop
 
 The engine paints three layers. Each layer is invalidated separately, and the host repaints only the ones that are dirty:

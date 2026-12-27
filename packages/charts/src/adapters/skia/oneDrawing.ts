@@ -93,7 +93,7 @@ export interface OneDrawing {
   PaintStyle: { readonly Fill: number; readonly Stroke: number }
   StrokeJoin: { readonly Round: number }
   StrokeCap: { readonly Butt: number }
-  ClipOp: { readonly Intersect: number }
+  ClipOp: { readonly Intersect: number; readonly Difference: number }
   TileMode: { readonly Clamp: number }
 }
 

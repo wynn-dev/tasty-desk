@@ -27,7 +27,7 @@ function mockDrawing(badSvg = false) {
     save: () => 0,
     restore: () => {},
     translate: () => {},
-    clipRect: () => log.push('clip'),
+    clipRect: (_, op) => log.push(op === 0 ? 'exclude' : 'clip'),
     clear: () => log.push('clear'),
     drawRect: () => log.push('drawRect'),
     drawPath: () => log.push('drawPath'),
@@ -75,13 +75,26 @@ function mockDrawing(badSvg = false) {
     PaintStyle: { Fill: 0, Stroke: 1 },
     StrokeJoin: { Round: 1 },
     StrokeCap: { Butt: 0 },
-    ClipOp: { Intersect: 1 },
+    ClipOp: { Intersect: 1, Difference: 0 },
     TileMode: { Clamp: 0 }
   }
   return { D, log, canvas, live: () => live }
 }
 
 describe('SkiaPainter', () => {
+  it('excludes the floating axes from the candle layer', () => {
+    const { D, log, canvas } = mockDrawing()
+    const engine = new ChartEngine({ insets: { right: 12, bottom: 80 }, volumeOverlay: true })
+    engine.setBars(randomBars(100))
+    const surface = new SkiaChartSurface(engine, D)
+    surface.draw(canvas(), 466, 678)
+    expect(log).not.toContain('exclude')
+    engine.setAutoScale(false)
+    engine.timeScale.scrollBy(180)
+    surface.draw(canvas(), 466, 678)
+    expect(log.filter((op) => op === 'exclude')).toHaveLength(2)
+    surface.dispose()
+  })
   it('sends each path as one string and splits dashed strokes into segments', () => {
     const { D, log, canvas } = mockDrawing()
     const p = new SkiaPainter(D, { pixelRatio: 2 }).bind(canvas())

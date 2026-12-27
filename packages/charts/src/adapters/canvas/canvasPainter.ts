@@ -80,6 +80,14 @@ export class CanvasPainter implements Painter {
     c.clip()
   }
 
+  clipOutRect(x: number, y: number, w: number, h: number): void {
+    const c = this.ctx
+    c.beginPath()
+    c.rect(0, 0, c.canvas.width / this.pixelRatio, c.canvas.height / this.pixelRatio)
+    c.rect(x, y, w, h)
+    c.clip('evenodd')
+  }
+
   setFillColor(color: string): void {
     this.ctx.fillStyle = color
   }

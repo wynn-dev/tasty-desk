@@ -60,10 +60,10 @@ test(
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', grid: 'text', pose: 'closed', tab: 'lists', pair: s.pairLink() })
     // the ticket starts with the symbol that was picked, wherever that was
     await pickSymbol(app, 'JPM')
+    // its price is there before the ticket opens, which starts with it
+    await until(app, async () => /^JPM\D+\d+\.\d\d/.test(await app.getByTestId('symbol-strip').text()), 'its price')
     await app.getByTestId('bar-trade').tap()
     await until(app, exists(app, 'ticket-sl'), 'a ticket with exits')
-    // the first quote brings its price
-    await until(app, async () => /\d/.test(await app.getByTestId('ticket-market').text()), 'its price')
     await type(app, 'ticket-tp', '400')
     await type(app, 'ticket-sl', '200')
 
@@ -90,6 +90,8 @@ test(
     await until(app, exists(app, 'ticket-limit'), 'an order to start with')
     await app.getByTestId('ticket-type-switch-stop-limit').tap()
     await until(app, exists(app, 'ticket-stop'), 'stop field')
+    // the sheet grows by a row, and Review moves with it
+    await app.clock.advance(1500)
 
     const failReview = async () => {
       await app.getByTestId('ticket-review').tap()
@@ -102,7 +104,8 @@ test(
     await until(app, async () => !(await shows(app, 'Enter a stop price')()), 'the reason gone')
 
     await failReview()
-    await scrollTicket(app, 'up')
+    // wherever the ticket was scrolled to; its other way pulls the sheet down
+    await scrollTicket(app, 'down')
     await failReview()
     await type(app, 'ticket-stop', '1000')
     await until(app, async () => !(await shows(app, 'Enter a stop price')()), 'the reason gone after a second failure')

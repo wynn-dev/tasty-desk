@@ -17,7 +17,7 @@ async function place(app: App) {
 const answer = (app: App) => app.getByTestId('answer-open').text()
 async function closeAnswer(app: App) {
   await app.getByTestId('answer-close').tap()
-  await until(app, async () => (await app.getByTestId('answer').count()) === 0, 'the notice closed')
+  await until(app, async () => (await app.getByTestId('answer-close').count()) === 0, 'the notice closed')
 }
 
 // Place, change and cancel on the device: each is its own server intent, signed once and sent once.
@@ -69,22 +69,24 @@ test(
 
     // The closed order's row tells where it went, too.
     await until(app, exists(app, `done-${placed.orderId}`), 'the original order in history')
-    expect(await shows(app, 'Cancelled')()).toBe(false)
-    expect(await shows(app, 'Was 1.00')()).toBe(true)
+    const closed = await app.getByTestId(`done-row-${placed.orderId}`).text()
+    console.log('closed order:', JSON.stringify(closed))
+    expect(closed.includes('Was 1.00')).toBe(true)
+    expect(closed.includes('Cancelled')).toBe(false)
 
     // the notice of what was sent follows the order: tastytrade cancelled the old one, and the new one works
     await until(app, async () => (await answer(app)).includes(`Working, order ${changed.orderId}, changed from ${placed.orderId}`), 'the notice follows the change')
     // and says what works now, not what was sent first
     const now = await answer(app)
     expect(now.includes('BUY TO CLOSE 1 SPY, LMT 1.05, DAY, SIM') && !now.includes('LMT 1.00')).toBe(true)
+    // the sheet takes touches until it has slid away
+    await app.clock.advance(1000)
     // read here, so nothing of this order is left to tell before the cancel
     await closeAnswer(app)
 
     const row = `order-${changed.orderId}`
     await until(app, exists(app, row), 'replacement order')
     const order = app.getByTestId(row)
-    // the sheet takes touches until it has slid away
-    await app.clock.advance(1000)
     await app.swipe({ locator: order, x: 340, y: 20 }, { locator: order, x: 120, y: 20 })
     await until(app, shows(app, 'Cancel'), 'cancel action')
     // fully open: a tap while the row still slides only closes it
@@ -103,7 +105,7 @@ test(
     await app.clock.advance(2500)
     await refixture(app, { tab: 'lists' })
     await until(app, async () => (await app.getByTestId(`done-${changed.orderId}`).count()) === 0, 'the lists')
-    expect(await app.getByTestId('answer').count()).toBe(0)
+    expect(await app.getByTestId('answer-close').count()).toBe(0)
 
     const rows = s.audit(50)
     const signed = rows.filter((a) => a.action === 'trade.confirmed').map((a) => a.detail.split(' ')[0])
@@ -121,7 +123,7 @@ test(
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', side: 'orders', pair: s.pairLink() })
     await place(app)
-    await until(app, exists(app, 'answer'), 'the answer')
+    await until(app, exists(app, 'answer-close'), 'the answer')
     const { orderId } = s.intents()[0]
     await until(app, async () => (await answer(app)).includes(`Sent, order ${orderId}`), 'sent')
     const told = await answer(app)
@@ -149,11 +151,11 @@ test(
     await confirm(app, 'cancel-send')
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId('cancel-review').count()) === 0, 'the sheet closed by itself')
-    await until(app, exists(app, 'answer'), 'its result')
+    await until(app, exists(app, 'answer-close'), 'its result')
     expect((await answer(app)).includes('Cancel: cancelled')).toBe(true)
     expect(await exists(app, 'orders')()).toBe(true)
     await app.clock.advance(2500)
-    expect(await exists(app, 'answer')()).toBe(true)
+    expect(await exists(app, 'answer-close')()).toBe(true)
     await closeAnswer(app)
   },
   { targets: ['ios'] }

@@ -560,7 +560,7 @@ export function Orders({ testID = 'orders', scroller, header }: { testID?: strin
         const open = opened === o.id
         return (
           <div key={o.id} ref={open ? focus : undefined} className={open ? 'pfBlock pfOpen' : 'pfBlock'} data-testid={'done-' + o.id}>
-            <button type="button" className="row pfHistory pfWrap" aria-expanded={open} onClick={() => toggle(o.id)}>
+            <button type="button" className="row pfHistory pfWrap" data-testid={'done-row-' + o.id} aria-expanded={open} onClick={() => toggle(o.id)}>
               <div className="col" style={{ flex: '1 1 152px', gap: 3 }}>
                 <span style={{ fontSize: pt(15), fontWeight: 500 }}>{legs(o)}</span>
                 <span>#{o.id}, {!o.orderType && 'Type unknown, '}{value(doneStatus(o, replacement?.text))}</span>

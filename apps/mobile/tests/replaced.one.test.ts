@@ -33,9 +33,10 @@ async function withLateReports(run: (app: App, happens: (...what: string[]) => P
 /** One JPM for 100 from the ticket, or a bracket of it at the mid with a take profit at 400 and a stop at 50. The first order is 1000000. */
 async function sent(app: App, bracket = false) {
   await pickSymbol(app, 'JPM')
+  // its price is there before the ticket opens, which starts with it
+  await until(app, async () => /^JPM\D+\d+\.\d\d/.test(await app.getByTestId('symbol-strip').text()), 'its price')
   await app.getByTestId('bar-trade').tap()
   await until(app, exists(app, 'ticket-sl'), 'a ticket with exits')
-  await until(app, async () => /\d/.test(await app.getByTestId('ticket-market').text()), 'its price')
   if (!bracket) await type(app, 'ticket-limit', '100')
   else {
     await type(app, 'ticket-tp', '400')
@@ -79,7 +80,7 @@ test(
       await toOrders(app)
       await working(app)
       await until(app, exists(app, 'done-1000000'), 'the old order under those that are over')
-      expect(await shows(app, 'Was 100.00')()).toBe(true)
+      expect((await app.getByTestId('done-row-1000000').text()).includes('Was 100.00')).toBe(true)
       await happens('release')
       await until(
         app,

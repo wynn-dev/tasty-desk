@@ -141,6 +141,8 @@ export interface PreviewParams {
   order?: OrderRequest
   /** place: the order must only close positions, also with plain futures Buy/Sell legs */
   closes?: boolean
+  /** place, with `closes`: only while no other order in its symbol works, is on its way or has an unknown outcome */
+  alone?: boolean
   bracket?: BracketRequest
   /** replace: the working order to change */
   orderId?: string
@@ -268,6 +270,16 @@ interface Facts {
   brackets?: Brackets
   /** the account's REST snapshot when they were asked for: a later one makes them outdated */
   generation?: number
+}
+
+/** What is wrong with a market that is no price to close at (`notLive`). */
+const NOT_LIVE: Record<NonNullable<ExecutableQuote['reason']>, string> = {
+  disconnected: 'are not coming in',
+  missing: 'are not known',
+  stale: 'have not moved for a while',
+  delayed: 'are delayed',
+  no_timestamp: 'do not say when they are from',
+  crossed: 'cross each other'
 }
 
 /** Statuses an original may be in when its change is sent (it may have progressed, never toward cancel/replace). */
@@ -574,7 +586,7 @@ export class OrderEngine {
       account: String(params.accountNumber),
       operation,
       targetOrderId: operation === 'replace' && params.orderId !== undefined ? String(params.orderId) : undefined,
-      payload: operation === 'place' ? (params.closes ? { order: params.order, closes: true } : params.order) : operation === 'bracket' ? params.bracket : params.changes
+      payload: operation === 'place' ? (params.closes ? { order: params.order, closes: true, ...(params.alone && { alone: true }) } : params.order) : operation === 'bracket' ? params.bracket : params.changes
     })
     if (params.clientRequestId) {
       const existing = this.existingRequest(p, params.clientRequestId, fingerprint)
@@ -598,6 +610,7 @@ export class OrderEngine {
     let targetOrderId: string | undefined
     let originalLegs: OrderRequest['legs'] | undefined
     if (params.closes && operation !== 'place') throw new OrderError('bad_request', 'closes is for a plain order')
+    if (params.alone && (!params.closes || params.order?.legs.length !== 1)) throw new OrderError('bad_request', 'alone is for a close with one leg')
     if (operation === 'place') {
       if (!params.order) throw new OrderError('bad_request', 'order is required')
       const errs = validateOrder(params.order)
@@ -605,8 +618,12 @@ export class OrderEngine {
       const f = await this.freezeOrder(port, params.order)
       request = toApiSingle(f.order, ext)
       const { effects, lines } = await this.reviewEffects(port, acct.accountNumber, f.legs, { closes: params.closes, others: true }, warnings)
+      if (params.alone) {
+        const refused = this.notAlone(port, acct.accountNumber, f.legs[0].symbol) ?? this.notLive(f.legs[0])
+        if (refused) throw new OrderError('bad_request', refused)
+      }
       summary = [...describeOrder(f.order), ...lines]
-      context = { legs: f.legs, orderType: f.order.orderType, effects }
+      context = { legs: f.legs, orderType: f.order.orderType, effects, ...(params.alone && { alone: true as const }) }
       effectivePrice = this.effectivePrice(f.order, f.legs)
       if (f.order.orderType === 'Market' && !effectivePrice)
         warnings.push({ code: 'no_fresh_quote', message: 'No fresh executable quote: the market order value is not known.' })
@@ -1350,6 +1367,27 @@ export class OrderEngine {
   }
 
   /**
+   * Why a close that must be `alone` in its symbol may not be: any other order there, whatever it does, that works,
+   * is on its way or has an unknown outcome. Dismissing that one lifts nothing here. `own`: the intent being sent.
+   */
+  private notAlone(port: BrokerPort, account: string, symbol: string, own?: string): string | undefined {
+    const store = port.store(account)
+    const needs = `Closing the position needs ${symbol} to have no other order`
+    const [sent] = this.intents.inFlight(this.opts.env, account).filter((x) => x.id !== own && (!x.context.legs || x.context.legs.some((l) => l.symbol === symbol)))
+    if (sent) return sent.dispatch === 'unknown' ? `The outcome of another order in ${symbol} is unknown. ${needs}: check it at tastytrade.` : `Another order in ${symbol} is being sent. ${needs}: try again once it has ended.`
+    // One that nobody can name may be in this symbol.
+    const here = store.openOrders().filter((o) => !o.legs.length || [...(o.missingLegs ?? []), ...o.legs].some((l) => !l.symbol || l.symbol === symbol))
+    const [id] = [...[...here, ...store.uncertainIn(symbol)].map((o) => o.id), ...this.workingIn(port, account, symbol)]
+    return id && `Order #${id} is working in ${symbol}. ${needs}: wait for it to end or cancel it first.`
+  }
+
+  /** Why the market of a leg is no price to close at now. Both sides count: one alone can be left over from before. */
+  private notLive(leg: NonNullable<IntentContext['legs']>[number]): string | undefined {
+    const [bad] = (['bid', 'ask'] as const).map((side) => this.opts.quotes.executable(leg.streamerSymbol, side, this.quoteMaxAge)).filter((q) => q.price === undefined)
+    return bad && `The bid and ask of ${leg.symbol} ${NOT_LIVE[bad.reason ?? 'missing']}, so there is no price to close at. Try again in a moment.`
+  }
+
+  /**
    * Every order that any report, answer or saved record ever tied to a group, or
    * to an order: itself, or because one took the place of the other. The one
    * place that says who belongs to a review or a bracket. Nothing is left out:
@@ -1509,6 +1547,10 @@ export class OrderEngine {
       const held = this.uncertainFor(port, r.account, r.context.legs ?? [])
       if (held) throw new Error(`${held}; the ${r.operation === 'place' ? 'order' : r.operation === 'bracket' ? 'bracket' : 'change'} was not sent. Review it again in a moment.`)
       this.sameEffects(r, port, facts)
+    }
+    if (r.context.alone) {
+      const refused = this.notAlone(port, r.account, r.context.legs![0].symbol, r.id)
+      if (refused) throw new Error(`${refused} Nothing was sent.`)
     }
     same?.()
     if (isEntryIntent(r) && r.context.legs?.[0]) {

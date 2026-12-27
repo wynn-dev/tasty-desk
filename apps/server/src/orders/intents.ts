@@ -52,6 +52,8 @@ export interface IntentContext extends Partial<Reviewed> {
   orderType?: string
   /** place, bracket, replace: what each leg does to its position, all that was known to have executed in its symbol when that position was asked for, and how much of the position other orders were already closing */
   effects?: (LegEffect & { executed: number; taken: number })[]
+  /** place: a close that must be the only order in its symbol */
+  alone?: true
   /** replace: the order is the entry of a bracket, and so is the one that takes its place */
   entry?: boolean
   /** cancel: the components being cancelled */
@@ -332,6 +334,7 @@ export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderInt
     externalIdentifier: r.externalId,
     request: r.request,
     effects: r.context.effects?.map(({ executed: _, taken: __, ...e }) => e),
+    alone: r.context.alone,
     summary: r.view.summary,
     effectivePrice: r.view.effectivePrice,
     dryRun: r.view.dryRun,

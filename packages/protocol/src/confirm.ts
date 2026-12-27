@@ -41,8 +41,8 @@ export type ConfirmedContent = Record<string, unknown>
 
 /**
  * `orders.submit`: the reviewed intent, down to the exact broker request, the
- * words it was shown with (a cancel's are the open orders it ends) and what it
- * does to each position.
+ * words it was shown with (a cancel's are the open orders it ends), what it
+ * does to each position and whether it may only go out alone in its symbol.
  */
 export function intentContent(i: OrderIntent): ConfirmedContent {
   return {
@@ -54,7 +54,8 @@ export function intentContent(i: OrderIntent): ConfirmedContent {
     externalIdentifier: i.externalIdentifier,
     request: i.request,
     summary: i.summary,
-    effects: i.effects
+    effects: i.effects,
+    alone: i.alone
   }
 }
 

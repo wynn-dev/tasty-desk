@@ -1395,7 +1395,8 @@ export class DeskServer {
             ? { accountNumber, operation: 'bracket' as const, bracket: parseBracket(p.bracket), clientRequestId }
             : { accountNumber, operation: 'place' as const, order: parseOrder(p.order), clientRequestId }
       if (p.closes !== undefined && typeof p.closes !== 'boolean') throw new RpcError(ERR.badRequest, 'closes must be true or false')
-      const intent: OrderIntent = await this.engine.preview(principal, { ...params, closes: p.closes })
+      if (p.alone !== undefined && typeof p.alone !== 'boolean') throw new RpcError(ERR.badRequest, 'alone must be true or false')
+      const intent: OrderIntent = await this.engine.preview(principal, { ...params, closes: p.closes, alone: p.alone })
       if (!quick || intent.review !== 'reviewed') return intent
       return this.engine.submit(principal, { intentId: intent.id, accountNumber, expect: { operation: params.operation } })
     },

@@ -952,6 +952,8 @@ export interface OrderIntent {
   request?: Record<string, unknown>
   /** place, bracket (its entry), replace: what each leg does to its position; one that takes from it is sent only while that is still true */
   effects?: LegEffect[]
+  /** a close that is sent only while no other order in its symbol works, is on its way or has an unknown outcome */
+  alone?: true
   /** human-readable description, one line per leg/setting */
   summary: string[]
   /** effective net price per unit used for review (limit, stop, or a fresh market side) */

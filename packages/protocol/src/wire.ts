@@ -52,8 +52,9 @@ export const MIN_PROTOCOL_VERSION = 2
  * - `state.parts`: `state.get {after}` answers in parts
  * - `alerts`: price alerts, watched by the server (`alerts.*`, `alerts` events)
  * - `server.update`: the server's own updates (`server.updateStatus`, `server.checkUpdate`, `server.update`, `serverUpdate` events)
+ * - `orders.alone`: `orders.preview` takes `alone`, for a close that must be the only order in its symbol
  */
-export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface', 'state.parts', 'alerts', 'server.update'] as const
+export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface', 'state.parts', 'alerts', 'server.update', 'orders.alone'] as const
 export type ProtocolFeature = (typeof PROTOCOL_FEATURES)[number]
 
 /** WebSocket path on the server. */
@@ -328,6 +329,13 @@ export interface PreviewParams {
    * themselves; a plain futures Buy/Sell only with this.
    */
   closes?: boolean
+  /**
+   * a `closes` order with one leg: refused, at its review and again at its
+   * send, while any other order in its symbol works, is on its way or has an
+   * unknown outcome, dismissed or not. Its review needs a live bid and ask.
+   * Only for a server with the `orders.alone` feature.
+   */
+  alone?: boolean
   bracket?: BracketRequest
   /** replace: the working order to change */
   orderId?: string

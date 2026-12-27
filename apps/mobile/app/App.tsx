@@ -2,7 +2,6 @@ import './styles'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { watchCache } from '../lib/cache'
 import { conn, start, watchAppState } from '../lib/conn'
-import { chooseLayout } from '../lib/layout'
 import { newInstall, setNewInstall } from '../lib/install'
 import { noteActivity, watchLock } from '../lib/lock'
 import { watchLinks } from '../lib/openedLink'
@@ -85,7 +84,6 @@ function FixtureControl() {
   const [cmd, setCmd] = useState('')
   const [result, setResult] = useState('idle')
   const shape = useWindowShape()
-  const mode = chooseLayout(shape)
   const watching = useStore(auditing)
   useEffect(() => {
     if (!watching) return
@@ -107,9 +105,6 @@ function FixtureControl() {
   return (
     <div data-audit="skip" style={{ position: 'absolute', left: 0, top: 300 }}>
       <input data-testid="fixture-cmd" aria-label="fixture" value={cmd} onChange={(e) => setCmd((e.target as HTMLInputElement).value)} style={{ ...tiny, left: 0, top: 0 }} />
-      <span data-testid="layout-mode" style={{ ...tiny, left: 0, top: 60 }}>
-        {[mode.mode, 'columns' in mode ? mode.columns : 'axis' in mode ? mode.axis : ''].filter(Boolean).join('-')}
-      </span>
       <button
         type="button"
         data-testid="fixture-apply"

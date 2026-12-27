@@ -14,34 +14,40 @@ import { orderNow } from '@tasty-desk/core/changed'
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { isDone } from '@tasty-desk/core/orderStatus'
 import { replacements } from '@tasty-desk/core/replaced'
-import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
+import type { AgentApproval, ConnectionStatus, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer, signingClient, takeIntents } from './conn'
 import { account, accountLive, chooseAccount, everyOrder, ordersOf, positionQty } from './data'
 import { brackets, dropBracket, followBracket, judged, listedOf, recorded, saveBrackets } from './brackets'
 import { confirmTrade } from './device'
 import { accountFor, writeFor, wrote } from './draftAccount'
+import { closeOrder, SAY, whyNotClose, whyNotReviewed, type CloseFacts, type CloseTarget } from './closePosition'
 import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome, stateOf } from './intents'
 import { withGtd } from './gtd'
 import { createOrderFlow, isLostAnswer, tail, type OrderApi, type OrderFlow } from './orderFlow'
 import { pinEffect } from './pricing'
+import { getQuote, isFresh } from './quotes'
+import { forgetServerTime, madeBetween, noteServerTime, serverNow } from './serverClock'
 import { dropSent, isSent, noteNotSent, noteSent, noteTold, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
 import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
 import { createStore } from './store'
 import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
 import { canSend, type Phase } from './ticketMachine'
+import { learnTick } from './ticks'
 
 /**
  * Sign an order action and send it, once. Its id is saved in between: from
  * then on this phone asks about it until the server has said what became of it.
+ * `still`: throws once it is signed if it may not go out any more; nothing was sent then.
  */
-async function signed<T>(i: Pick<OrderIntent, 'id' | 'env' | 'operation' | 'accountNumber'>, run: (c: TastyDeskClient, confirm: TradeConfirmer) => Promise<T>): Promise<T> {
+async function signed<T>(i: Pick<OrderIntent, 'id' | 'env' | 'operation' | 'accountNumber'>, run: (c: TastyDeskClient, confirm: TradeConfirmer) => Promise<T>, still?: () => void): Promise<T> {
   const c = signingClient()
   const before = isSent(i.id)
   try {
     return await run(c, async (payload, prompt) => {
       const signature = await confirmTrade(payload, prompt)
+      still?.()
       if (!before && c.server && c.deviceId) {
         noteSent({ id: i.id, serverId: c.server.id, env: i.env, deviceId: c.deviceId, sentAt: Date.now() })
         if (i.operation === 'bracket') followBracket({ id: i.id, serverId: c.server.id, env: i.env, accountNumber: i.accountNumber })
@@ -70,11 +76,12 @@ const api = {
 } satisfies OrderApi<PreviewParams>
 const sink = { put: (i: OrderIntent) => putIntents(i), lost: putLost, notFound: () => void askSent() }
 
-/** The ticket, a price change of a working order, and a cancel: each reviews and sends one intent at a time. */
+/** The ticket, a price change of a working order, a cancel, and a close: each reviews and sends one intent at a time. */
 const ticketFlow = createOrderFlow(api, sink)
 const changeFlow = createOrderFlow(api, sink)
 const cancelFlow = createOrderFlow<CancelParams | CancelAgainParams>({ ...api, preview: (p) => ('intentId' in p ? call('orders.cancelAgain', p) : call('orders.prepareCancel', p)) }, sink)
-const flows = [ticketFlow, changeFlow, cancelFlow]
+const closeFlow = createOrderFlow<CloseTarget>({ ...api, preview: previewClose, submit: (i, prompt) => signed(i, (c, confirm) => c.submitConfirmed(i, confirm, prompt), stillCloses) }, sink)
+const flows = [ticketFlow, changeFlow, cancelFlow, closeFlow]
 onServer('intent', (i) => {
   for (const flow of flows) flow.note(i)
 })
@@ -85,7 +92,8 @@ onServer('left', () => {
   clearTimeout(asking)
   for (const flow of flows) flow.leave()
   reviewedFrom = ''
-  changing = cancelling = undefined
+  changing = cancelling = closing = undefined
+  forgetServerTime()
   noRecord.set([])
   unseen.set([])
   ticket.set(emptyDraft())
@@ -415,6 +423,84 @@ export async function sendCancel(): Promise<void> {
   await sendKept(cancelFlow, true)
   const p = cancelPhase.get()
   if (target && target === cancelling && p.kind === 'sent' && p.intent.outcome === 'refused') await reviewCancel(target, outcomeOf(p.intent).text)
+}
+
+// ------------------------------------------------------------------ closing a stock position
+
+export const closePhase = closeFlow.phase
+
+let closing: CloseTarget | undefined
+
+const known = (env: ConnectionStatus['env'] | undefined) => (env === 'unknown' ? undefined : env)
+/** All that decides about a Close, as it is known now. */
+export const closeFacts = (): CloseFacts => ({
+  serverId: getClient()?.server?.id,
+  env: known(conn.get().status?.env),
+  account: account.get(),
+  live: accountLive.get(),
+  intents: intents.get(),
+  listed: intentsListed.get(),
+  sends: sent.get(),
+  now: serverNow()
+})
+/** Throws while this Close may not be. */
+function mustClose(t: CloseTarget | undefined) {
+  const why = t ? whyNotClose(t, closeFacts()) : SAY.changed
+  if (why) throw new Error(why)
+}
+const stillCloses = () => mustClose(closing)
+
+/** Drop the review of a close (its sheet closed). One being sent is answered first. */
+export function editClose() {
+  if (closePhase.get().kind === 'sending') return
+  closing = undefined
+  closeFlow.edit()
+}
+
+/** Have the server check and store the one order that ends this position, at the price it can trade at now. */
+export async function reviewClose(target: CloseTarget): Promise<void> {
+  if (closePhase.get().kind === 'sending') return
+  closing = target
+  await closeFlow.review(target, describeIntent)
+  checkClose()
+}
+
+/** The order is written here and nowhere else, from the position as it was tapped; what the server stored of it must be that, field by field. */
+async function previewClose(t: CloseTarget): Promise<OrderIntent> {
+  mustClose(t)
+  const { symbol, accountNumber } = t
+  await learnTick({ symbol }, (input) => call('symbols.resolve', { input }))
+  mustClose(t)
+  const order = closeOrder(t, getQuote(t.streamerSymbol), isFresh(t.streamerSymbol), { symbol })
+  const asked = Date.now()
+  const i = await api.preview({ accountNumber, operation: 'place', order, closes: true, clientRequestId: requestId() })
+  if (!madeBetween(i.createdAt, asked, Date.now())) throw new Error(SAY.clock)
+  noteServerTime(i.createdAt, asked)
+  const why = whyNotReviewed(i, t, order)
+  if (why) throw new Error(why)
+  mustClose(t)
+  return i
+}
+
+/** Anything that no longer allows it drops its review, and says why. */
+function checkClose() {
+  if (!closing || !inReview(closePhase.get())) return
+  const why = whyNotClose(closing, closeFacts())
+  if (why) closeFlow.fail([why])
+}
+for (const s of [account, accountLive, intents, intentsListed, sent]) s.subscribe(checkClose)
+
+/**
+ * Sign the reviewed close and send it, once. The hours, the clock and all else
+ * are looked at here, and again when it is signed (`stillCloses`). What came of
+ * it is told until it is closed: the position's row does not say it.
+ */
+export async function sendClose(): Promise<void> {
+  checkClose()
+  await sendKept(closeFlow, true)
+  const p = closePhase.get()
+  if (p.kind === 'sent') keepAnswer(p, p)
+  else checkClose()
 }
 
 // ------------------------------------------------------------------ approvals

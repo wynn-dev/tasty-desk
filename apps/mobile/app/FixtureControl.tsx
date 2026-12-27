@@ -1,15 +1,24 @@
 // Test builds only: change fixtures without reopening the app (one open() per
 // test on iOS). A sheet covers what lies under it, so the controls stand in the
 // one on top, and what they were told and answered outlives the move.
+import { One } from 'one'
 import { useEffect } from 'react'
 import { openSheets, uncovered, type OpenSheet } from '../lib/answers'
 import { applyFixture } from '../lib/fixtures'
+import type { LayoutInput } from '../lib/layout'
 import { ui } from '../lib/state'
 import { createStore, useStore } from '../lib/store'
 import { auditing } from '../lib/testing'
 import { forcedText, measuredText } from '../lib/textScale'
 import { auditScreen } from './audit'
 import { useWindowShape } from './reserve'
+
+/** The field has the keyboard up, over the bar, and sheets make room for it: a screen is read once it is down again. */
+async function read(shape: LayoutInput): Promise<string> {
+  One.Keyboard.dismiss()
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  return auditScreen(shape).join(' | ') || 'readable'
+}
 
 const command = createStore('')
 const result = createStore('idle')
@@ -53,7 +62,7 @@ export function FixtureControl({ sheet }: { sheet?: OpenSheet }) {
         onClick={() => {
           result.set('running')
           // `audit` answers with what cannot be read on the screen now (lib/audit.ts)
-          const run = cmd === 'audit' ? Promise.resolve(auditScreen(shape).join(' | ') || 'readable') : applyFixture(new URLSearchParams(cmd)).then(() => `done ${cmd}`)
+          const run = cmd === 'audit' ? read(shape) : applyFixture(new URLSearchParams(cmd)).then(() => `done ${cmd}`)
           run
             .then((r) => result.set(r))
             .catch((e) => result.set(`error ${(e as Error).message}`))

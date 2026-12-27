@@ -3,11 +3,11 @@
 // order it took the place of waits here, whole, for Undo in the staged order's bar.
 import { underlyingSymbol } from '@tasty-desk/core/symbols'
 import { contractWords } from './options'
-import { editTicket, wasSent } from './orders'
-import { withMid } from './pricing'
+import { editTicket, newTicket, wasSent } from './orders'
+import { atPrice, withMid, type NetPrice } from './pricing'
 import { ticket } from './state'
 import { createStore } from './store'
-import { draftOf, stageLeg, type TicketDraft, type TicketLeg } from './ticket'
+import { draftOf, stageLeg, typePrice, type TicketDraft, type TicketLeg } from './ticket'
 import type { Instrument } from '@tasty-desk/core/types'
 
 const underlying = (l: Pick<TicketLeg, 'instrument'>) => underlyingSymbol(l.instrument.symbol)
@@ -138,7 +138,7 @@ export interface Aside {
 export const aside = createStore<Aside | null>(null)
 
 /** The order waiting behind this one, if any. */
-export const waiting = (a: Aside | null, d: TicketDraft): TicketDraft | undefined => (a && d.legs.length && a.legs === d.legs ? a.before : undefined)
+export const waiting = (a: Aside | null, d: TicketDraft): TicketDraft | undefined => (a && a.legs === d.legs ? a.before : undefined)
 
 /** What waits after a tap: the whole order it `replaced`, unless that is the same one again; after an edit, what waited already. */
 export function setAside(a: Aside | null, was: TicketDraft, now: TicketDraft, replaced: boolean): Aside | null {
@@ -168,6 +168,27 @@ export function tapStrike(instrument: Instrument, side: 'buy' | 'sell', append: 
   stage((d) => stageOn(d, instrument, side, join), !join)
 }
 export const stageStrategy = (legs: TicketLeg[]) => stage(() => draftOf(legs), true)
+
+/** An order of its own for this instrument; one that was staged waits behind it. */
+export const startOrder = (instrument: Instrument, side: 'buy' | 'sell', price?: number) =>
+  stage((d) => {
+    const next = draftOf([{ instrument, side, ratio: 1 }])
+    // the same order again keeps what was typed in it
+    if (price === undefined) return d.legs.length === 1 && d.legs[0].instrument.symbol === instrument.symbol && d.legs[0].side === side && !wasSent() ? d : next
+    return typePrice(next, 'limit', '', price)
+  }, true)
+
+/** A price for the staged legs, as Bid, Mid and Ask give one. */
+export const priceStaged = (n: NetPrice) => stage((d) => (d.legs.length ? atPrice(d, n) : d), false)
+
+/** An empty ticket, for one that offers an instrument and no side yet. The order that was staged is kept for when a side is chosen. */
+export function clearForNew() {
+  const [was, gone] = [ticket.get(), wasSent()]
+  if (!was.legs.length) return
+  newTicket()
+  const now = ticket.get()
+  if (now !== was) aside.set(gone ? null : { before: was, legs: now.legs, behind: waiting(aside.get(), was) ? aside.get() : null })
+}
 
 /** Back to the order that was staged before, exactly as it was. */
 export function undoNewOrder() {

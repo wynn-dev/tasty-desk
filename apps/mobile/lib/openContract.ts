@@ -24,15 +24,18 @@ export function tradable(contract: Instrument, positions: readonly Position[] | 
 
 let taps = 0
 
-/** `resolve`: asks the server for an instrument; a future's quotes go by a name only it knows. False: this is no option. */
-export function openContract(p: Position, resolve: (symbol: string) => Promise<Instrument>): boolean {
+/**
+ * `resolve`: asks the server for an instrument; a future's quotes go by a name only it knows. False: this is no option.
+ * `stay`: the tab that is up stays, as the ticket opens over it.
+ */
+export function openContract(p: Position, resolve: (symbol: string) => Promise<Instrument>, stay = false): boolean {
   const at = isOption(p.instrumentType) ? contractAt(p.symbol) : undefined
   if (!at) return false
   const future = p.instrumentType === 'Future Option'
   const underlying: Instrument = { symbol: at.underlying, instrumentType: future ? 'Future' : 'Equity', streamerSymbol: at.underlying }
   const contract: Instrument = { symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? occToStreamer(p.symbol) ?? '', underlying: at.underlying, multiplier: p.multiplier }
   select(at.underlying, { expiry: at.expiry, strike: undefined, delta: undefined, open: { strike: at.strike, n: ++taps } })
-  ui.set((s) => ({ ...s, symbol: underlying, contract, tab: 'options', chainMode: 'chain' }))
+  ui.set((s) => ({ ...s, symbol: underlying, contract, ...(!stay && { tab: 'options' as const, chainMode: 'chain' as const }) }))
   if (future)
     void resolve(at.underlying).then(
       (inst) => ui.set((s) => (s.symbol === underlying ? { ...s, symbol: inst } : s)),

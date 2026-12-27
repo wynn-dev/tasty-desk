@@ -1,0 +1,107 @@
+// How every other screen gets to an order. Each of these opens something to look
+// at: the ticket, or the sheet that changes or cancels an order. None reviews a
+// new order, signs or sends: that takes the person's own presses there.
+//
+//   openTrade(NVDA)                          the ticket for it, side not chosen
+//   openTrade(NVDA, { side: 'buy', price })  a new order at that price
+//   openLegs()                               the ticket with the strikes picked so far
+//   openLegs(legs, { price, effect })        a new order of these legs
+//   openPosition(p)                          what a position offers: its working orders, or the ticket
+//   changePrice(order), changePrice(order, price)
+//   cancelOrder(order), cancelBracket(order)
+//
+// An order that was being written is never lost to a new one: it waits behind
+// it, for Undo in the ticket (lib/staging.ts).
+import { isOption } from '@tasty-desk/core/symbols'
+import type { Instrument, Order, Position } from '@tasty-desk/core/types'
+import { call } from './conn'
+import { openTicket } from './nav'
+import { openContract } from './openContract'
+import { openCancel, openChange } from './orderSheet'
+import type { NetPrice } from './pricing'
+import { clearForNew, priceStaged, stageStrategy, startOrder } from './staging'
+import { selectSymbol, ui } from './state'
+import type { TicketLeg } from './ticket'
+import { stepPrice } from './ticks'
+
+export type Side = 'buy' | 'sell'
+
+const resolve = (input: string) => call('symbols.resolve', { input })
+/** On a step the instrument trades in. One whose step is not known yet stays as given: the review says so when it is none. */
+const onStep = (inst: Instrument, price: number | undefined) => (price === undefined || !(price > 0) ? undefined : (stepPrice(inst, price, 0) ?? price))
+
+/**
+ * The ticket for one stock, future or option. Without a side it offers both and
+ * chooses none. With one it is a new limit order for one of it, at `price` or at mid.
+ */
+export function openTrade(instrument: Instrument, at?: { side: Side; price?: number }) {
+  if (at && instrument.streamerSymbol) startOrder(instrument, at.side, onStep(instrument, at.price))
+  else offer(instrument)
+  openTicket()
+}
+
+/** Everything follows the instrument, and an empty ticket offers exactly it. */
+function offer(i: Pick<Instrument, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'multiplier'>) {
+  clearForNew()
+  const held = { ...i, quantity: 0 } as Position
+  if (isOption(i.instrumentType)) return void openContract({ ...held, streamerSymbol: i.streamerSymbol || undefined }, resolve, true)
+  if (i.streamerSymbol) return selectSymbol(i)
+  // a future's quotes go by a name only the server knows
+  const { symbol } = i
+  selectSymbol({ ...i, streamerSymbol: symbol })
+  ui.set((s) => ({ ...s, contract: i }))
+  void resolve(symbol).then(
+    (inst) => ui.set((s) => (s.contract === i ? { ...s, symbol: inst, contract: undefined } : s)),
+    () => {}
+  )
+}
+
+/** The ticket with the strikes picked so far, or with these legs instead. A spread's price needs its `effect`: paid or received. */
+export function openLegs(legs?: TicketLeg[], price?: NetPrice) {
+  if (legs?.length) stageStrategy(legs)
+  if (price) priceStaged(price)
+  openTicket()
+}
+
+/** Ask for a new price of a working order. A `price` it was dragged to is reviewed at once, by itself: nothing is sent. */
+export const changePrice = (order: Order, price?: number) => openChange(order, price)
+/** The list of what a cancel of this order ends, for confirming. */
+export const cancelOrder = (o: Order) => openCancel({ accountNumber: o.accountNumber, orderId: o.id })
+/** The same for all that still works of its bracket. */
+export const cancelBracket = (o: Order) => openCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })
+
+/**
+ * What a position offers.
+ *
+ * There is no Close: a new order beside working exits can turn the position
+ * around, and the safety check of a plain one has not passed. When it has, it is
+ * a kind of its own here, and nothing that calls these changes.
+ */
+export type PositionOffer =
+  /** an order filled in it, and what is held now is not known yet */
+  | { kind: 'updating' }
+  /** these work on it already: each has its own change and cancel */
+  | { kind: 'orders'; orders: Order[] }
+  /** the ordinary ticket, nothing filled in */
+  | { kind: 'trade' }
+
+/** An order that names it, or that has a leg of its underlying which its report does not name. */
+const touches = (o: Order, p: Position) => {
+  const legs = [...o.legs, ...(o.missingLegs ?? [])]
+  if (legs.some((l) => l.symbol === p.symbol)) return true
+  return (!legs.length || legs.some((l) => !l.symbol)) && o.underlying === p.underlying
+}
+export const ordersOn = (p: Position, working: readonly Order[]) => working.filter((o) => o.accountNumber === p.accountNumber && touches(o, p))
+
+/** `working`: from `useOrders`, which knows of replaced orders too. */
+export function positionOffer(p: Position, working: readonly Order[]): PositionOffer {
+  const orders = ordersOn(p, working)
+  return orders.length ? { kind: 'orders', orders } : p.stale ? { kind: 'updating' } : { kind: 'trade' }
+}
+
+/** Do it: show the orders in Portfolio, or the ticket. */
+export function openPosition(p: Position, working: readonly Order[]) {
+  const offered = positionOffer(p, working)
+  if (offered.kind === 'orders') ui.set((s) => ({ ...s, tab: 'portfolio', portfolio: 'orders' }))
+  else if (offered.kind === 'trade') openTrade({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? '', multiplier: p.multiplier })
+}

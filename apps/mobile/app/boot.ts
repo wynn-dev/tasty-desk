@@ -5,6 +5,7 @@ import { setUserScheme } from 'one'
 import { loadCache } from '../lib/cache'
 import { initLock } from '../lib/lock'
 import { settings } from '../lib/state'
+import '../lib/followSymbol'
 import '../lib/recentSymbols'
 
 export const cached = loadCache()

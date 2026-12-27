@@ -44,8 +44,9 @@ vi.mock('one', () => ({
   getSystemScheme: () => 'dark',
   onUserSchemeChange: () => () => {}
 }))
-vi.mock('one/ui', () => ({ Glass: 'div', Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' }, DateField: 'input', Spinner: 'i' }))
+vi.mock('one/ui', () => ({ Glass: 'div', Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' }, DateField: 'input', Spinner: 'i', Menu: { Root: 'div', Trigger: 'div', Popup: () => null, RadioGroup: 'div', RadioItem: 'div', Item: 'div' } }))
 vi.mock('one/ios', () => ({ iOS: { Image: 'i' } }))
+vi.mock('../app/TicketRisk', () => ({ TicketRisk: () => null }))
 vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
@@ -386,14 +387,14 @@ it('VoiceOver presses without a finger: a second after it came up, Send takes it
 it('while an order is being sent, nothing says that it was not', async () => {
   await show(createElement(Ticket, {}))
   await tap('ticket-review')
-  const heading = () => String(screen!.root.findAll((x) => x.type === 'span' && /^lbl (up|accent)$/.test(x.props.className))[0].props.children)
-  expect(heading()).toBe('Review passed · not sent yet')
+  const heading = () => String(screen!.root.findAll((x) => x.type === 'span' && x.props['data-testid'] === 'ticket-standing')[0].props.children)
+  expect(heading()).toBe('Review passed, not sent yet')
   await wait(1000)
   await tap('ticket-send')
   expect(did.sent).toEqual(['order'])
-  expect(heading()).toBe('Review passed · being sent')
+  expect(heading()).toBe('Review passed, being sent')
   await wait(3000)
-  expect(heading()).toBe('Being sent · outcome not known yet')
+  expect(heading()).toBe('Being sent, outcome not known yet')
 })
 
 it('a request cannot be answered offline, only rejected in read-only, and waits again on return', async () => {

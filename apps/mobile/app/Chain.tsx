@@ -8,6 +8,7 @@ import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/
 import * as UI from 'one/ui'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { openFollowed, select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
+import { chains } from '../lib/chains'
 import { chainHead, chainText, chainWindow, chosenColumns, expiryDate, fitColumns, HEAD, openingOf, optionDecimals, volTools, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
 import { exactPx, px } from '../lib/format'
@@ -37,7 +38,6 @@ import { useSize } from './size'
 const SEG_W = 120
 /** what a folded part's button takes beside its words */
 const FOLD_W = 40
-const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
   if (!isOption(i.instrumentType)) return i

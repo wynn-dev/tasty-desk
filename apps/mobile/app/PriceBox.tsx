@@ -10,7 +10,10 @@ interface Props {
   testID: string
   disabled?: boolean
   placeholder?: string
+  className?: string
   style?: One.CSSProperties
+  onFocus?: () => void
+  onBlur?: () => void
 }
 
 /**
@@ -18,7 +21,7 @@ interface Props {
  * typed ones at ours. So a text that was not typed here gets a field of its own,
  * where all of it is drawn alike. It takes over the keyboard, if that was up.
  */
-export function PriceBox({ value, onChange, label, testID, disabled, placeholder, style }: Props) {
+export function PriceBox({ value, onChange, label, testID, disabled, placeholder, className = 'input', style, onFocus, onBlur }: Props) {
   const typed = useRef(value)
   const box = useRef(0)
   const editing = useRef(false)
@@ -29,7 +32,7 @@ export function PriceBox({ value, onChange, label, testID, disabled, placeholder
   return (
     <input
       key={box.current}
-      className="input"
+      className={className}
       style={style}
       inputMode="decimal"
       disabled={disabled}
@@ -38,8 +41,14 @@ export function PriceBox({ value, onChange, label, testID, disabled, placeholder
       aria-label={label}
       data-testid={testID}
       autoFocus={editing.current}
-      onFocus={() => (editing.current = true)}
-      onBlur={() => (editing.current = false)}
+      onFocus={() => {
+        editing.current = true
+        onFocus?.()
+      }}
+      onBlur={() => {
+        editing.current = false
+        onBlur?.()
+      }}
       onChange={(e) => {
         const text = (e.target as HTMLInputElement).value
         typed.current = text

@@ -33,3 +33,476 @@
   font-size: calc(12.5px * var(--fs));
   font-weight: 500;
 }
+
+/* ------------------------------------------------------------ the ticket */
+.tk {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  --edge-l: max(20px, var(--left, 0px));
+  --edge-r: max(20px, var(--right, 0px));
+}
+.ticketPanel .tk {
+  --edge-l: 16px;
+  --edge-r: 16px;
+}
+.tkHead {
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  /* beside the clock and the housing, where the sheet reaches them */
+  min-height: max(58px, calc(var(--deep, 0px) + 10px));
+  padding: 14px var(--edge-r) 6px var(--edge-l);
+}
+.ticketPanel .tkHead {
+  min-height: 54px;
+  padding: 6px 6px 4px var(--edge-l);
+}
+.tkTitle {
+  color: var(--text-strong);
+  font-size: calc(20px * var(--fs));
+  font-weight: 700;
+  letter-spacing: -0.2px;
+}
+.tkTitleBig {
+  font-size: calc(26px * var(--fs));
+  letter-spacing: -0.5px;
+}
+.tkHeadBtn {
+  flex: none;
+  min-height: 44px;
+  padding: 0 2px 0 12px;
+  border: 0;
+  background-color: transparent;
+  color: var(--accent);
+  font-size: calc(16px * var(--fs));
+  font-weight: 500;
+}
+.tkMarket {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+  font-size: calc(14px * var(--fs));
+  font-variant-numeric: tabular-nums;
+}
+.tkMarket.stale {
+  color: var(--stale);
+}
+.tkBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tkPart {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px var(--edge-r) 4px var(--edge-l);
+}
+.tkRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.tkBottom {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px var(--edge-r) 12px var(--edge-l);
+}
+
+/* side and size */
+.tkSides,
+.tkSize {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: calc(44px * var(--fs));
+  border-radius: calc(22px * var(--fs));
+  background-color: var(--quiet);
+}
+.tkSides {
+  flex: 1 0 calc(140px * var(--fs));
+  padding: 2px;
+}
+.tkSize {
+  flex: 1.35 0 calc(168px * var(--fs));
+  justify-content: space-between;
+}
+.tkSizeTall {
+  min-height: calc(78px * var(--fs));
+}
+.tkSide {
+  flex: 1;
+  align-self: stretch;
+  border: 0;
+  border-radius: calc(20px * var(--fs));
+  background-color: transparent;
+  color: var(--muted);
+  font-size: calc(16px * var(--fs));
+  font-weight: 600;
+}
+.tkSide.up {
+  color: var(--up);
+}
+.tkSide.down {
+  color: var(--down);
+}
+.tkSide:disabled {
+  color: var(--faint);
+}
+.tkBuy,
+.tkSide.tkBuy {
+  background-color: var(--buy);
+  color: #ffffff;
+}
+.tkSell,
+.tkSide.tkSell {
+  background-color: var(--sell);
+  color: #ffffff;
+}
+.tkStep {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  align-self: stretch;
+  min-height: 44px;
+  border: 0;
+  background-color: transparent;
+}
+.tkStep:disabled {
+  opacity: 0.35;
+}
+.tkClose {
+  width: 44px;
+  align-self: center;
+}
+.tkKeys {
+  width: 56px;
+  min-height: 50px;
+  border-radius: 25px;
+  background-color: var(--quiet);
+}
+.tkCount {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.tkCountIn {
+  width: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text-strong);
+  text-align: center;
+  font-size: calc(19px * var(--fs));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tkSizeTall .tkCountIn {
+  min-height: calc(30px * var(--fs));
+}
+
+/* a price: its name over it, what it comes to under it, all of it to tap */
+.tkFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tkField {
+  position: relative;
+  box-sizing: border-box;
+  flex: 1 1 calc(92px * var(--fs));
+  min-width: 0;
+  height: calc(80px * var(--fs));
+  border-radius: 18px;
+  background-color: var(--quiet);
+}
+.tkInput,
+.tkValue {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: calc(4px * var(--fs)) 12px 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text-strong);
+  font-size: calc(21px * var(--fs));
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  font-variant-numeric: tabular-nums;
+}
+.tkInput::placeholder {
+  color: var(--muted);
+  font-weight: 500;
+}
+.tkValue {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.tkValue.muted {
+  color: var(--muted);
+}
+.tkNone {
+  color: var(--faint);
+}
+.tkLabel {
+  position: absolute;
+  left: 12px;
+  top: calc(9px * var(--fs));
+  font-size: calc(13px * var(--fs));
+  font-weight: 600;
+  pointer-events: none;
+}
+.tkFoot {
+  position: absolute;
+  left: 12px;
+  right: 6px;
+  bottom: calc(8px * var(--fs));
+  height: calc(18px * var(--fs));
+  display: flex;
+  align-items: center;
+  pointer-events: box-none;
+}
+.tkUnder {
+  color: var(--muted);
+  font-size: calc(13px * var(--fs));
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tkUnder.down {
+  color: var(--down);
+}
+
+/* a choice that opens the system's menu */
+.tkPick {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: calc(15px * var(--fs));
+  font-weight: 500;
+}
+.tkPickIn {
+  min-height: calc(32px * var(--fs));
+  margin-bottom: -7px;
+  padding: 0 8px 0 0;
+  color: var(--muted);
+  font-size: calc(13px * var(--fs));
+}
+.tkTerms {
+  min-height: 44px;
+}
+.tkNote {
+  color: var(--muted);
+  font-size: calc(14px * var(--fs));
+}
+
+/* what the sheet has when it is pulled up */
+.tkMore {
+  gap: 14px;
+  padding-top: 10px;
+  padding-bottom: 16px;
+}
+.tkChips {
+  display: flex;
+  gap: 8px;
+}
+.tkChip {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 5px;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 22px;
+  background-color: var(--quiet);
+  color: var(--text-strong);
+  font-size: calc(14px * var(--fs));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tkChip:disabled {
+  opacity: 0.45;
+}
+.tkRows {
+  display: flex;
+  flex-direction: column;
+}
+.tkLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 14px;
+  min-height: calc(32px * var(--fs));
+  font-size: calc(16px * var(--fs));
+}
+.tkLineV {
+  color: var(--text-strong);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.tkLineV.up {
+  color: var(--up);
+}
+.tkLineV.down {
+  color: var(--down);
+}
+.tkLineV.stale {
+  color: var(--stale);
+}
+.tkQuiet {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--muted);
+  font-size: calc(15px * var(--fs));
+  font-weight: 500;
+}
+
+/* legs */
+.tkLegs {
+  display: flex;
+  flex-direction: column;
+}
+.tkLeg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.tkTag {
+  min-width: calc(34px * var(--fs));
+  box-sizing: border-box;
+  padding: 3px 7px;
+  border-radius: 9px;
+  font-size: calc(12px * var(--fs));
+  font-weight: 700;
+  text-align: center;
+}
+.tkLegName {
+  color: var(--text-strong);
+  font-size: calc(16px * var(--fs));
+  font-weight: 600;
+}
+.tkLegPx {
+  display: flex;
+  gap: 12px;
+  font-size: calc(15px * var(--fs));
+  font-variant-numeric: tabular-nums;
+}
+.tkLegPx.stale {
+  color: var(--stale);
+}
+.tkRisk {
+  display: flex;
+  flex-direction: column;
+  height: calc(140px + 35px * var(--fs));
+}
+
+/* what the server answered */
+.tkReview {
+  padding-bottom: 12px;
+  gap: 10px;
+}
+.ticketPanel .tkReview {
+  flex: 1 0 auto;
+}
+.tkTerms2 {
+  margin-top: -6px;
+  color: var(--muted);
+  font-size: calc(16px * var(--fs));
+}
+.tkSaid {
+  padding: 4px 0;
+  font-size: calc(16px * var(--fs));
+  line-height: 1.35;
+}
+.tkSaid.down {
+  color: var(--down);
+}
+.tkBar {
+  width: 84px;
+  height: calc(12px * var(--fs));
+  border-radius: 6px;
+  background-color: var(--quiet);
+}
+.tkAlert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: calc(15px * var(--fs));
+  line-height: 1.35;
+}
+.tkWhy {
+  color: var(--accent);
+  font-size: calc(14px * var(--fs));
+  line-height: 1.35;
+}
+.tkMain,
+.tkWait {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 25px;
+  background-color: var(--accent-fill);
+  color: var(--accent-ink);
+  font-size: calc(17px * var(--fs));
+  font-weight: 600;
+}
+.tkReview .tkMain,
+.tkWait {
+  flex-shrink: 0;
+}
+.tkMain:disabled {
+  background-color: var(--quiet);
+  color: var(--faint);
+}
+.tkPlain,
+.tkWait {
+  background-color: var(--quiet);
+  color: var(--text-strong);
+}
+.tkWait {
+  min-height: 62px;
+  border-radius: 31px;
+}

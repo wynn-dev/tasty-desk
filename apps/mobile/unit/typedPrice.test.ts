@@ -33,7 +33,9 @@ vi.mock('one', () => ({
   getSystemScheme: () => 'dark',
   onUserSchemeChange: () => () => {}
 }))
-vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' }, DateField: 'input' }))
+vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' }, DateField: 'input', Spinner: 'i', Menu: { Root: 'div', Trigger: 'div', Popup: () => null, RadioGroup: 'div', RadioItem: 'div', Item: 'div' } }))
+vi.mock('one/ios', () => ({ iOS: { Image: 'i' } }))
+vi.mock('../app/TicketRisk', () => ({ TicketRisk: () => null }))
 vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))

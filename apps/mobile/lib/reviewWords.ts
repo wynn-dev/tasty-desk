@@ -98,12 +98,15 @@ function exitRows(exits: OrderRequest[], entry: OrderRequest): { rows: ReviewRow
   }
 }
 
-function titleOf(legs: OrderLeg[]): string {
+function titleOf(legs: OrderRequest['legs']): string {
   if (legs.length === 1) return `${verb(legs[0].action)} ${legs[0].quantity} ${nameOf(legs[0].symbol, legs[0].instrumentType)}`
   const s = spreadOf(legs)
   const root = nameOf(legs[0].symbol, legs[0].instrumentType).split(' ')[0]
   return s ? `${s.side === 'buy' ? 'Buy' : 'Sell'}${s.closing ? ' to close' : ''} ${s.units} ${root} ${spreadName(s.strategy, s.contract)}` : `${root}, ${legs.length} legs`
 }
+
+const termsOf = (o: OrderRequest) =>
+  `${priceTerms(o, o.legs.length === 1 ? (isBuy(o.legs[0].action) ? 'Debit' : 'Credit') : undefined)}, ${durationWords(o.timeInForce, o.gtcDate)}`
 
 /** "…0001 (Roth), simulator" */
 const accountWords = (i: OrderIntent, line: string) => {
@@ -128,9 +131,14 @@ export function reviewWords(i: OrderIntent): ReviewWords | undefined {
   const single = order.legs.length === 1
   return {
     title: titleOf(order.legs),
-    terms: `${priceTerms(order, single ? (isBuy(order.legs[0].action) ? 'Debit' : 'Credit') : undefined)}, ${durationWords(order.timeInForce, order.gtcDate)}`,
+    terms: termsOf(order),
     rows: [...(single ? [] : order.legs.map((l) => ({ label: `${l.action.charAt(0)}${l.action.slice(1).toLowerCase()} ${l.quantity}`, value: nameOf(l.symbol, l.instrumentType) }))), ...(out?.rows ?? [])],
     notes: lines.map((l) => plainWords(l)),
     account: accountWords(i, account)
   }
+}
+
+/** The order being reviewed, as its review will call it: the same words, so that nothing moves when that comes. */
+export function askedWords(o: OrderRequest): Pick<ReviewWords, 'title' | 'terms'> {
+  return { title: titleOf(o.legs), terms: termsOf(o) }
 }

@@ -7,6 +7,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { cover, type OpenSheet } from '../lib/answers'
 import { sheetFills, sheetRoom, sheetSpace } from '../lib/layout'
 import { useStore } from '../lib/store'
+import { inSheets } from '../lib/testing'
 import { pt } from '../lib/textScale'
 import { windowShape } from './reserve'
 import { useSize } from './size'
@@ -56,6 +57,7 @@ export function SheetBody({ testID, style, tall, open = true, sheet, children }:
   return (
     <div ref={ref} className={useDark() ? 'td sheetBody' : 'td td-light sheetBody'} style={{ ...style, ...own }} data-testid={testID}>
       <InSheet.Provider value={self}>{children}</InSheet.Provider>
+      {inSheets.controls ? <inSheets.controls sheet={self} /> : null}
     </div>
   )
 }

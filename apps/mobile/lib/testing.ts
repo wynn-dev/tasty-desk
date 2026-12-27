@@ -1,4 +1,6 @@
 // Test-only state (used when TEST_HOOKS is on; inert in release builds).
+import type { ReactNode } from 'react'
+import type { OpenSheet } from './answers'
 import type { LayoutInput } from './layout'
 import { createStore } from './store'
 
@@ -54,3 +56,6 @@ export const DUO_POSES = {
   iphone: { width: 402, height: 874, horizontal: 'compact', hinge: null, segments: whole(402, 874), occlusions: [{ x: 0, y: 0, width: 402, height: 54 }], insets: inset(62, 0, 34, 0) },
   iphoneSide: { width: 874, height: 402, horizontal: 'compact', hinge: null, segments: whole(874, 402), occlusions: [], insets: inset(0, 62, 20, 62) }
 } satisfies Record<string, LayoutInput>
+
+/** The test build's controls, for the sheet on top to hold (app/FixtureControl.tsx); the app sets it. */
+export const inSheets: { controls?: (p: { sheet?: OpenSheet }) => ReactNode } = {}

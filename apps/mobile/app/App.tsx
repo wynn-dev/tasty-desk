@@ -9,22 +9,21 @@ import { mark } from '../lib/perf'
 import { readJson, writeJson } from '../lib/persist'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
-import { auditing } from '../lib/testing'
-import { forcedText, measuredText } from '../lib/textScale'
-import { auditScreen } from './audit'
 import { ApprovalSheet, LockCover } from './Overlays'
 import { OrderSheets } from './OrderSheets'
 import { BarSheets } from './BarSheets'
 import { FloatingNotices } from './Notices'
 import { NewInstallNote, Pairing, TradeKeySetup } from './Pairing'
-import { useWindowShape } from './reserve'
 import { TextProbe } from './TextProbe'
 import { TicketPlace } from './TicketPlace'
 import { Window } from './Window'
 import { TEST_HOOKS } from '../lib/hooks'
-import { applyFixture } from '../lib/fixtures'
+import { FixtureControl } from './FixtureControl'
 import * as UI from 'one/ui'
 import { useDark } from './theme'
+import { inSheets } from '../lib/testing'
+
+if (TEST_HOOKS) inSheets.controls = FixtureControl
 
 /** `children`: the system's tabs, drawn once this iPhone is set up. */
 export function App({ children }: { children: ReactNode }) {
@@ -76,57 +75,5 @@ export function App({ children }: { children: ReactNode }) {
       {TEST_HOOKS ? <FixtureControl /> : null}
     </div>
     </UI.ReservedRegions.Provider>
-  )
-}
-
-/** Test builds only: change fixtures without reopening the app (one open() per test on iOS). */
-function FixtureControl() {
-  const [cmd, setCmd] = useState('')
-  const [result, setResult] = useState('idle')
-  const shape = useWindowShape()
-  const watching = useStore(auditing)
-  useEffect(() => {
-    if (!watching) return
-    let last = ''
-    const t = setInterval(() => {
-      let found: string[]
-      try {
-        found = auditScreen(shape)
-      } catch (e) {
-        found = [`failed: ${(e as Error).message}`]
-      }
-      const now = `AUDIT ${shape.width}x${shape.height} text ${forcedText.get() ?? measuredText.get()} ${ui.get().tab}: ${found.length ? `\n  ${found.join('\n  ')}` : 'readable'}`
-      if (now !== last) console.log((last = now))
-    }, 1500)
-    return () => clearInterval(t)
-  }, [watching, shape])
-  // mid-left edge: away from the status bar (system touches) and the tab bar
-  // Keep the controls hittable by the simulator runner without painting them.
-  const tiny = {
-    position: 'absolute', width: 14, height: 14, opacity: 0.02, fontSize: 1, zIndex: 100,
-    backgroundColor: 'transparent', color: 'transparent', padding: 0, border: 0
-  } as const
-  return (
-    <div data-audit="skip" style={{ position: 'absolute', left: 0, top: 300 }}>
-      <input data-testid="fixture-cmd" aria-label="fixture" value={cmd} onChange={(e) => setCmd((e.target as HTMLInputElement).value)} style={{ ...tiny, left: 0, top: 0 }} />
-      <button
-        type="button"
-        data-testid="fixture-apply"
-        style={{ ...tiny, left: 0, top: 20 }}
-        onClick={() => {
-          setResult('running')
-          // `audit` answers with what cannot be read on the screen now (lib/audit.ts)
-          const run = cmd === 'audit' ? Promise.resolve(auditScreen(shape).join(' | ') || 'readable') : applyFixture(new URLSearchParams(cmd)).then(() => `done ${cmd}`)
-          run
-            .then(setResult)
-            .catch((e) => setResult(`error ${(e as Error).message}`))
-        }}
-      >
-        apply
-      </button>
-      <button type="button" data-testid="fixture-result" style={{ ...tiny, left: 0, top: 40 }}>
-        {result}
-      </button>
-    </div>
   )
 }

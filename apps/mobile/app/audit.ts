@@ -1,19 +1,34 @@
 // Test builds only: collect every piece of text on the screen for lib/audit.ts.
 import { faults, meet, type Box } from '../lib/audit'
 import type { LayoutInput, Rect } from '../lib/layout'
+import { ui } from '../lib/state'
 
 const rectOf = (e: Element): Rect => {
   const r = e.getBoundingClientRect()
   return { x: r.x, y: r.y, width: r.width, height: r.height }
 }
 
+/** The tab a page or a title in the navigation bar is of. */
+const tabOf = (e: Element): string | undefined => {
+  const said = String((e as HTMLElement).className ?? '')
+  if (/\bpfTitle\b/.test(said)) return 'portfolio'
+  if (/\boptHead\b/.test(said)) return 'options'
+  return /^page-(.+)$/.exec(e.getAttribute('data-testid') ?? '')?.[1]
+}
+
 /** `shape`: the window, or the pose forced on it, which stands at its bottom and may be wider. */
 export function auditScreen(shape: LayoutInput): string[] {
   const above = Math.max(0, innerHeight - shape.height)
   const screen = { x: 0, y: above, width: Math.max(innerWidth, shape.width), height: shape.height }
+  // a pose forced wider than the window runs on past its edge: what ends at that edge is not cut there
+  const wide = shape.width > innerWidth
+  const onward = (r: Rect): Rect => (wide && r.x + r.width >= innerWidth - 1 ? { ...r, width: Math.max(r.width, screen.width - r.x) } : r)
   const boxes: Box[] = []
+  const up = ui.get().tab
   const walk = (e: Element, clip: Rect, scrollsX: boolean, scrollsY: boolean, root: number): void => {
     if (e.hasAttribute('aria-hidden') || e.getAttribute('data-audit') === 'skip' || e.getAttribute('data-testid') === 'layout-mode') return
+    // a tab that is not up stands still: it cannot say so itself
+    if ((tabOf(e) ?? up) !== up) return
     const s = getComputedStyle(e)
     if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return
     const at = rectOf(e)
@@ -23,14 +38,12 @@ export function auditScreen(shape: LayoutInput): string[] {
     const words = all.filter((c) => c.tagName === '#TEXT').map((c) => c.textContent).join('').trim()
     if (words) {
       // spans inside it are one text with it
-      boxes.push({ ...at, name: `"${words.slice(0, 40)}"`, clip, scrollsX, scrollsY, spills: e.scrollWidth > e.clientWidth + 1, root })
+      boxes.push({ ...at, name: `"${words.slice(0, 40)}" at ${[at.x, at.y - above, at.width, at.height].map(Math.round).join(' ')}`, clip, scrollsX, scrollsY, spills: e.scrollWidth > e.clientWidth + 1, root })
       return
     }
     const x = s.overflowX !== 'visible'
     const y = s.overflowY !== 'visible'
-    // a pose forced wider than the window reaches past the app's own edge
-    const past = shape.width > innerWidth && /\btd\b/.test(String((e as HTMLElement).className ?? ''))
-    const inner = (x || y || e.tagName === '') && !past ? meet(clip, at) : clip
+    const inner = x || y || e.tagName === '' ? meet(clip, onward(at)) : clip
     // a UI.Scroll has no tag and says nothing of its overflow
     const native = e.tagName === ''
     const byX = s.overflowX === 'auto' || s.overflowX === 'scroll' || (native && e.scrollWidth > e.clientWidth + 1)

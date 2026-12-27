@@ -4,14 +4,17 @@ import { createElement, type ReactNode } from 'react'
 import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Instrument } from '@tasty-desk/core/types'
-import { LegsBar } from '../app/chain/LegsBar'
+import { LegsBar, useLegsBar } from '../app/chain/LegsBar'
+import { useStrategies } from '../app/chain/Strategies'
 import { SymbolBar } from '../app/SymbolBar'
 import { barTakes } from '../lib/barTakes'
 import { conn } from '../lib/conn'
+import '../lib/followSymbol'
 import { ticketOpen } from '../lib/nav'
 import { ticketPhase } from '../lib/orders'
+import { startOrder, tapStrike, undoNewOrder } from '../lib/staging'
 import { ticket, ui } from '../lib/state'
-import { draftOf } from '../lib/ticket'
+import { draftOf, type TicketDraft } from '../lib/ticket'
 
 const { act, create } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-test-renderer')
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true })
@@ -36,7 +39,10 @@ vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, st
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, select() {} } }))
 vi.mock('../lib/analytics', () => ({ useMetrics: () => undefined, useSpot: () => undefined }))
 vi.mock('../lib/intervals', () => ({ INTERVALS: [], setInterval() {}, useInterval: () => '1D' }))
-vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, getQuote: () => undefined, isFresh: () => false, quoteTick: {}, freshTick: {} }))
+vi.mock('../lib/quotes', async () => {
+  const { createStore } = await import('../lib/store')
+  return { useQuote: () => undefined, useFresh: () => true, getQuote: () => undefined, isFresh: () => false, quoteTick: createStore(0), freshTick: createStore(0) }
+})
 vi.mock('../lib/subs', () => ({ useQuoteSubs() {}, useNetPrices: () => undefined }))
 vi.mock('../lib/conn', async () => ({ APP_VERSION: '0', conn: (await import('../lib/store')).createStore(ready(['read', 'preview', 'trade', 'modify'])), onServer() {}, call: async () => [] }))
 
@@ -128,5 +134,110 @@ describe('the button of the bar', () => {
     await act(async () => conn.set(ready(['read', 'preview']) as never))
     expect(button().children).toBe('Trade')
     expect(says('Read only')).toBe(false)
+  })
+})
+
+describe('the bar on Options says what its button opens', () => {
+  const AMZN: Instrument = { symbol: 'AMZN', instrumentType: 'Equity', streamerSymbol: 'AMZN' }
+  const PUT: Instrument = { symbol: 'NVDA  270115P00180000', instrumentType: 'Equity Option', streamerSymbol: '.NVDA270115P180', underlying: 'NVDA', multiplier: 100 }
+  /** what "Close 2" fills in */
+  const close2 = (): TicketDraft => ({ ...draftOf([{ instrument: PUT, side: 'buy', ratio: 1 }]), quantity: 2, closes: true, limit: 3.75, offered: undefined })
+  let menu: string[] = []
+  const Options = () => {
+    useLegsBar(true)
+    menu = useStrategies({ und: AMZN }).legs.map((c) => c.label)
+    return createElement(SymbolBar)
+  }
+  const follow = (symbol: Instrument, contract?: Instrument) => ui.set((s) => ({ ...s, symbol, contract }))
+  const sent = (outcome: string) => ticketPhase.set({ kind: 'sent', intent: { outcome } } as never)
+
+  it('an order that went out is not there any more: the bar is the symbol\'s, and opens that', async () => {
+    ticket.set(close2())
+    sent('accepted')
+    follow(AMZN)
+    await show(createElement(Options))
+    expect(button('open-ticket')).toBeUndefined()
+    expect(says('180')).toBe(false)
+    expect(menu).toEqual(['Pick several legs'])
+    expect(button()).toMatchObject({ children: 'Trade' })
+    await act(async () => button().onClick())
+    expect(ticket.get().legs).toMatchObject([{ instrument: AMZN }])
+  })
+
+  it('it goes the moment it is sent', async () => {
+    ticket.set(close2())
+    follow(AMZN)
+    await show(createElement(Options))
+    expect(button('open-ticket')).toBeDefined()
+    await act(async () => sent('accepted'))
+    expect(button('open-ticket')).toBeUndefined()
+    expect(button()).toMatchObject({ children: 'Trade' })
+  })
+
+  const NVDA: Instrument = { symbol: 'NVDA', instrumentType: 'Equity', streamerSymbol: 'NVDA' }
+  const PUT170 = { ...PUT, symbol: 'NVDA  270115P00170000', streamerSymbol: '.NVDA270115P170' }
+  it.each([
+    ['a put that was bought', [{ instrument: PUT, side: 'buy' as const, ratio: 1 }]],
+    ['a put that was sold', [{ instrument: PUT, side: 'sell' as const, ratio: 1 }]],
+    ['a spread', [{ instrument: PUT, side: 'buy' as const, ratio: 1 }, { instrument: PUT170, side: 'sell' as const, ratio: 1 }]]
+  ])('%s goes too while its own symbol stays, and a strike tapped then joins nothing', async (_, legs) => {
+    ticket.set(draftOf(legs))
+    follow(NVDA)
+    await show(createElement(Options))
+    expect(button('open-ticket').children).toBe('Trade')
+    await act(async () => sent('accepted'))
+    expect(button('open-ticket')).toBeUndefined()
+    const next = { ...PUT, symbol: 'NVDA  270115P00160000', streamerSymbol: '.NVDA270115P160' }
+    await act(async () => tapStrike(next, 'sell', true))
+    expect(ticket.get().legs).toMatchObject([{ instrument: next, side: 'sell' }])
+    expect(says('Sell 160 put')).toBe(true)
+    await act(async () => button('open-ticket').onClick())
+    expect(ticket.get().legs).toMatchObject([{ instrument: next, side: 'sell' }])
+  })
+
+  it('an order that waited behind the one that went out can still be brought back', async () => {
+    const waits = close2()
+    ticket.set(waits)
+    follow(AMZN)
+    await act(async () => startOrder(AMZN, 'buy', 100))
+    sent('accepted')
+    await show(createElement(Options))
+    expect(button('open-ticket')).toBeUndefined()
+    expect(menu).toContain('Undo new order')
+    await act(async () => undoNewOrder())
+    expect(ticket.get()).toBe(waits)
+    expect(button('open-ticket').children).toBe('Resume')
+  })
+
+  it.each(['open-ticket', 'staged-count'])('one that waits names its own symbol, and %s opens it as it was: size, price and that it is a close', async (id) => {
+    const waits = close2()
+    ticket.set(waits)
+    follow(AMZN)
+    await show(createElement(Options))
+    expect(says('NVDA buy 2 × 180 put')).toBe(true)
+    expect(button('open-ticket').children).toBe('Resume')
+    await act(async () => button(id).onClick())
+    expect(ticketOpen.get()).toBe(true)
+    expect(ticket.get()).toBe(waits)
+  })
+
+  it.each(['refused', 'rejected', 'reviewed', 'pending', 'unknown'])('one that was not taken, or whose fate nobody knows yet (%s), is still what it opens', async (outcome) => {
+    const waits = close2()
+    ticket.set(waits)
+    sent(outcome)
+    follow(AMZN)
+    await show(createElement(Options))
+    await act(async () => button('open-ticket').onClick())
+    expect(ticket.get()).toBe(waits)
+  })
+
+  it('an option tapped after an order went out is what the ticket offers, never the order that was sent', async () => {
+    ticket.set(close2())
+    sent('accepted')
+    follow(NVDA, PUT170)
+    await show(createElement(Options))
+    expect(button()).toMatchObject({ children: 'Resume', 'aria-label': 'Resume order, NVDA 170 put' })
+    await act(async () => button().onClick())
+    expect([ticketOpen.get(), ticket.get().legs, ticketPhase.get().kind]).toEqual([true, [], 'editing'])
   })
 })

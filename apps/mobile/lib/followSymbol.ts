@@ -5,7 +5,7 @@ import { account, positionQty } from './data'
 import { writeFor } from './draftAccount'
 import { isClosing } from './draftWords'
 import { closeTicket, ticketOpen } from './nav'
-import { editTicket, showTicketAccount, ticketPhase, wasSent } from './orders'
+import { editTicket, newTicket, showTicketAccount, ticketPhase, wasSent } from './orders'
 import { withMid } from './pricing'
 import { freshTick, quoteTick } from './quotes'
 import { bothSides, firstDraft, remember, startedDraft, untouched, withLastExits, withoutExits } from './startDraft'
@@ -22,12 +22,14 @@ function put(d: TicketDraft) {
   if (ticketPhase.get().kind !== 'sending') startedDraft.set(ticket.get())
 }
 
-/** Only what nobody wrote makes room: nothing at all, an order that went out, or what was put here before. */
+/** Only what nobody wrote makes room: nothing at all, or what was put here before. */
 function start() {
   if (!ticketOpen.get()) return
   const { symbol, contract } = ui.get()
+  // it went out: it is never what opens, also where nothing takes its place yet
+  if (viewOf(ticketPhase.get()) === 'gone') newTicket()
   const d = ticket.get()
-  const free = !d.legs.length || untouched() || viewOf(ticketPhase.get()) === 'gone'
+  const free = !d.legs.length || untouched()
   if (bothSides.get() && bothSides.get() !== symbol.symbol) bothSides.set(null)
   if (!free || contract || !symbol.streamerSymbol || bothSides.get() === symbol.symbol) return
   if (untouched() && d.legs[0]?.instrument.symbol === symbol.symbol) return

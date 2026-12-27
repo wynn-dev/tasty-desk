@@ -6,7 +6,7 @@ import { draftTitle } from './draftWords'
 import type { UiState } from './state'
 import type { TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
-import { viewOf } from './ticketView'
+import { stagedOf } from './ticketView'
 
 export interface BarTrade {
   label: 'Trade' | 'Resume'
@@ -15,8 +15,9 @@ export interface BarTrade {
 }
 
 export function barTrade(d: TicketDraft, phase: Phase, { symbol, contract }: Pick<UiState, 'symbol' | 'contract'>, c: Pick<Conn, 'state' | 'device'>): BarTrade {
-  // one that went out makes room for the symbol; an option that was tapped is offered as long as nothing is written
-  const legs = viewOf(phase) === 'gone' ? [] : d.legs.length || !contract ? d.legs : [{ instrument: contract, side: 'buy' as const, ratio: 1 }]
+  // an option that was tapped is offered as long as nothing is written
+  const staged = stagedOf(d, phase).legs
+  const legs = staged.length || !contract ? staged : [{ instrument: contract, side: 'buy' as const, ratio: 1 }]
   const same = legs.length === 1 && legs[0].instrument.symbol === symbol.symbol
   // a phone that may not trade can only have it reviewed
   const mayTrade = c.state !== 'ready' || !!c.device?.permissions.includes('trade')

@@ -12,6 +12,7 @@ import { STRATEGIES, atmIndex, buildStrategy } from '../../lib/options'
 import { aside, clearForNew, stageStrategy, undoNewOrder, waiting } from '../../lib/staging'
 import { multiLeg, ticket } from '../../lib/state'
 import { createStore, useStore } from '../../lib/store'
+import { useStaged } from '../../lib/ticketView'
 
 /** The risk graph is up. */
 export const riskShown = createStore(false)
@@ -41,7 +42,7 @@ export function useStrategies({ und, chain, exp }: StrategiesOf): { disabled: bo
   const several = useStore(multiLeg)
   const draft = useStore(ticket)
   const undo = waiting(useStore(aside), draft) !== undefined
-  const picked = draft.legs.some((l) => isOption(l.instrument.instrumentType))
+  const picked = useStaged().legs.some((l) => isOption(l.instrument.instrumentType))
   // near an end of the list some strategies have no strikes to be built from
   const spot = useSpot(exp?.underlyingStreamer ?? und.streamerSymbol)
   const atm = exp ? exp.strikes[atmIndex(exp.strikes, spot)]?.strike : undefined

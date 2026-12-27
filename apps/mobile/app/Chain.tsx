@@ -10,7 +10,6 @@ import { useWindowSize } from 'one'
 import { iOS } from 'one/ios'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { openFollowed, select, selection, useMetrics, useSpot, useStripSamples, useSurface } from '../lib/analytics'
-import { useBarTake } from '../lib/barTakes'
 import { CHAIN_ROW, chainText, chainWindow, chosenColumns, COLUMN_HEADS, fitColumns, HEAD, openingOf, optionDecimals, putSide, windowIsOff, type ChainColumnsFit, type SideColumn } from '../lib/chain'
 import { chains } from '../lib/chains'
 import { call, conn } from '../lib/conn'
@@ -20,17 +19,18 @@ import { riskMarketOf } from '../lib/options'
 import { shownExpiration } from '../lib/quoteDetails'
 import { useFresh } from '../lib/quotes'
 import { tapStrike } from '../lib/staging'
-import { multiLeg, settings, ticket, ui, type VolViewId } from '../lib/state'
+import { multiLeg, settings, ui, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { barText, useTextScale } from '../lib/textScale'
 import type { TicketDraft } from '../lib/ticket'
+import { useStaged } from '../lib/ticketView'
 import { volExpiration } from '../lib/vol'
 import { Empty } from './bits'
 import { ChainGrid, useChainMarks, type PriceAway } from './chain/Grid'
 import { OptionsHeader, OptionsTitle, shownColumns, TITLE } from './chain/Header'
 import { riskShown } from './chain/Strategies'
-import { LegsBar } from './chain/LegsBar'
+import { useLegsBar } from './chain/LegsBar'
 import { Nothing } from './chain/Nothing'
 import { OptionStats } from './chain/Stats'
 import { ExpirationStrip } from './chain/Strip'
@@ -92,10 +92,7 @@ export function Chain({ testID = 'chain' }: { testID?: string }) {
     if (chain) openFollowed(und.symbol, chain, symbol)
   }, [und.symbol, chain, symbol])
 
-  // the picked legs stand in the bar while this tab is up
-  const up = useContext(ScreenShown)
-  const legs = useStore(ticket, (d) => d.legs.some((l) => isOption(l.instrument.instrumentType)))
-  useBarTake('legs', useMemo(() => (up && legs ? <LegsBar /> : null), [up, legs]))
+  useLegsBar(useContext(ScreenShown))
 
   const width = size.w - clear.left - clear.right
   // the chart stands beside this pane, not over it or away
@@ -158,7 +155,7 @@ function Loaded({ und, chain, exp, width, height, foot, beside }: { und: Instrum
   const mode = useStore(ui, (s) => s.chainMode)
   const [away, setAway] = useState<PriceAway>(null)
   const [home, setHome] = useState(0)
-  const draft = useStore(ticket)
+  const draft = useStaged()
   const each = useStore(settings, (s) => s.chainStrikes)
   const chosen = useStore(settings, (s) => s.chainColumns)
   const open = useStore(selection, (s) => s[und.symbol]?.open)
@@ -292,7 +289,7 @@ function Volatility({ und, exp, metrics, width, height, foot }: { und: Instrumen
 /** The risk graph of the picked legs, from the strategies' menu. */
 function Risk() {
   const open = useStore(riskShown)
-  const draft = useStore(ticket)
+  const draft = useStaged()
   const { height } = useWindowSize()
   // cleared or sent under it: it goes, and does not come back with the next legs
   const legs = draft.legs.length > 0

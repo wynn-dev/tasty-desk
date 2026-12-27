@@ -1,7 +1,10 @@
 // Which of its faces the ticket has. A result is never one of them: an order
 // that went out closes the ticket, and its notice tells what became of it.
 import { showInTicket } from './answers'
-import { wasSent } from './orders'
+import { ticketPhase, wasSent } from './orders'
+import { ticket } from './state'
+import { useStore } from './store'
+import { emptyDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 
 /**
@@ -20,6 +23,15 @@ export function viewOf(p: Phase): TicketView {
   if (!wasSent(p)) return 'form'
   return ['reviewed', 'pending', 'unknown'].includes(p.intent.outcome) ? 'unknown' : 'gone'
 }
+
+const NONE = emptyDraft()
+/**
+ * The order that waits in the ticket. One that went out waits no more, though
+ * the ticket keeps it until it is opened again: whatever shows an order and
+ * opens the ticket for it takes it from here, so that it never names another.
+ */
+export const stagedOf = (d: TicketDraft, p: Phase): TicketDraft => (viewOf(p) === 'gone' ? NONE : d)
+export const useStaged = (): TicketDraft => stagedOf(useStore(ticket), useStore(ticketPhase))
 
 /**
  * The ticket is open and says `p`; `visible`: to somebody. An answer it says is

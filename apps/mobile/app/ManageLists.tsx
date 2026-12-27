@@ -1,10 +1,12 @@
 import type { Watchlist } from '@tasty-desk/core/types'
+import { iOS } from 'one/ios'
 import * as UI from 'one/ui'
 import { useState } from 'react'
 import { haptic } from '../lib/haptics'
 import { createList, deleteList, listNameError, renameList } from '../lib/lists'
 import { ui } from '../lib/state'
 import { pt } from '../lib/textScale'
+import { useDark } from './theme'
 import { SheetBody, SheetTitle } from './SheetBody'
 
 const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
@@ -12,39 +14,60 @@ const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
 /** The sheet that is open, on the list it was opened for. */
 export type ListSheetOf = { kind: 'new' } | { kind: 'rename' | 'delete'; list: Watchlist }
 
-/** A native toolbar menu. The Duo rail only shows system text in the title. */
+/** The same menu is in the navigation bar on iPhone and in the pane on the Duo. */
 export function listMenu(lists: Watchlist[], current: Watchlist | undefined, locked: boolean, open: (s: ListSheetOf) => void, stop: () => void) {
-  return {
+  function choose(name: string) {
+    stop()
+    follow(name)
+    haptic.select()
+  }
+  const actions = [
+    { type: 'action' as const, label: 'New list', disabled: locked, onClick: () => open({ kind: 'new' }) },
+    { type: 'action' as const, label: 'Rename', disabled: locked || !current, onClick: () => current && open({ kind: 'rename', list: current }) },
+    { type: 'action' as const, label: 'Delete', destructive: true, disabled: locked || !current, onClick: () => current && open({ kind: 'delete', list: current }) }
+  ]
+  const title = current?.name ?? 'Lists'
+  const button = {
     type: 'menu' as const,
     label: 'Watchlists',
     identifier: 'list-menu',
     icon: { type: 'sfSymbol' as const, name: 'chevron.down' as const },
     menu: {
-      title: current?.name ?? 'Lists',
+      title,
       items: [
         ...lists.map(({ name }) => ({
           type: 'action' as const,
           label: name,
           state: name === current?.name ? 'on' : 'off',
-          onClick: () => {
-            stop()
-            follow(name)
-            haptic.select()
-          }
+          onClick: () => choose(name)
         })),
-        {
-          type: 'submenu' as const,
-          label: '',
-          inline: true,
-          items: [
-            { type: 'action' as const, label: 'New list', disabled: locked, onClick: () => open({ kind: 'new' }) },
-            { type: 'action' as const, label: 'Rename', disabled: locked || !current, onClick: () => current && open({ kind: 'rename', list: current }) },
-            { type: 'action' as const, label: 'Delete', destructive: true, disabled: locked || !current, onClick: () => current && open({ kind: 'delete', list: current }) }
-          ]
-        }
+        { type: 'submenu' as const, label: '', inline: true, items: actions }
       ]
     }
   }
+  return { button, lists, title, choose, actions }
+}
+
+export function ListTitle({ menu }: { menu: ReturnType<typeof listMenu> }) {
+  const dark = useDark()
+  return (
+    <UI.Menu.Root>
+      <UI.Menu.Trigger className="listTitle" aria-label="Watchlists" data-testid="list-menu">
+        <span className="section-head">{menu.title}</span>
+        <iOS.Image systemName="chevron.down" swiftStyle={{ width: 18, height: 18, fontSize: 13, foregroundStyle: dark ? '#9a9a9e' : '#66666a' }} />
+      </UI.Menu.Trigger>
+      <UI.Menu.Popup>
+        <UI.Menu.RadioGroup value={menu.title} onValueChange={menu.choose}>
+          {menu.lists.map(({ name }) => <UI.Menu.RadioItem key={name} value={name}>{name}</UI.Menu.RadioItem>)}
+        </UI.Menu.RadioGroup>
+        {menu.actions.map(action => (
+          <UI.Menu.Item key={action.label} disabled={action.disabled} destructive={action.destructive} onClick={action.onClick}>
+            {action.label}
+          </UI.Menu.Item>
+        ))}
+      </UI.Menu.Popup>
+    </UI.Menu.Root>
+  )
 }
 
 export function ListSheet({ sheet, lists, onClose }: { sheet: ListSheetOf | null; lists: Watchlist[]; onClose: () => void }) {

@@ -13,6 +13,9 @@ struct WatchEntry: Codable, Equatable {
   let percent: String
   let fresh: Bool
   let loading: Bool
+}
+
+struct WatchHistory: Codable, Equatable {
   let start: Int
   let line: [Double]
   let gaps: [Int]
@@ -61,13 +64,14 @@ private struct QuoteRow: View, Equatable {
   let editing: Bool
   let scrub: (Int?) -> Void
   let row: WatchEntry
+  let history: WatchHistory
   let selected: Bool
   let scale: Double
   let dark: Bool
   @State private var flash: Color?
 
   nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.minute == rhs.minute && lhs.editing == rhs.editing && lhs.row == rhs.row && lhs.selected == rhs.selected && lhs.scale == rhs.scale && lhs.dark == rhs.dark
+    lhs.minute == rhs.minute && lhs.editing == rhs.editing && lhs.row == rhs.row && lhs.history == rhs.history && lhs.selected == rhs.selected && lhs.scale == rhs.scale && lhs.dark == rhs.dark
   }
 
   private var muted: Color { dark ? Color(white: 0.62) : Color(white: 0.40) }
@@ -75,9 +79,9 @@ private struct QuoteRow: View, Equatable {
   private var down: Color { dark ? Color(red: 0.94, green: 0.27, blue: 0.31) : Color(red: 0.8, green: 0.16, blue: 0.2) }
   private var value: (price: String, points: String, percent: String) {
     guard let minute else { return (row.price, row.points, row.percent) }
-    let i = minute - row.start
-    guard row.line.indices.contains(i), !row.gaps.contains(i) else { return ("–", "–", "–") }
-    let p = row.line[i]
+    let i = minute - history.start
+    guard history.line.indices.contains(i), !history.gaps.contains(i) else { return ("–", "–", "–") }
+    let p = history.line[i]
     let price = String(format: abs(p) < 1 && p != 0 ? "%.4f" : "%.2f", p)
     guard let base = row.base, base > 0 else { return (price, "–", "–") }
     func signed(_ n: Double) -> String { abs(n) < 0.005 ? "0.00" : String(format: "%+.2f", n) }
@@ -148,19 +152,19 @@ private struct QuoteRow: View, Equatable {
   private func sparkline(width: Double, height: Double) -> some View {
     graph.frame(width: width, height: min(30, height))
       .frame(height: height).contentShape(Rectangle())
-      .gesture(SparkDrag(width: width, enabled: !editing && width >= 44 && row.line.count > 1) { fraction in
-        scrub(fraction.map { row.start + Int(($0 * Double(row.line.count - 1)).rounded()) })
+      .gesture(SparkDrag(width: width, enabled: !editing && width >= 44 && history.line.count > 1) { fraction in
+        scrub(fraction.map { history.start + Int(($0 * Double(history.line.count - 1)).rounded()) })
       })
   }
 
   @ViewBuilder private var graph: some View {
-    if row.line.count < 2 {
+    if history.line.count < 2 {
       if row.loading && minute == nil { placeholder.frame(height: 8) } else { Text("–").foregroundStyle(muted) }
     } else {
       Canvas { context, size in
-        let samples = row.line.indices.filter { !row.gaps.contains($0) }
+        let samples = history.line.indices.filter { !history.gaps.contains($0) }
         guard !samples.isEmpty else { return }
-        var values = row.line
+        var values = history.line
         if let last = row.last, row.fresh { values[values.count - 1] = last }
         let prices = samples.map { values[$0] }
         let lo = min(prices.min()!, row.base ?? .infinity)
@@ -175,12 +179,12 @@ private struct QuoteRow: View, Equatable {
         var path = Path()
         for i in samples {
           let p = values[i]
-          let point = CGPoint(x: Double(i) * size.width / Double(row.line.count - 1), y: y(p))
+          let point = CGPoint(x: Double(i) * size.width / Double(history.line.count - 1), y: y(p))
           if i == samples.first { path.move(to: point) } else { path.addLine(to: point) }
         }
         context.stroke(path, with: .color(direction), style: StrokeStyle(lineWidth: 1.35, lineJoin: .round))
-        if let minute, row.line.indices.contains(minute - row.start) {
-          let x = Double(minute - row.start) * size.width / Double(row.line.count - 1)
+        if let minute, history.line.indices.contains(minute - history.start) {
+          let x = Double(minute - history.start) * size.width / Double(history.line.count - 1)
           var cursor = Path()
           cursor.move(to: CGPoint(x: x, y: 0))
           cursor.addLine(to: CGPoint(x: x, y: size.height))
@@ -195,6 +199,7 @@ private struct QuoteRow: View, Equatable {
 // browsing and editing so selection, scrolling and handles share row IDs.
 public struct WatchEditor: View {
   let rows: [WatchEntry]
+  let histories: [WatchHistory]
   let selected: String
   let dark: Bool
   let scale: Double
@@ -237,7 +242,7 @@ public struct WatchEditor: View {
     List {
       ForEach(Array(rows.enumerated()), id: \.element.symbol) { index, row in
         Button { if !editing { onSelect(row.symbol) } } label: {
-          QuoteRow(minute: minute, editing: editing, scrub: scrub, row: row, selected: row.symbol == selected, scale: scale, dark: dark).equatable()
+          QuoteRow(minute: minute, editing: editing, scrub: scrub, row: row, history: histories[index], selected: row.symbol == selected, scale: scale, dark: dark).equatable()
         }
         .buttonStyle(.plain)
         .onAppear { onShown(row.symbol) }

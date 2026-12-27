@@ -31,3 +31,21 @@
   flex: none;
   background-color: transparent;
 }
+.listTitle {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 18px;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  --fs: var(--tb, 1);
+}
+.listTitle span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

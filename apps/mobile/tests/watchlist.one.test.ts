@@ -5,14 +5,28 @@ import type { SyncedWatchlists } from '@tasty-desk/core/types'
 import { exists, fixture, pickInMenu, shows, until } from './support/app'
 import { testServer } from './support/server'
 
+type App = Awaited<ReturnType<typeof fixture>>
+type Handle = { locator: ReturnType<App['getByRole']> }
+
+// Give the native handle time to lift before moving to the target.
+async function drag(app: App, from: Handle, to: Handle) {
+  await app.touch([
+    { phase: 'down', atMs: 0, point: from },
+    { phase: 'move', atMs: 550, point: from },
+    { phase: 'move', atMs: 1100, point: to },
+    { phase: 'up', atMs: 1500, point: to }
+  ])
+}
+
 // Live quotes stream into the watchlist; adding a symbol syncs to the server.
 test(
   'watchlist: streams live prices and adds a symbol through search',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'closed', tab: 'lists', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'iphone', tab: 'lists', pair: s.pairLink() })
     await until(app, exists(app, 'symbol-strip'), 'symbol strip')
     const strip = app.getByTestId('symbol-strip')
+    await app.clock.advance(1000)
     await until(app, async () => /\d+\.\d\d/.test(await strip.text()), 'a live price')
     const first = await strip.text()
     await until(app, async () => (await strip.text()) !== first, 'a price change', 10_000)
@@ -25,7 +39,7 @@ test(
     await app.getByTestId('search-result-JPM').tap()
     // picking it selects it everywhere and appends it to the list (synced to the server)
     await until(app, async () => (await strip.text()).includes('JPM'), 'JPM selected')
-    await until(app, async () => /JPM\s*\d+\.\d\d/.test(await strip.text()), 'a live JPM price')
+    await until(app, async () => /JPM,\s*\d+\.\d\d/.test(await strip.text()), 'a live JPM price')
   },
   { targets: ['ios'] }
 )
@@ -34,7 +48,7 @@ test(
   'watchlist: drag a native handle across several rows and back, syncing each drop',
   async () => {
     const server = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'lists', pair: server.pairLink(['read']) })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'iphone', tab: 'lists', pair: server.pairLink(['read']) })
     const saved = () => {
       const db = join(server.config, 'data', 'simulator', 'tdsrv.db')
       const value = execFileSync('sqlite3', [db, "select value from kv where key='watchlists'"], { encoding: 'utf8' })
@@ -46,12 +60,14 @@ test(
     const first = original[0]!
     await app.getByRole('button', { name: 'Edit watchlist' }).tap()
     const handle = (symbol: string) => ({ locator: app.getByRole('button', { name: `Reorder ${symbol}` }) })
-    await app.drag(handle(first), handle(original[3]!), { durationMs: 900 })
+    await app.clock.advance(950)
+    await drag(app, handle(first), handle(original[3]!))
     await until(app, async () => saved()[3] === first, 'downward drop on server')
     expect(saved()).toEqual([...original.slice(1, 4), first, ...original.slice(4)])
     await app.getByRole('button', { name: 'Done' }).tap()
     await app.getByRole('button', { name: 'Edit watchlist' }).tap()
-    await app.drag(handle(first), handle(original[1]!), { durationMs: 900 })
+    await app.clock.advance(950)
+    await drag(app, handle(first), handle(original[1]!))
     await until(app, async () => saved()[0] === first, 'upward drop on server')
     expect(saved()).toEqual(original)
   },
@@ -76,7 +92,8 @@ test(
     await until(app, exists(app, 'watch-edit-done'), 'the editor in its sheet')
     await app.clock.advance(800)
     sql("create trigger refuse before insert on kv when new.key = 'watchlists' begin select raise(abort, 'disk full'); end")
-    await app.drag(handle(23), handle(24), { durationMs: 900 })
+    await app.clock.advance(950)
+    await drag(app, handle(23), handle(24))
     await until(app, exists(app, 'watch-notice'), 'why it was not saved')
     expect(await app.getByTestId('watch-notice').count()).toBe(1)
     expect(await app.getByTestId('watch-edit-done').count()).toBe(1)
@@ -85,7 +102,8 @@ test(
     sql('drop trigger refuse')
     await app.clock.advance(800)
     // the rows are back as the server has them: the same drag works again
-    await app.drag(handle(23), handle(24), { durationMs: 900 })
+    await app.clock.advance(950)
+    await drag(app, handle(23), handle(24))
     await until(app, async () => saved()[0] === symbols[1], 'the next drop on the server')
     await until(app, async () => (await app.getByTestId('watch-notice').count()) === 0, 'the notice gone')
 

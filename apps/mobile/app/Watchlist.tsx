@@ -19,8 +19,9 @@ import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { useTextScale } from '../lib/textScale'
 import type { ScrollHandle } from './grid/openAt'
-import { ListSheet, listMenu, type ListSheetOf } from './ManageLists'
+import { ListSheet, ListTitle, listMenu, type ListSheetOf } from './ManageLists'
 import { useTitle } from './header'
+import { useRail } from './Page'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
 import { SymbolSearch } from './SymbolSearch'
@@ -59,6 +60,8 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const inSheet = editing && !!w && !editNames(list.items.map(i => i.symbol), EDIT.room(w, text) / text).fits
   const stop = () => setEdit(false)
   const title = useTitle(list?.name ?? 'Lists')
+  const rail = useRail()
+  const menu = listMenu(lists.lists, list, !!locked, setSheet, stop)
   const add = () => setSearch(true)
   const notice = failed ?? (c.state === 'ready' && lists.rev >= 0 ? locked : null)
   const warning = notice ? (
@@ -97,7 +100,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       {dense ? null : (
         <Stack.Screen options={{
           ...title,
-          unstable_headerLeftItems: () => [listMenu(lists.lists, list, !!locked, setSheet, stop)],
+          unstable_headerLeftItems: () => rail ? [] : [menu.button],
           unstable_headerRightItems: () => editing
             ? [{ type: 'button', label: 'Done', identifier: 'watch-done', onClick: stop }]
             : [
@@ -106,6 +109,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
               ]
         }} />
       )}
+      {rail && !dense ? <ListTitle menu={menu} /> : null}
       {inSheet ? (
         <TallSheet open title={`Edit ${list.name}`} share={0.95} onClose={stop} top={warning} testID="watch-edit-sheet" closeID="watch-edit-done">
           {rows}
@@ -126,7 +130,7 @@ interface RowProps {
   onReorder?: (symbol: string, anchor: string, after: boolean) => void
 }
 
-/** Find shares the list and its quote subscriptions, without editing. */
+/** Shared by Lists and the pane beside the chart. */
 export function WatchRows({ items, listName, onSelect, editing = false, onRemove, onReorder }: RowProps) {
   const [bookmark] = useState(() => listName ? readJson<{ listName: string; first: string }>('td.listTop') : undefined)
   const selected = useStore(ui, s => s.symbol.symbol)
@@ -142,6 +146,9 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
     const t = setInterval(load, 60_000)
     return () => { off(); clearInterval(t) }
   }, [streamers, online])
+  // One patches native props independently. Keep the 92 historical samples
+  // per symbol off the bridge while the live prices change.
+  const histories = useMemo(() => streamers.map(s => sparkline(s) ?? { start: 0, line: [], gaps: [] }), [streamers, history])
   const book = useQuoteBook()
   const rows = useMemo(() => items.map(({ symbol, streamerSymbol }) => {
     const q = book.quote(streamerSymbol)
@@ -151,14 +158,14 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
       spread: sub ? '' : `${px(q?.bid)} × ${px(q?.ask)}`,
       last: q?.last ?? null, base: q?.prevClose ?? null,
       price: px(q?.last), points: signed(dayChange(q)), percent: pct(dayChangePct(q)),
-      fresh: online && book.fresh(streamerSymbol), loading: online && !q,
-      ...(sparkline(streamerSymbol) ?? { start: 0, line: [], gaps: [] })
+      fresh: online && book.fresh(streamerSymbol), loading: online && !q
     }
-  }), [items, online, book, history])
+  }), [items, online, book])
   return (
     <WatchEditor
       style={{ flex: 1 }}
       rows={rows}
+      histories={histories}
       selected={selected}
       dark={useDark()}
       scale={useTextScale()}

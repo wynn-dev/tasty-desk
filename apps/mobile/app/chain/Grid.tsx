@@ -16,7 +16,7 @@ import { px } from '../../lib/format'
 import { optionInstrument } from '../../lib/options'
 import { freshTick, getQuote, isFresh, quoteTick, useFresh, useQuote } from '../../lib/quotes'
 import { useStore } from '../../lib/store'
-import { dodge, placeNames, rowOf, type Named, type Strikes } from '../../lib/strikeScale'
+import { placeNames, rowOf, tagAt, type Named, type Strikes } from '../../lib/strikeScale'
 import type { TicketDraft } from '../../lib/ticket'
 import { pt } from '../../lib/textScale'
 import { followed } from '../../lib/followed'
@@ -119,11 +119,14 @@ function useAway(p: ChainGridProps): (top: number, height: number) => void {
   props.current = { ...p, strikes }
   const at = useRef({ top: 0, height: 0 })
   const said = useRef<PriceAway>(null)
+  const tag = useRef<number | undefined>(undefined)
   const look = useCallback(() => {
     const { strikes, spotSym, fit, onAway } = props.current
     const { top, height } = at.current
     const row = height ? rowOf(strikes, spotOf(spotSym)) : undefined
-    const now = row === undefined ? null : priceAway(row * CHAIN_ROW - top / fit.zoom, height / fit.zoom)
+    const y = row === undefined ? undefined : row * CHAIN_ROW
+    if (y !== undefined) tag.current = tagAt(y, strikes.length, CHAIN_ROW, TAG + FIGURES, TAG, tag.current)
+    const now = y === undefined ? null : priceAway((tag.current ?? y) - top / fit.zoom, height / fit.zoom)
     if (now !== said.current) onAway((said.current = now))
   }, [])
   // the price moves, or the rows do
@@ -236,21 +239,16 @@ function CanvasChain(p: ChainGridProps) {
   const live = useFresh(p.spotSym)
   const ticks = p.exp.tickSizes ?? p.chain.tickSizes
   const t = p.view?.t ?? p.exp.t
-  // the strike that made room for the price last time, and which way
-  const moved = useRef({ row: -1, dy: 0 })
+  // where the price's tag stood last, from the top of the first row
+  const tag = useRef<number | undefined>(undefined)
 
   const cell = (r: number, ci: number): GridCell | null => {
     const row = p.rows[r]
     const c = cols[ci]
     if (!row || !c || c.kind === 'chart') return null
     const spot = spotOf(p.spotSym)
-    if (c.kind === 'strike') {
-      const at = rowOf(strikes, spot)
-      const d = at === undefined ? Infinity : (r + 0.5 - at) * CHAIN_ROW
-      const dy = dodge(d, TAG + FIGURES, moved.current.row === r ? moved.current.dy : 0)
-      if (dy) moved.current = { row: r, dy }
-      return { text: strikeText(row.strike), color: pal.strong, weight: 700, dy }
-    }
+    // it stays on its row's line whatever the price does: nobody may have to guess which bid is its own
+    if (c.kind === 'strike') return { text: strikeText(row.strike), color: pal.strong, weight: 700 }
     const sym = c.call ? row.callStreamer : row.putStreamer
     const q = getQuote(sym)
     const itm = spot !== undefined && (c.call ? row.strike < spot : row.strike > spot)
@@ -319,13 +317,19 @@ function CanvasChain(p: ChainGridProps) {
     const spot = spotOf(p.spotSym)
     const row = rowOf(strikes, spot)
     if (row === undefined || spot === undefined) return
-    const y = row * g.rowHeight - g.top
+    const at = (tag.current = tagAt(row * g.rowHeight, strikes.length, g.rowHeight, TAG + FIGURES, TAG, tag.current))
+    // no room in the gap: the line says where it is, the header and the bar how much
+    if (at === undefined) return
+    const y = at - g.top
     // scrolled past the money: the strikes' heading says where it is (useAway), over no strike
     if (priceAway(y, g.height - p.foot / zoom) !== null) return
     const live = isFresh(p.spotSym)
     const text = px(spot)
     const w = textWidth(text, 13, 700) + 10
     const x = (x0 + x1) / 2
+    // one wider than the strikes would cover what is held in the row over it
+    const over = p.rows[Math.round(at / g.rowHeight) - 1]
+    if (w > x1 - x0 && over && (marks.has(over.call) || marks.has(over.put))) return
     rbox(c, x - w / 2, y - TAG, w, 2 * TAG, 6, live ? ACCENT.fill : pal.stale)
     label(c, text, x, y, live ? ACCENT.ink : pal.panel, 13, 'center', 700)
   }
@@ -481,10 +485,10 @@ const ChainRow = memo(function ChainRow(p: {
   return (
     <div className="chainRow" style={{ height: CHAIN_ROW * zoom, boxSizing: 'border-box' }}>
       {half(true)}
-      <div className="chainStrike col" style={{ width: p.fit.strikeWidth * zoom }}>
+      <div className="chainStrike col" style={{ position: 'relative', width: p.fit.strikeWidth * zoom }}>
         <span>{strikeText(row.strike)}</span>
         {p.call || p.put ? (
-          <span className="row" style={{ width: '100%', justifyContent: 'space-between', padding: '0 2px', boxSizing: 'border-box' }}>
+          <span className="row" style={{ position: 'absolute', left: 2, right: 2, bottom: 1, justifyContent: 'space-between' }}>
             <TextMark m={p.call} />
             <TextMark m={p.put} />
           </span>

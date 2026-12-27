@@ -30,17 +30,21 @@ export function priceAt(strikes: Strikes, row: number): number | undefined {
 }
 
 /**
- * How far a strike's text moves so that the price's tag does not cover it.
- * `d`: from the middle of the tag to the middle of the row; `need`: the least
- * the two may be apart. `was`: where it moved last time, which it keeps while
- * the price is about on the strike, so it does not jump from side to side.
+ * Where the price's tag stands, as the height of its middle: on its line, or as
+ * little beside it as keeps it off the strikes, in the gap the price is in. A
+ * strike never moves for it. Undefined where a gap is too low for it.
+ * `need`: the least from the tag's middle to a strike's; `half`: half the tag's
+ * height; `was`: where it stood last, so that it does not jump from side to
+ * side while the price is on a strike.
  */
-export function dodge(d: number, need: number, was = 0): number {
-  if (Math.abs(d) >= need) return 0
-  const down = Math.abs(d) < 3 && was ? was > 0 : d > 0
-  return (down ? need : -need) - d
+export function tagAt(y: number, rows: number, rowHeight: number, need: number, half: number, was?: number): number | undefined {
+  if (2 * need > rowHeight) return undefined
+  const strike = (Math.max(0, Math.min(rows - 1, Math.floor(y / rowHeight))) + 0.5) * rowHeight
+  const d = y - strike
+  const under = Math.abs(d) < 1 && was !== undefined ? was > strike : d >= 0
+  const at = Math.abs(d) >= need ? y : strike + (under ? need : -need)
+  return at < half || at > rows * rowHeight - half ? undefined : at
 }
-
 
 /** The name of a line across the rows. */
 export interface Named {

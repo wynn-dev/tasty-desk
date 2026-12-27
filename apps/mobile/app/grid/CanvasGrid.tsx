@@ -42,8 +42,6 @@ export interface GridCell {
   pill?: string
   weight?: number
   size?: number
-  /** move the text up or down */
-  dy?: number
 }
 
 /** What an overlay needs to place itself on the rows. */
@@ -187,7 +185,7 @@ export function CanvasGrid(p: CanvasGridProps) {
           const w = Math.min(Math.max(x1 - x0 + 14, 46), 2 * Math.min(mid, width - mid) - 3)
           rbox(canvas, mid - w / 2, y + 4, w, q.rowHeight - 8, 8, cell.pill)
         }
-        textCache.draw(canvas, cell.text, cell.color, cell.size ?? 15, cell.weight ?? 500, xs[c] + PAD, widths[c] - 2 * PAD, y + (cell.dy ?? 0), q.rowHeight, q.columns[c].align)
+        textCache.draw(canvas, cell.text, cell.color, cell.size ?? 15, cell.weight ?? 500, xs[c] + PAD, widths[c] - 2 * PAD, y, q.rowHeight, q.columns[c].align)
       })
     }
     q.overlay?.(canvas, g)

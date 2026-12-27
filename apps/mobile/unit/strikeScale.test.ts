@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dodge, placeNames, priceAt, rowOf } from '../lib/strikeScale'
+import { placeNames, priceAt, rowOf, tagAt } from '../lib/strikeScale'
 
 const spy = [695, 694, 693, 692, 691, 690]
 // 2.5 apart near the money, 5 further out
@@ -41,19 +41,31 @@ describe('one price scale for strikes and chart', () => {
   })
 })
 
-describe('the price tag covers no strike', () => {
-  const need = 16
-  it('moves the strike out of its way, and only as far as needed', () => {
-    expect(dodge(20, need)).toBe(0)
-    for (const d of [-15, -8, -1, 0, 1, 8, 15]) expect(Math.abs(d + dodge(d, need))).toBeCloseTo(need, 9)
-    expect(dodge(10, need)).toBe(6)
-    expect(dodge(-10, need)).toBe(-6)
+describe('the price tag covers no strike and moves none', () => {
+  const [H, need, half] = [37, 16, 9.5]
+  const at = (y: number, was?: number) => tagAt(y, 12, H, need, half, was)
+  it('stands in the gap the price is in, at most half a row from its line', () => {
+    for (let y = H; y < 11 * H; y += 0.25) {
+      const tag = at(y)!
+      expect(Math.abs(tag - y)).toBeLessThanOrEqual(H / 2)
+      for (let r = 0; r < 12; r++) {
+        const strike = (r + 0.5) * H
+        expect(Math.abs(tag - strike)).toBeGreaterThanOrEqual(need - 1e-9)
+        // never past a strike the price has not passed
+        if (y !== strike) expect(tag > strike).toBe(y > strike)
+      }
+    }
   })
-  it('stays on its side while the price is about on the strike', () => {
-    const above = dodge(-1, need)
-    expect(above).toBeLessThan(0)
-    expect(dodge(1, need, above)).toBeLessThan(0)
-    expect(dodge(5, need, above)).toBeGreaterThan(0)
+  it('stands on its line where that is free', () => expect(at(3 * H)).toBe(3 * H))
+  it('stays on its side while the price is on the strike', () => {
+    const strike = 5.5 * H
+    expect(at(strike + 0.5, strike - need)).toBe(strike - need)
+    expect(at(strike - 0.5, strike + need)).toBe(strike + need)
+    expect(at(strike + 1.5, strike - need)).toBe(strike + need)
+  })
+  it('is left out where a gap is too low for it, and past the first and last strike', () => {
+    expect(tagAt(100, 12, 31, need, half)).toBeUndefined()
+    for (const y of [-40, 5, 12 * H - 5, 13 * H]) expect(at(y)).toBeUndefined()
   })
 })
 

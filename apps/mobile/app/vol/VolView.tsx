@@ -22,7 +22,7 @@ import { Nothing } from '../chain/Nothing'
 import type { SkContext } from '../grid/CanvasGrid'
 import { useSize } from '../size'
 import { useDark, usePalette } from '../theme'
-import { heatGeometry, heatModel, HEAT, paintHeat, paintSmile, paintTime, plotOf, skewModel, smileModel, smileStrikeAt, smileX, termModel, timeX } from './paint'
+import { heatGeometry, heatModel, HEAT, paintHeat, paintSmile, paintTime, plotOf, skewModel, smileModel, smileStrikeAt, smileX, termModel, timeX, type NamePlaces } from './paint'
 import { Surface3D, surfaceModel } from './Surface3D'
 
 export const VOL_VIEWS: { id: VolViewId; label: string }[] = [
@@ -212,6 +212,7 @@ function VolCanvas(p: {
   const { chosen, cell } = p
   const state = useRef({ model, h, w, slices, slice, point, chosen, cell })
   state.current = { model, h, w, slices, slice, point, chosen, cell }
+  const places = useRef<NamePlaces>(new Map())
   const redraw = useValue(0)
   useEffect(() => {
     redraw.set(redraw.get() + 1)
@@ -262,8 +263,8 @@ function VolCanvas(p: {
     const m = s.model
     c.save()
     c.scale(zoom, zoom)
-    if (m.view === 'smile' && m.m) paintSmile(c, m.m, s.point, s.w, s.h, pal)
-    else if ((m.view === 'term' || m.view === 'skew') && m.m) paintTime(c, m.m, s.slice.key, s.w, s.h, pal)
+    if (m.view === 'smile' && m.m) paintSmile(c, m.m, s.point, s.w, s.h, pal, places.current)
+    else if ((m.view === 'term' || m.view === 'skew') && m.m) paintTime(c, m.m, s.slice.key, s.w, s.h, pal, places.current)
     else if (m.view === 'heatmap' && m.m) paintHeat(c, m.m, s.slice.key, s.cell ?? s.point?.delta, s.w, s.h, pal, dark)
     c.restore()
   }

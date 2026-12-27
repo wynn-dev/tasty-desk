@@ -20,9 +20,10 @@ import {
   type SlicePoint,
   type SviFit
 } from '@tasty-desk/core/options'
+import { distance, placeName, type Box, type Line } from '../../lib/lineNames'
 import { heatDeltas, namedRows } from '../../lib/vol'
 import type { SkContext } from '../grid/CanvasGrid'
-import { box, dash, dashed, dot, label, line, polyline, ring, type Points } from '../grid/ink'
+import { box, dash, dashed, dot, label, line, polyline, ring, textWidth, type Points } from '../grid/ink'
 import type { GridPalette } from '../grid/textCache'
 import { px } from '../../lib/format'
 
@@ -48,14 +49,45 @@ function frame(c: SkContext, w: number, h: number, pal: GridPalette) {
   box(c, 0, 0, w, h, pal.panel)
 }
 
+/** On whole points, where a hairline is sharp. */
+const tickY = (y: number) => Math.round(y) + 0.5
+
 function yAxis(c: SkContext, p: Plot, s: Scale, pal: GridPalette, text: (v: number) => string): (v: number) => number {
   const Y = (v: number) => p.y1 - ((v - s.lo) / (s.hi - s.lo)) * (p.y1 - p.y0)
   for (const t of s.ticks) {
-    const y = Math.round(Y(t)) + 0.5
+    const y = tickY(Y(t))
     line(c, p.x0, y, p.x1, y, pal.line)
     label(c, text(t), p.x1 + 6, y, pal.muted, 11)
   }
   return Y
+}
+
+/** Where the names stand now, by what they name: a live update moves none that is still clear of the lines. */
+export type NamePlaces = Map<string, Box>
+
+/** The height of a name's letters. */
+const NAME = 11
+
+const upright = (x: number, y0: number, y1: number): Line => [[x, y0], [x, y1]]
+/** A line with the ring of what is picked on it: names keep off both. */
+const beside = (x: number, y0: number, y1: number): Line[] => [upright(x - 5, y0, y1), upright(x + 5, y0, y1)]
+
+/** Writes the names of lines, each beside its own and clear of every other. */
+function namer(c: SkContext, p: Plot, s: Scale, Y: (v: number) => number, places: NamePlaces) {
+  const names: Box[] = []
+  const rules: Line[] = s.ticks.map((t) => [[p.x0, tickY(Y(t))], [p.x1, tickY(Y(t))]])
+  const within = { x: 2, y: 2, w: p.x1 - 2, h: p.y1 - 4 }
+  return {
+    rules,
+    names,
+    name(text: string, own: Line, lines: readonly Line[], col: string, from: 'left' | 'right', under = false) {
+      const at = placeName(own, Math.ceil(textWidth(text, NAME)), NAME, { within, lines, rules, names }, from, under, places.get(text))
+      if (!at) return void places.delete(text)
+      places.set(text, at)
+      names.push(at)
+      label(c, text, at.x, at.y + at.h / 2, col, NAME)
+    }
+  }
 }
 
 const TIME_TICKS: [number, string][] = [
@@ -118,19 +150,15 @@ export function smileModel(slices: readonly Slice[], slice: Slice, date: (s: Sli
 export const smileX = (m: SmileModel, p: Plot) => (k: number) => p.x0 + 8 + ((k - m.lo) / (m.hi - m.lo)) * (p.x1 - p.x0 - 16)
 export const smileStrikeAt = (m: SmileModel, p: Plot, x: number) => m.lo + ((x - p.x0 - 8) / (p.x1 - p.x0 - 16)) * (m.hi - m.lo)
 
-export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefined, w: number, h: number, pal: GridPalette) {
+export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefined, w: number, h: number, pal: GridPalette, places: NamePlaces) {
   frame(c, w, h, pal)
   const p = plotOf(w, h)
   const X = smileX(m, p)
   const s = m.slice
   const clampX = (x: number) => Math.min(p.x1, Math.max(p.x0, x))
   // the 1σ range by this expiration
-  if (s.spot && s.expectedMove) {
-    const a = clampX(X(s.spot - s.expectedMove))
-    const b = clampX(X(s.spot + s.expectedMove))
-    box(c, a, p.y0, b - a, p.y1 - p.y0, pal.itm)
-    label(c, '1σ', a + 5, p.y1 - 10, pal.muted, 11)
-  }
+  const range = s.spot && s.expectedMove ? [clampX(X(s.spot - s.expectedMove)), clampX(X(s.spot + s.expectedMove))] : undefined
+  if (range) box(c, range[0], p.y0, range[1] - range[0], p.y1 - p.y0, pal.itm)
   const Y = yAxis(c, p, m.scale, pal, (v) => pctLabel(v, m.scale.step))
   const inside = (v: number) => Math.min(p.y1, Math.max(p.y0, Y(v)))
   for (const t of axisTicks('strike', [m.lo, m.hi], Math.max(3, Math.floor((p.x1 - p.x0) / 62)))) {
@@ -143,31 +171,23 @@ export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefi
     label(c, px(s.spot), X(s.spot), p.y1 + 14, pal.accent, 11, 'center', 700)
   }
   // neighbours: curves only, cut to the plot
-  for (const o of m.others) {
-    const pts: Points = o.pts.map((q) => (q.strike < m.lo || q.strike > m.hi || q.iv < m.scale.lo || q.iv > m.scale.hi ? null : [X(q.strike), Y(q.iv)]))
-    polyline(c, pts, pal.stale, 1, 0.7)
-    // the nearer one is named at its left end, the later one at its right, so the names never meet
-    const left = o.days < s.days
-    const end = (left ? pts : [...pts].reverse()).find((q) => q)
-    if (end) label(c, m.names[m.others.indexOf(o)], end[0] + (left ? 2 : -2), Math.max(p.y0 + 6, end[1] - 11), pal.muted, 11, left ? 'left' : 'right')
-  }
+  const others = m.others.map((o): Points => o.pts.map((q) => (q.strike < m.lo || q.strike > m.hi || q.iv < m.scale.lo || q.iv > m.scale.hi ? null : [X(q.strike), Y(q.iv)])))
+  for (const pts of others) polyline(c, pts, pal.stale, 1, 0.7)
   // bid to ask in volatility
   for (const q of s.pts) {
     if (q.bid === undefined || q.ask === undefined) continue
     const x = X(q.strike)
     line(c, x, inside(q.bid), x, inside(q.ask), pal.accent, 3, 0.28)
   }
+  const curve: [number, number][] = []
   if (m.fit) {
-    const pts: [number, number][] = []
     const n = 64
     for (let i = 0; i <= n; i++) {
       const k = m.lo + (i / n) * (m.hi - m.lo)
-      pts.push([X(k), inside(sviVol(m.fit, Math.log(k / s.spot!)))])
+      curve.push([X(k), inside(sviVol(m.fit, Math.log(k / s.spot!)))])
     }
-    polyline(c, pts, pal.accent, 1.75)
-  } else {
-    polyline(c, s.pts.map((q) => [X(q.strike), Y(q.iv)] as const), pal.accent, 1.75)
-  }
+  } else for (const q of s.pts) curve.push([X(q.strike), Y(q.iv)])
+  polyline(c, curve, pal.accent, 1.75)
   if (sel) line(c, X(sel.strike), 0, X(sel.strike), Y(sel.iv), pal.accent, 1, 0.55)
   for (const q of s.pts) {
     if (q.flag === SURFACE_FLAG.live) dot(c, X(q.strike), Y(q.iv), 2, pal.accent)
@@ -177,6 +197,22 @@ export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefi
     dot(c, X(sel.strike), Y(sel.iv), 5, pal.panel)
     ring(c, X(sel.strike), Y(sel.iv), 5, pal.accent, 2)
   }
+  const { name, rules, names } = namer(c, p, m.scale, Y, places)
+  if (s.spot) rules.push(upright(X(s.spot), p.y0, p.y1))
+  if (sel) rules.push(...beside(X(sel.strike), 0, Y(sel.iv) + 6))
+  for (const q of s.pts) if (q.bid !== undefined && q.ask !== undefined) rules.push(upright(X(q.strike), inside(q.bid), inside(q.ask)))
+  // the range's own name is in one of its corners
+  if (range) {
+    const tw = Math.ceil(textWidth('1σ', NAME))
+    const corners = [p.y1 - 16, p.y0 + 4].flatMap((y) => [range[0] + 5, range[1] - 5 - tw].map((x) => ({ x, y, w: tw, h: NAME })))
+    const at = corners.find((b) => [curve, ...others, ...rules].every((l) => distance(l, b) >= 2))
+    if (at) {
+      names.push(at)
+      label(c, '1σ', at.x, at.y + NAME / 2, pal.muted, NAME)
+    }
+  }
+  // the nearer one is named at its left end, the later one at its right
+  others.forEach((own, i) => name(m.names[i], own, [curve, ...others.filter((o) => o !== own)], pal.muted, m.others[i].days < s.days ? 'left' : 'right'))
 }
 
 // ------------------------------------------------------------------ term structure and skew
@@ -238,24 +274,19 @@ export function timeX(m: TimeModel, p: Plot): (days: number) => number {
   return (d) => p.x0 + 10 + ((timePos(d) - a) / (b - a)) * (p.x1 - p.x0 - 20)
 }
 
-export function paintTime(c: SkContext, m: TimeModel, selected: string, w: number, h: number, pal: GridPalette) {
+export function paintTime(c: SkContext, m: TimeModel, selected: string, w: number, h: number, pal: GridPalette, places: NamePlaces) {
   frame(c, w, h, pal)
   const p = plotOf(w, h)
   const Y = yAxis(c, p, m.scale, pal, (v) => (m.zero ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(decimalsOf(m.scale.step * 100))}` : pctLabel(v, m.scale.step)))
   const X = timeAxis(c, p, m.days, pal)
   if (m.zero) line(c, p.x0, Y(0), p.x1, Y(0), pal.stale, 1)
-  if (m.event) {
-    dash(c, X(m.event.days), p.y0, p.y1 - p.y0, true, pal.muted, 3, 3)
-    label(c, m.event.label, Math.min(p.x1 - 26, Math.max(p.x0 + 28, X(m.event.days))), p.y0 - 9, pal.muted, 11, 'center')
-  }
-  if (m.level) {
-    dash(c, p.x0, Y(m.level.value), p.x1 - p.x0, false, pal.muted, 2, 3)
-    label(c, m.level.label, p.x0 + 2, Y(m.level.value) - 9, pal.muted, 11)
-  }
+  if (m.event) dash(c, X(m.event.days), p.y0, p.y1 - p.y0, true, pal.muted, 3, 3)
+  if (m.level) dash(c, p.x0, Y(m.level.value), p.x1 - p.x0, false, pal.muted, 2, 3)
   const at = m.days.findIndex((d) => d.key === selected)
   if (at >= 0) line(c, X(m.days[at].days), 0, X(m.days[at].days), p.y1, pal.accent, 1, 0.55)
-  for (const l of m.lines) {
-    const pts: Points = m.days.map((d, i) => (l.values[i] === undefined ? null : [X(d.days), Y(l.values[i]!)]))
+  const lines = m.lines.map((l): Points => m.days.map((d, i) => (l.values[i] === undefined ? null : [X(d.days), Y(l.values[i]!)])))
+  m.lines.forEach((l, n) => {
+    const pts = lines[n]
     polyline(c, l.dashed ? dashed(pts) : pts, l.tone === 'text' ? pal.text : pal.muted, l.width)
     if (l.dots)
       pts.forEach((q, i) => {
@@ -265,19 +296,21 @@ export function paintTime(c: SkContext, m: TimeModel, selected: string, w: numbe
           ring(c, q[0], q[1], 3, pal.stale, 1.25)
         } else dot(c, q[0], q[1], 3, pal.text)
       })
-  }
-  // each line's name at its end, the upper one over it and the lower one under
-  const ends = m.lines
-    .map((l) => {
-      const i = l.values.findLastIndex((v) => v !== undefined)
-      return i < 0 ? undefined : { name: l.name, tone: l.tone, x: X(m.days[i].days), y: Y(l.values[i]!) }
-    })
-    .filter((e) => e !== undefined)
-    .sort((a, b) => a.y - b.y)
-  ends.forEach((e, i) => {
-    const y = i === 0 ? Math.max(8, e.y - 15) : Math.min(p.y1 - 8, e.y + 15)
-    label(c, e.name, Math.min(p.x1, e.x + 6), y, e.tone === 'text' ? pal.text : pal.muted, 11, 'right')
   })
+  const { name, rules } = namer(c, p, m.scale, Y, places)
+  const level: Line | undefined = m.level && [[p.x0, Y(m.level.value)], [p.x1, Y(m.level.value)]]
+  const event = m.event && upright(X(m.event.days), p.y0, p.y1)
+  if (m.zero) rules.push([[p.x0, Y(0)], [p.x1, Y(0)]])
+  if (at >= 0) rules.push(...beside(X(m.days[at].days), 0, p.y1))
+  if (m.event && event) name(m.event.label, event, lines, pal.muted, 'left')
+  // each line's name at its end, the upper one over it and the lower one under
+  const end = (n: number) => lines[n].findLast((q) => q)?.[1] ?? 0
+  const flat = [level, event].filter((l) => l !== undefined)
+  lines.forEach((own, n) => {
+    const under = lines.some((o, k) => o !== own && (end(k) < end(n) || (end(k) === end(n) && k < n)))
+    name(m.lines[n].name, own, [...lines.filter((o) => o !== own), ...flat], m.lines[n].tone === 'text' ? pal.text : pal.muted, 'right', under)
+  })
+  if (m.level && level) name(m.level.label, level, event ? [...lines, event] : lines, pal.muted, 'left')
   if (at >= 0)
     for (const l of m.lines) {
       const v = l.values[at]

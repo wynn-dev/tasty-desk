@@ -5,7 +5,7 @@
 import type { Seen } from '@tasty-desk/core/replaced'
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { useEffect, useState, type ReactNode } from 'react'
-import { answerLeaves, answerSeen, hasLeft, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
+import { answerLeaves, answerSeen, hasLeft, inTicket, mayLeave, ticketShown, unseen, type Answer } from '../lib/answers'
 import { brackets, dismissLost, type SentBracket } from '../lib/brackets'
 import { conn } from '../lib/conn'
 import { account, everyOrder } from '../lib/data'
@@ -112,7 +112,7 @@ function AnswerStrip({ answer: a }: { answer: Answer }) {
   )
 }
 
-/** Followed through every later change of its order. It leads with what was done last. One that went as asked leaves by itself, once it could be read (`onLeave`). */
+/** Followed through every later change of its order. It leads with what was done last. One that went as asked leaves by itself, once it could be read (`onLeave`), unless a part of it filled. */
 function Result({ intent: i, title, onClose, onLeave }: { intent: OrderIntent; title: string; onClose: () => void; onLeave: (seen: Seen) => void }) {
   const orders = useStore(everyOrder)
   const known = useStore(intents)
@@ -122,7 +122,7 @@ function Result({ intent: i, title, onClose, onLeave }: { intent: OrderIntent; t
   const id = i.broker?.orderId ?? i.targetOrderId
   const words = o.tone === 'bad' ? undefined : resultWords(i, seen)
   const read = useVisible()
-  const leaves = read && o.tone === 'ok'
+  const leaves = read && mayLeave(i, seen)
   useEffect(() => {
     if (!leaves) return
     const t = setTimeout(() => onLeave(seen), OK_MS)

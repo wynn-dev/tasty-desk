@@ -7,7 +7,7 @@ import type { OrderIntent } from '@tasty-desk/core/types'
 import { everyOrder } from './data'
 import { failed, intents, outcomeOf, sendSeen } from './intents'
 import { signedWords } from './orderFlow'
-import { standsNow } from './resultWords'
+import { resultWords, standsNow } from './resultWords'
 import { createStore } from './store'
 import type { Phase } from './ticketMachine'
 
@@ -77,7 +77,11 @@ function tookOver(i: OrderIntent, x: Answer): boolean {
 
 /** What a result comes to, for telling news from the same again. A late report of the order before it is none. */
 const saysNow = (i: OrderIntent, seen: Seen) => outcomeOf(i, seen).text.replace(/ \([^)]*\)/g, '')
-export const hasLeft = (a: Answer, i: OrderIntent, seen: Seen) => a.left !== undefined && a.left === saysNow(i, seen)
+/** It tells of a part that filled, of its order or of the one before it: "changed from 5 (4 of 10 filled)", "#5 filled 4 of 10". */
+const partFilled = (i: OrderIntent, seen: Seen) => [outcomeOf(i, seen).text, resultWords(i, seen)?.says].some((x) => x && /\d filled\b/i.test(x))
+/** It went as asked, all of it or nothing yet: once that was read, its notice has nothing more to say. */
+export const mayLeave = (i: OrderIntent, seen: Seen) => outcomeOf(i, seen).tone === 'ok' && !partFilled(i, seen)
+export const hasLeft = (a: Answer, i: OrderIntent, seen: Seen) => a.left !== undefined && a.left === saysNow(i, seen) && !partFilled(i, seen)
 
 /** It went as asked and was read: its notice leaves, and is back only when more becomes of its order. */
 export function answerLeaves(i: OrderIntent, seen: Seen) {

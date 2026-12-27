@@ -207,4 +207,39 @@ describe('leaving by itself', () => {
     late('Cancelled')
     expect(keys()).toEqual([])
   })
+
+  const part = (id: string, x: Partial<Order> = {}) => order(id, { legs: [{ ...order(id).legs[0], quantity: 10, remainingQuantity: 6, fills: [{ quantity: 4, price: 619.4 }] }], ...x })
+  const rest = order('6', { price: 618, replacesOrderId: '5', legs: [{ ...order('6').legs[0], quantity: 6, remainingQuantity: 6 }] })
+
+  it('not when the rest of an order that filled in part was moved: that is still said', () => {
+    list(part('5'))
+    tell(accepted('buy', '5'))
+    list(part('5', { status: 'Cancelled' }), rest)
+    tell(change('move', '5', '6'))
+    expect(keys()).toEqual(['move'])
+    expect(strip('move').says).toMatch(/changed from 5 \(.*4 of 10 filled\)/)
+    vi.advanceTimersByTime(600_000)
+    expect(keys()).toEqual(['move'])
+  })
+
+  it('nor while the rest of one is only asked to be cancelled', () => {
+    list(part('5'))
+    tell(intentOf({ id: 'c', operation: 'cancel', outcome: 'accepted', targetOrderId: '5', broker: { cancelResult: 'requested', orders: [{ id: '5', status: 'Cancel Requested', quantity: 10, filledQuantity: 4 }] } }))
+    expect(strip('c').says).toContain('#5 filled 4 of 10')
+    vi.advanceTimersByTime(600_000)
+    expect(keys()).toEqual(['c'])
+  })
+
+  it('it is back when fills of the order before it are only told later', () => {
+    list(order('5', { status: 'Cancelled' }), rest)
+    tell(change('move', '5', '6'))
+    strip('move')
+    vi.advanceTimersByTime(6000)
+    expect(keys()).toEqual([])
+    list(part('5', { status: 'Cancelled' }), rest)
+    expect(keys()).toEqual(['move'])
+    strip('move')
+    vi.advanceTimersByTime(600_000)
+    expect(keys()).toEqual(['move'])
+  })
 })

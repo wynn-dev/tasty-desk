@@ -50,27 +50,17 @@ ticketOpen.subscribe(() => {
 })
 ui.subscribe(start)
 
-/** The offered price goes along with the market this often at most: it is there to be read. */
-export const FOLLOW_MS = 500
-let rests: ReturnType<typeof setTimeout> | undefined
-
 /**
  * Until somebody sets a price, the limit is the ticket's own offer: the mid as
- * it is now, and the exits of the last order as far away from it. Only while the
+ * it is now, with every quote, so it never stands beside a bid and ask it isn't
+ * between, and the exits of the last order as far away from it. Only while the
  * order is written: from the tap on Review on it stands still (lib/orders.ts).
  */
 function price() {
   const d = ticket.get()
   if (!d.offered || !d.legs.length || ticketPhase.get().kind !== 'editing') return
-  // the first one is waited for
-  if (rests && d.limit !== undefined) return
   const at = withMid(d)
   if (at === d) return
-  clearTimeout(rests)
-  rests = setTimeout(() => {
-    rests = undefined
-    price()
-  }, FOLLOW_MS)
   const first = untouched() && d.limit === undefined
   const now = at.limit !== undefined && (first || d.bracket) ? withLastExits(at) : at
   if (untouched()) put(now)

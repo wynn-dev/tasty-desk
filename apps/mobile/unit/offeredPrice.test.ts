@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { applyAccounts } from '../lib/data'
 import { accountFor } from '../lib/draftAccount'
 import { moveDraftLine } from '../lib/draftLines'
-import { FOLLOW_MS } from '../lib/followSymbol'
+import '../lib/followSymbol'
 import { closeTicket, openTicket } from '../lib/nav'
 import { openLegs, openTrade } from '../lib/orderEntry'
 import { editTicket, review, ticketPhase } from '../lib/orders'
@@ -47,19 +47,19 @@ const market = async (symbol: string, bid?: number, ask?: number) => {
   if (bid === undefined || ask === undefined) delete at.quotes[symbol]
   else at.quotes[symbol] = { bid, ask }
   quoteTick.set(++n as never)
-  await vi.advanceTimersByTimeAsync(FOLLOW_MS)
+  await vi.advanceTimersByTimeAsync(0)
 }
 const limit = () => ticket.get().limit
 const buy = async (i: Instrument) => {
   editTicket(() => withMid(draftOf([{ instrument: i, side: 'buy', ratio: 1 }])))
-  await vi.advanceTimersByTimeAsync(FOLLOW_MS)
+  await vi.advanceTimersByTimeAsync(0)
 }
 
 beforeAll(() => void vi.useFakeTimers())
 afterAll(() => void vi.useRealTimers())
 beforeEach(async () => {
   closeTicket()
-  await vi.advanceTimersByTimeAsync(FOLLOW_MS)
+  await vi.advanceTimersByTimeAsync(0)
   ticketPhase.set({ kind: 'editing' })
   ticket.set(draftOf([]))
   startedDraft.set(null)
@@ -150,7 +150,7 @@ describe('the offered price', () => {
     await buy(SPY)
     await market('SPY')
     freshTick.set(++n as never)
-    await vi.advanceTimersByTimeAsync(FOLLOW_MS)
+    await vi.advanceTimersByTimeAsync(0)
     expect(limit()).toBe(505.22)
     await market('SPY', 505.3, 505.34)
     expect(limit()).toBe(505.32)
@@ -175,19 +175,11 @@ describe('the offered price', () => {
     expect(ticket.get()).toMatchObject({ limit: 200, bracket: { takeProfit: 220, stopLoss: 180 } })
   })
 
-  it('moves twice a second at most, and to the last price', async () => {
+  it('is the mid of the quote beside it at every quote, never an older one', async () => {
     await buy(SPY)
-    await market('SPY', 505.3, 505.34)
-    const seen = new Set<number | undefined>()
-    const off = ticket.subscribe(() => seen.add(limit()))
     for (let i = 1; i <= 50; i++) {
-      at.quotes.SPY = { bid: 506 + i / 100, ask: 506 + i / 100 }
-      quoteTick.set(++n as never)
-      await vi.advanceTimersByTimeAsync(10)
+      await market('SPY', 506 + i / 100, 506 + i / 100)
+      expect(limit()).toBe(Number((506 + i / 100).toFixed(2)))
     }
-    await vi.advanceTimersByTimeAsync(FOLLOW_MS)
-    off()
-    expect(seen.size).toBeLessThanOrEqual(3)
-    expect(limit()).toBe(506.5)
   })
 })

@@ -35,7 +35,7 @@ interface Handlers {
 export interface OneGesturesLike<Plan = unknown> {
   pan(o: Handlers & { maxPointers?: number; hitSlop?: { left?: number }; manualActivation?: boolean; cancelsWhenOutside?: boolean; onPointers?(e: OnePointerBatch): void; onPointersBeforeStart?(e: OnePointerBatch): void }): Plan
   pinch(o: Handlers & { wheel?: boolean }): Plan
-  tap(o: Handlers & { taps?: number }): Plan
+  tap(o: Handlers & { taps?: number; maxDist?: number }): Plan
   longPress(o: Handlers & { minDurationMs?: number }): Plan
   hover(o: Handlers): Plan
   simultaneous(...members: [Plan, ...Plan[]]): Plan
@@ -45,6 +45,9 @@ export interface OneGesturesLike<Plan = unknown> {
 /** Two fingers that both stay put this long, within this many points, measure; any that move sooner pinch. */
 const STILL_MS = 250
 const STILL = 6
+
+/** A finger that went further than this was moving the chart or a line: letting go is no tap. */
+const TAP = 10
 
 const kind = (e: OneGestureEvent): PointerKind => (e.source === 'touch' ? 'touch' : 'mouse')
 
@@ -116,6 +119,7 @@ export function chartGesturePlan<Plan>(
   })
   const doubleTap = G.tap({
     taps: 2,
+    maxDist: TAP,
     onEnd(e, ok) {
       if (!ok) return
       if (onPlotDoubleTap && !engine.drawingTool && engine.hitTest(e.x, e.y).kind === 'pane') onPlotDoubleTap()
@@ -123,6 +127,7 @@ export function chartGesturePlan<Plan>(
     }
   })
   const tap = G.tap({
+    maxDist: TAP,
     onEnd(e, ok) {
       if (!ok) return
       const pointer = kind(e)

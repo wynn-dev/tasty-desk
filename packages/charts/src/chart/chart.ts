@@ -1051,7 +1051,8 @@ export class ChartEngine {
     const studies = this.panes.length - 1
     if (this.firstStudy > studies) this.firstStudy = 1
     const last = Math.min(studies, this.firstStudy + PHONE.studies - 1)
-    const h = Math.round(plotH * PHONE.study)
+    // over a sheet the bars need what little there is
+    const h = plotH < PHONE.studyRoom ? 0 : Math.round(plotH * PHONE.study)
     let y = this.timeAxisY
     for (let k = studies; k > 0; k--) {
       const p = this.panes[k]!
@@ -1559,8 +1560,9 @@ export class ChartEngine {
     const i0 = this.i0
 
     // Keep a simple rectangular clip when the bars already fit. When the
-    // user pans past an axis, continue drawing on the far side of it.
-    const beyond = this.insets.right && p.clipOutRect && ts.x(n - 1) + ts.barSpacing / 2 > plotW + this.axisWidth
+    // user pans past an axis, continue drawing on the far side of it. (On a phone
+    // that is a strip under buttons, which looks like bars gone astray.)
+    const beyond = !this.phone && this.insets.right && p.clipOutRect && ts.x(n - 1) + ts.barSpacing / 2 > plotW + this.axisWidth
     const below = this.insets.bottom && p.clipOutRect && this.panes.length === 1 && (!ms.autoScale || beyond)
     const right = beyond ? this.width : plotW
     const i1 = beyond ? Math.min(n - 1, Math.ceil(ts.indexAt(this.width))) : this.i1
@@ -2183,7 +2185,7 @@ export class ChartEngine {
       const pane = this.panes[k]!
       if (!pane.height) continue
       const paged = studies > PHONE.studies && k === this.firstStudy
-      this.legendBoxes.push(...paintLegend(p, { ...place, top: pane.top, bottom: pane.bottom }, pane.indicators.flatMap(valuesOf), this.plotWidth - (paged ? 48 : 4), 1))
+      this.legendBoxes.push(...paintLegend(p, { ...place, top: pane.top, bottom: pane.bottom }, pane.indicators.flatMap(valuesOf), this.plotWidth - (paged ? 48 : 4), 1, t.background))
       if (!paged) continue
       const text = `${Math.ceil(k / PHONE.studies)} of ${Math.ceil(studies / PHONE.studies)}`
       p.setFont(t.fontSize, 600)
@@ -2805,6 +2807,8 @@ export class ChartEngine {
           if (!this.drag) this.onDown(e.x, e.y, 'touch', 0, 0)
           return
         }
+        // a finger resting on the line in hand is about to drag it
+        if (this.phone && this.lineInHand(e.x, e.y)) return
         // touch: long-press shows a crosshair that then follows the finger; a tap hides it
         if (!this.drag || this.drag.kind === 'line-touch' || (this.drag.kind === 'pan' && !this.drag.moved)) {
           this.drag = { kind: 'touch-crosshair', moved: true }

@@ -178,12 +178,12 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const alerts = useChartAlerts(engine, symbol, shown, refuse)
   const drawing = useDrawing(engine, symbol.symbol, title, shown, refuse)
   useEffect(() => {
-    // with the canvas left out nothing else lays the chart out, and a tap would land nowhere
-    if (TEST_HOOKS && still && drawing.armed) {
+    // with the canvas left out nothing else lays the chart out, and a finger would land nowhere
+    if (TEST_HOOKS && still) {
       engine.resize(size.w, size.h)
       engine.frame()
     }
-  }, [engine, still, drawing.armed, size.w, size.h])
+  }, [engine, still, bars.state, clear, drawing.armed, size.w, size.h])
 
   const feel = useMemo(() => dragFeel(), [])
   const measured = useMemo(() => ({ tick: ticker(), bars: undefined as number | undefined }), [])

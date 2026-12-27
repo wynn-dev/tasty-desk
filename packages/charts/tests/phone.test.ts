@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chartGesturePlan } from '../src/adapters/skia/oneGestures.ts'
 import { ChartEngine } from '../src/chart/chart.ts'
 import type { ChartOptions } from '../src/chart/types.ts'
+import { paintLines } from '../src/chart/phoneLook.ts'
 import { RecordingPainter } from '../src/render/recording.ts'
 import { randomBars } from './helpers.ts'
 
@@ -255,6 +256,56 @@ describe('the phone look', () => {
     expect(paint().right).not.toContain(got.price.toFixed(2))
   })
 
+  it('a finger that rests on the line in hand still drags it, and asks nothing when it is lifted', () => {
+    const { chart, paint, at } = phone()
+    const [held, dragged] = [vi.fn(), vi.fn()]
+    chart.on({ onHold: held, onOrderDrag: dragged })
+    chart.setOrders([stop(at(-0.5))])
+    paint()
+    const y = chart.mainScale.toY(at(-0.5))
+    press(chart, 60, y)
+    hold(chart, 200, y)
+    expect(held).not.toHaveBeenCalled()
+    chart.handleGesture({ type: 'long-press', x: 200, y })
+    drag(chart, 200, y, y + 40)
+    expect(held).not.toHaveBeenCalled()
+    expect(dragged).toHaveBeenCalledTimes(1)
+    expect(dragged.mock.calls[0]![1]).toBeLessThan(at(-0.5))
+  })
+
+  it('draws no bars right of the prices when scrolled back', () => {
+    const { chart, p, paint } = phone()
+    drag(chart, 100, 300, 300)
+    chart.handleGesture({ type: 'pointer-down', x: 40, y: 300, pointer: 'touch', time: (clock += 1000) })
+    chart.handleGesture({ type: 'pointer-move', x: 340, y: 300, pointer: 'touch', time: clock + 20 })
+    paint()
+    expect(chart.timeScale.x(499)).toBeGreaterThan(466 - INSETS.right)
+    expect(p.main.ops.find((o) => o.op === 'clip')).toMatchObject({ x: 0, w: chart.plotWidth })
+  })
+
+  it('gives the study panes’ room to the bars where a sheet leaves the plot low', () => {
+    const { chart, paint } = phone()
+    chart.addIndicator('rsi')
+    paint()
+    const full = chart.mainPane.bottom
+    expect(full).toBeLessThan(500)
+    chart.resize(466, 380)
+    paint()
+    expect(chart.mainPane.bottom).toBe(380 - INSETS.bottom - 24)
+    chart.resize(466, 678)
+    paint()
+    expect(chart.mainPane.bottom).toBe(full)
+  })
+
+  it('puts the handle beside the words where they stand in the middle', () => {
+    const place = { left: 0, width: 466, plotW: 382, axisW: 50, top: 14, bottom: 570, ground: '#000' }
+    const line = { id: 's', kind: 'order' as const, y: 300, text: 'A tag as wide as half of the plot', price: '1', color: 'c', fill: 'c', ink: 'i', dash: [], active: true, handle: true }
+    const boxes = paintLines(new RecordingPainter(3), place, [line, { ...line, id: 't', y: 306, text: 'Next', active: false, handle: false }], 1)
+    const handle = boxes.find((b) => b.kind === 'handle')!
+    expect(boxes.filter((b) => b.kind === 'order' && b.x0 < handle.x1 && b.x1 > handle.x0)).toEqual([])
+    expect(handle.x1).toBeLessThanOrEqual(382)
+  })
+
   it('a tap or a pinch takes the held price away, and one on a study pane gives none', () => {
     const { chart, paint } = phone()
     const held = vi.fn()
@@ -403,4 +454,12 @@ describe('two fingers on the phone', () => {
     tell('move', at(9))
     expect(said).not.toHaveBeenCalled()
   })
+})
+
+it('a finger that moved is no tap when it lifts', () => {
+  const taps: { maxDist?: number }[] = []
+  const none = () => null
+  const G = { pan: none, pinch: none, tap: (o: { maxDist?: number }) => (taps.push(o), null), longPress: none, hover: none, simultaneous: none, exclusive: none }
+  chartGesturePlan(phone().chart, G as never)
+  expect(taps.map((t) => t.maxDist)).toEqual([10, 10])
 })

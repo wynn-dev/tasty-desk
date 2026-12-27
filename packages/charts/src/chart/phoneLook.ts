@@ -16,6 +16,8 @@ export const PHONE = {
   /** A study pane's part of the plot, and how many show at once. */
   study: 0.16,
   studies: 2,
+  /** In a plot lower than this there are none. */
+  studyRoom: 300,
   /** Points between two price labels, at least. */
   labels: 56,
   /** A finger's reach round a drawing's handle, and round its lines. */
@@ -196,7 +198,10 @@ export function paintLines(p: Painter, g: PhonePlace, lines: readonly PhoneLine[
   }
   for (const l of shown) {
     if (!l.handle) continue
-    const w = 34, x = (g.left + g.plotW) / 2 - w / 2
+    const w = 34
+    let x = (g.left + g.plotW) / 2 - w / 2
+    // beside the words that stand there, its own or a neighbour's
+    for (const b of boxes) if (b.kind !== 'handle' && b.y0 < l.y + h / 2 && b.y1 > l.y - h / 2 && b.x0 < x + w + GAP && b.x1 > x - GAP) x = Math.min(b.x1 + GAP, g.plotW - w - 2)
     roundRect(p, x, l.y - h / 2, w, h, h / 2)
     p.setFillColor(l.fill)
     p.fill()
@@ -367,8 +372,8 @@ export interface LegendItem {
   line?: boolean
 }
 
-/** The legend from (g.left, g.top), wrapped at `right`. What doesn't fit in its rows is counted at the end of the last. */
-export function paintLegend(p: Painter, g: PhonePlace, items: readonly LegendItem[], right: number, rows = LEGEND_ROWS): PhoneBox[] {
+/** The legend from (g.left, g.top), wrapped at `right`. What doesn't fit in its rows is counted at the end of the last. `over`: a ground for words that stand over lines. */
+export function paintLegend(p: Painter, g: PhonePlace, items: readonly LegendItem[], right: number, rows = LEGEND_ROWS, over?: string): PhoneBox[] {
   const boxes: PhoneBox[] = []
   const left = g.left + 10
   const font = (i: LegendItem) => p.setFont(i.strong ? FONT + 1.5 : FONT, i.strong || i.boxed ? 600 : 500)
@@ -396,6 +401,12 @@ export function paintLegend(p: Painter, g: PhonePlace, items: readonly LegendIte
   const y = (r: number) => g.top + 7 + r * LEGEND_ROW
   for (const { item, x: x0, row: r, w } of shown) {
     const cy = y(r)
+    if (over) {
+      p.setAlpha(0.85)
+      p.setFillColor(over)
+      p.fillRect(x0 - 4, cy - 7, w + 9, 14)
+      p.setAlpha(1)
+    }
     if (item.boxed) {
       roundRect(p, x0 + 0.5, cy - 7, w - 1, 14, 4)
       p.setStrokeColor(item.color)

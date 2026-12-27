@@ -14,7 +14,7 @@ const at = (from: number, to = from) => ({ from, to })
 const held = (x: Partial<Position> = {}) => ({ key: 'k', accountNumber: 'SIM0001', symbol: 'NVDA', instrumentType: 'Equity', underlying: 'NVDA', quantity: 100, streamerSymbol: 'NVDA', ...x }) as Position
 const order = (x: Partial<Order> = {}) => ({ id: '31', accountNumber: 'SIM0001', status: 'Live', orderType: 'Limit', underlying: 'NVDA', legs: [{ symbol: 'NVDA', instrumentType: 'Equity', quantity: 100, action: 'Sell to Close' }], ...x }) as Order
 const snap = (positions: Position[], orders: Order[] = []) => ({ accountNumber: 'SIM0001', accounts: [], positions, orders }) as AccountSnapshot
-const facts = (x: Partial<CloseFacts> = {}): CloseFacts => ({ serverId: 's1', env: 'production', account: snap([held()]), live: true, intents: [], listed: true, sends: [], now: at(AT), ...x })
+const facts = (x: Partial<CloseFacts> = {}): CloseFacts => ({ serverId: 's1', env: 'production', alone: true, account: snap([held()]), live: true, intents: [], listed: true, sends: [], now: at(AT), ...x })
 const intent = (x: Partial<OrderIntent>) => intentOf({ env: 'production', ...x })
 const T = closeTarget(held(), facts())!
 const SHORT = closeTarget(held({ quantity: -62 }), facts())!
@@ -163,14 +163,14 @@ describe('the order', () => {
 describe('what the server stored', () => {
   const asked = closeOrder(T, { bid: 185.88, ask: 185.92 }, true, NVDA)
   const effect = { symbol: 'NVDA', action: 'Sell to Close' as const, quantity: 100, position: 100, effect: 'closes' as const }
-  const stored = (x: Partial<OrderIntent> = {}, r: Partial<OrderRequest> = {}) => intent({ request: toApiSingle({ ...asked, ...r }, 'td-i1'), effects: [effect], ...x })
+  const stored = (x: Partial<OrderIntent> = {}, r: Partial<OrderRequest> = {}) => intent({ alone: true, request: toApiSingle({ ...asked, ...r }, 'td-i1'), effects: [effect], ...x })
   const request = (x: object) => stored({ request: { ...toApiSingle(asked), ...x } })
   const [leg] = asked.legs
 
   it('is this close', () => {
     expect(whyNotReviewed(stored(), T, asked)).toBeUndefined()
     const back = closeOrder(SHORT, { bid: 185.88, ask: 185.92 }, true, NVDA)
-    expect(whyNotReviewed(intent({ request: toApiSingle(back), effects: [{ ...effect, action: 'Buy to Close', quantity: 62, position: -62 }] }), SHORT, back)).toBeUndefined()
+    expect(whyNotReviewed(intent({ alone: true, request: toApiSingle(back), effects: [{ ...effect, action: 'Buy to Close', quantity: 62, position: -62 }] }), SHORT, back)).toBeUndefined()
   })
   it.each<[string, OrderIntent]>([
     ['another account', stored({ accountNumber: 'SIM0002' })],
@@ -189,6 +189,7 @@ describe('what the server stored', () => {
     ['a stop beside it', request({ 'stop-trigger': '180' })],
     ['something this app does not know', request({ 'preflight-id': '1' })],
     ['no request', stored({ request: undefined })],
+    ['other orders may fill beside it', stored({ alone: undefined })],
     ['no effects, from an older server', stored({ effects: undefined })],
     ['it only reduces', stored({ effects: [{ ...effect, position: 200, effect: 'reduces' }] })],
     ['it reverses', stored({ effects: [{ ...effect, position: 50, effect: 'reverses' }] })],

@@ -7,6 +7,9 @@
 // asked before it is offered, at the review, while the review is on screen, at
 // the tap on Send and after Face ID / Touch ID. The server checks what it can of
 // the same again when it is sent (`closes`, and tastytrade's strict validation).
+// That no other order can fill beside it is the server's to say, which sees them
+// all first and claims each send under one lock: `alone`, signed with the rest.
+// A server without that rule is never asked for a Close.
 //
 // It is not covered by any of this, and cannot be from here:
 //   - a halt in this one stock, and a day the exchange closes unannounced that
@@ -40,6 +43,8 @@ export interface CloseTarget {
 export interface CloseFacts {
   serverId?: string
   env?: Env
+  /** the server can be asked for the only order in a symbol (feature `orders.alone`) */
+  alone: boolean
   /** the account that is shown, and whether it came on this connection */
   account: AccountSnapshot | null
   live: boolean
@@ -53,6 +58,7 @@ export interface CloseFacts {
 
 export const SAY = {
   kind: 'Close is only for a stock held in whole shares.',
+  server: 'This server cannot close a position from the iPhone yet. Update it.',
   loading: 'Still loading the account from the server. Try again in a moment.',
   other: 'Another server or account is shown now. Nothing was sent.',
   changed: 'The position changed. Nothing was sent.',
@@ -109,6 +115,7 @@ const arrived = (i: OrderIntent, orders: readonly Order[]) => {
 /** Why this Close may not be, or not any more. Undefined: nothing known is against it. */
 export function whyNotClose(t: CloseTarget, f: CloseFacts): string | undefined {
   if (f.serverId !== t.serverId || f.env !== t.env) return SAY.other
+  if (!f.alone) return SAY.server
   const a = f.account
   if (!a || !f.live || !f.listed) return SAY.loading
   if (a.accountNumber !== t.accountNumber) return SAY.other
@@ -179,6 +186,7 @@ export function whyNotReviewed(i: OrderIntent, t: CloseTarget, asked: OrderReque
     i.env === t.env &&
     i.accountNumber === t.accountNumber &&
     i.operation === 'place' &&
+    i.alone === true &&
     Object.keys(r).every((k) => PARTS.has(k)) &&
     r['order-type'] === 'Limit' &&
     r['time-in-force'] === 'Day' &&

@@ -438,6 +438,7 @@ const known = (env: ConnectionStatus['env'] | undefined) => (env === 'unknown' ?
 export const closeFacts = (trip?: Trip): CloseFacts => ({
   serverId: getClient()?.server?.id,
   env: known(conn.get().status?.env),
+  alone: conn.get().features.includes('orders.alone'),
   account: account.get(),
   live: accountLive.get(),
   intents: intents.get(),
@@ -479,7 +480,7 @@ async function previewClose(t: CloseTarget): Promise<OrderIntent> {
   mustClose(t)
   const order = closeOrder(t, getQuote(t.streamerSymbol), isFresh(t.streamerSymbol), { symbol })
   const asked = moment()
-  const i = await api.preview({ accountNumber, operation: 'place', order, closes: true, clientRequestId: requestId() })
+  const i = await api.preview({ accountNumber, operation: 'place', order, closes: true, alone: true, clientRequestId: requestId() })
   const trip = { server: i.createdAt, asked, answered: moment() }
   const why = whyNotReviewed(i, t, order)
   if (why) throw new Error(why)

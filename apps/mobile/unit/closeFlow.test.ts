@@ -17,7 +17,7 @@ import { clearTicks } from '../lib/ticks'
 import { intentOf } from './intents'
 
 const h = vi.hoisted(() => ({
-  previews: [] as { order: OrderRequest; closes?: boolean; accountNumber: string }[],
+  previews: [] as { order: OrderRequest; closes?: boolean; alone?: boolean; accountNumber: string }[],
   /** orders that left the phone, each with the words that were signed */
   out: [] as { id: string; prompt: string }[],
   prompts: 0,
@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   listeners: [] as [string, () => void][],
   serverId: 's1',
   env: 'production',
+  features: [] as string[],
   quote: undefined as object | undefined,
   fresh: true
 }))
@@ -52,16 +53,16 @@ vi.mock('../lib/conn', () => {
     call: async (method: string, p: never) => {
       if (method === 'symbols.resolve') return h.resolve ? h.resolve() : { symbol: 'NVDA', instrumentType: 'Equity', streamerSymbol: 'NVDA', tickSize: 0.01 }
       if (method !== 'orders.preview') return null
-      const { order, accountNumber } = p as (typeof h.previews)[0]
+      const { order, accountNumber, alone } = p as (typeof h.previews)[0]
       h.previews.push(p)
       const now = Date.now()
       h.reviewing?.()
       const [l] = order.legs
       const effects = [{ symbol: l.symbol, action: l.action, quantity: l.quantity, position: l.action === 'Sell to Close' ? l.quantity : -l.quantity, effect: 'closes' }]
-      return { ...intentOf({ id: `c${h.previews.length}`, env: h.env as never, accountNumber, createdAt: now, expiresAt: Date.now() + 120_000, updatedAt: Date.now(), request: toApiSingle(order), effects: effects as never }), ...h.stored }
+      return { ...intentOf({ id: `c${h.previews.length}`, env: h.env as never, accountNumber, createdAt: now, expiresAt: Date.now() + 120_000, updatedAt: Date.now(), request: toApiSingle(order), alone: alone as never, effects: effects as never }), ...h.stored }
     },
     onServer: (name: string, fn: () => void) => h.listeners.push([name, fn]),
-    conn: { get: () => ({ state: 'ready', status: { env: h.env }, device: { id: 'dev_1' } }), subscribe: () => () => {} },
+    conn: { get: () => ({ state: 'ready', status: { env: h.env }, features: h.features, device: { id: 'dev_1' } }), subscribe: () => () => {} },
     getClient: client,
     signingClient: () => ({
       ...client(),
@@ -97,7 +98,7 @@ const refused = (why: string) => {
 
 beforeEach(async () => {
   vi.useFakeTimers()
-  Object.assign(h, { previews: [], out: [], prompts: 0, atPrompt: undefined, stored: {}, answer: undefined, resolve: undefined, reviewing: undefined, serverId: 's1', env: 'production', quote: { bid: 185.88, ask: 185.92 }, fresh: true })
+  Object.assign(h, { previews: [], out: [], prompts: 0, atPrompt: undefined, stored: {}, answer: undefined, resolve: undefined, reviewing: undefined, serverId: 's1', env: 'production', features: ['orders.alone'], quote: { bid: 185.88, ask: 185.92 }, fresh: true })
   orderSheet.set(null)
   closePhase.set({ kind: 'editing' })
   clearIntents()
@@ -114,7 +115,7 @@ afterEach(() => vi.useRealTimers())
 
 it('is one review of the whole position at the bid, asked for as a close, and one send of exactly that', async () => {
   await tap()
-  expect(h.previews).toMatchObject([{ accountNumber: 'SIM0001', operation: 'place', closes: true, order: { orderType: 'Limit', timeInForce: 'Day', price: 185.88, priceEffect: 'Credit', legs: [{ symbol: 'NVDA', quantity: 100, action: 'Sell to Close' }] } }])
+  expect(h.previews).toMatchObject([{ accountNumber: 'SIM0001', operation: 'place', closes: true, alone: true, order: { orderType: 'Limit', timeInForce: 'Day', price: 185.88, priceEffect: 'Credit', legs: [{ symbol: 'NVDA', quantity: 100, action: 'Sell to Close' }] } }])
   expect(closePhase.get().kind).toBe('reviewed')
   // a look so far
   expect([h.prompts, h.out.length]).toEqual([0, 0])
@@ -131,9 +132,32 @@ it('is one review of the whole position at the bid, asked for as a close, and on
 it('buys back a short position at the ask', async () => {
   show([position({ quantity: -62 })])
   await tap(position({ quantity: -62 }))
-  expect(h.previews).toMatchObject([{ closes: true, order: { price: 185.92, priceEffect: 'Debit', legs: [{ quantity: 62, action: 'Buy to Close' }] } }])
+  expect(h.previews).toMatchObject([{ closes: true, alone: true, order: { price: 185.92, priceEffect: 'Debit', legs: [{ quantity: 62, action: 'Buy to Close' }] } }])
   await sendClose()
   expect(h.out).toHaveLength(1)
+})
+
+it('is not there at a server that cannot promise it to be the only order in its symbol, which is not asked for one', async () => {
+  h.features = ['tradeConfirm']
+  expect(whyNoClose(position())).toBe(SAY.server)
+  await tap()
+  expect([orderSheet.get(), h.previews.length]).toEqual([null, 0])
+})
+
+it('one that dropped the promise from what it stored is not sent', async () => {
+  h.stored = { alone: undefined }
+  await tap()
+  refused(SAY.review)
+  await sendClose()
+  expect([h.prompts, h.out.length]).toEqual([0, 0])
+})
+
+it('a server that lost the rule between the review and the tap gets no Close', async () => {
+  await tap()
+  h.features = []
+  await sendClose()
+  refused(SAY.server)
+  expect(h.prompts).toBe(0)
 })
 
 it('the reviewed limit stays as it is when the price moves on', async () => {

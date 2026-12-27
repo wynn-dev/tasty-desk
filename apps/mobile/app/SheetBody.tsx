@@ -5,6 +5,7 @@ import { One, useKeyboardValues } from 'one'
 import * as UI from 'one/ui'
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cover, type OpenSheet } from '../lib/answers'
+import { onKeyboard } from '../lib/keyboard'
 import { sheetFills, sheetRoom, sheetSpace } from '../lib/layout'
 import { useStore } from '../lib/store'
 import { auditing, inSheets, layoutOverride } from '../lib/testing'
@@ -20,14 +21,7 @@ const PLAIN = { margin: 0, padding: 0, display: 'flex', alignItems: 'center' } a
 function useKeyboardHeight(): number {
   const { height, visible } = useKeyboardValues()
   const [up, setUp] = useState(() => (visible.get() ? height.get() : 0))
-  useEffect(() => {
-    const show = One.Keyboard.onEvent('keyboardWillShow', (e) => setUp(Math.round(e.endCoordinates.height)))
-    const hide = One.Keyboard.onEvent('keyboardWillHide', () => setUp(0))
-    return () => {
-      show()
-      hide()
-    }
-  }, [])
+  useEffect(() => onKeyboard(setUp), [])
   return up
 }
 

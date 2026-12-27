@@ -14,7 +14,7 @@ import { useStore } from '../lib/store'
 import { useDark, usePalette } from './theme'
 import { Surface3D, surfaceModel } from './vol/Surface3D'
 import { Watchlist } from './Watchlist'
-import './theme.css'
+import './styles'
 
 const N = 60
 const SYMS = Array.from({ length: N }, (_, i) => `BX${String(i).padStart(2, '0')}`)

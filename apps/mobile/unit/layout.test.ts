@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { BAR, headerLines, pageIn, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerRows, noticeRoom, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
+import { PANES, chooseLayout, clearIn, dragPane, noticesMost, pageIn, panesIn, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type Insets, type LayoutInput, type Rect } from '../lib/layout'
+import { TABS } from '../lib/nav'
 import { DUO_POSES } from '../lib/testing'
 
 const { closed, closedLeft, closedRight, flat, upright, book, tabletop, iphone, iphoneSide } = DUO_POSES
@@ -47,29 +48,6 @@ describe('free space', () => {
     const [up, down] = tabletop.segments
     expect(spaceIn(tabletop, up)).toMatchObject({ bottom: 0, tr: { width: 150, height: 82 } })
     expect(spaceIn(tabletop, down)).toEqual({ top: 0, right: 0, bottom: 34, left: 0, tl: null, tr: null, bl: null, br: null })
-    // the side pane under the desk's bar
-    expect(spaceIn(flat, { x: 620, y: BAR, width: 331, height: 627 })).toMatchObject({ tr: { width: 90, height: 82 } })
-    expect(spaceIn(flat, { x: 0, y: BAR, width: 240, height: 627 }).tr).toBeNull()
-  })
-
-  it('no pane anywhere draws over what covers the window', () => {
-    for (const [name, p] of Object.entries(DUO_POSES)) {
-      const l = chooseLayout(p)
-      const panes = l.mode === 'split' ? [l.first, l.second] : [{ x: 0, y: 0, width: p.width, height: p.height }]
-      for (const pane of panes) {
-        const s = spaceIn(p, pane)
-        // the first row, beside the corners, and everything under the pane's top
-        const first = { x: pane.x + s.left + (s.tl?.width ?? 0), y: pane.y + s.top, width: besideCorners(pane.width, s), height: Math.max(1, cornerHeight(s)) }
-        const rest = { x: pane.x + s.left, y: first.y + first.height, width: pane.width - s.left - s.right, height: pane.height - s.top - first.height - s.bottom }
-        const bars = p.occlusions.filter((o) => o.y < p.height / 2)
-        for (const o of bars)
-          for (const r of [first, rest]) {
-            const over = r.x < o.x + o.width && o.x < r.x + r.width && r.y < o.y + o.height && o.y < r.y + r.height
-            expect(over, `${name}: ${JSON.stringify({ r, o })}`).toBe(false)
-          }
-        expect(first.width, name).toBeGreaterThanOrEqual(360)
-      }
-    }
   })
 })
 
@@ -85,162 +63,91 @@ describe('a page without the desk', () => {
   })
 })
 
-describe('desk', () => {
-  it('gives the bar two rows where the housing is two rows deep', () => {
-    expect(deskBar(spaceIn(flat))).toEqual({ height: BAR, rows: 1 })
-    expect(deskBar(spaceIn(upright))).toEqual({ height: 82, rows: 2 })
-    expect(deskBar(spaceIn(tabletop, tabletop.segments[0]))).toEqual({ height: 82, rows: 2 })
-    expect(deskBar(spaceIn(ipad))).toEqual({ height: BAR, rows: 1 })
+describe('what a tab shows, and where', () => {
+  const none: Insets = { top: 0, right: 0, bottom: 0, left: 0 }
+  /** the tabs stand at the right of the Duo */
+  const rail: Insets = { ...none, right: 84, bottom: 34 }
+  const tabs = TABS.map((t) => t.id)
+  const at = (w: LayoutInput, tab: (typeof tabs)[number], x: Partial<Parameters<typeof panesIn>[2]> = {}) => panesIn(w, tab, { ticket: false, full: false, sizes: PANES, insets: rail, ...x })
+  const inside = (r: Rect, w: LayoutInput) => r.x >= 0 && r.y >= 0 && r.x + r.width <= w.width && r.y + r.height <= w.height
+  const apart = (a: Rect, b: Rect) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
+
+  it('one thing at a time on the outer screen and an iPhone, and the ticket is a sheet', () => {
+    for (const p of [closed, closedLeft, iphone, iphoneSide])
+      for (const tab of tabs)
+        for (const ticket of [false, true]) {
+          const all = { x: 0, y: 0, width: p.width, height: p.height }
+          expect(at(p, tab, { ticket })).toEqual(tab === 'chart' ? { chart: all } : { own: all })
+        }
   })
 
-  const sizes: [number, 2 | 3][] = [
-    [600, 2],
-    [669, 2],
-    [820, 2],
-    [880, 3],
-    [951, 3],
-    [1180, 3],
-    [1366, 3]
-  ]
-  const splits: DeskSplit[] = [DESK_SPLIT, { three: [0, 0], two: 0 }, { three: [1, 1], two: 1 }, { three: [0.8, 0.2], two: 0.3 }, { three: [0.25, 0.95], two: 0.9 }]
+  it('open flat: the tab beside the chart, together the whole window', () => {
+    for (const tab of tabs) {
+      const { chart, own, sash } = at(flat, tab)
+      expect(chart!.width + own!.width, tab).toBe(flat.width)
+      expect(apart(chart!, own!)).toBe(true)
+      expect(sash).toEqual({ across: false, at: Math.max(chart!.x, own!.x) })
+      // the chart leads only on Options
+      expect(chart!.x === 0, tab).toBe(tab === 'options')
+    }
+    expect(at(flat, 'chart').own!.width).toBe(248)
+    expect(at(flat, 'portfolio').own!.width).toBe(480)
+  })
 
-  it('fills the width exactly and keeps every pane usable, whatever split was stored', () => {
-    for (const [width, columns] of sizes)
-      for (const split of splits) {
-        const w = deskWidths(width, columns, split)
-        expect(w.watch + w.chart + w.side + SASH * (columns - 1)).toBe(width)
-        if (columns === 3) expect(w.watch).toBeGreaterThanOrEqual(PANE_MIN.watch)
-        expect(w.chart).toBeGreaterThanOrEqual(PANE_MIN.chart)
-        expect(w.side).toBeGreaterThanOrEqual(PANE_MIN.side)
+  it('a ticket takes the place of what is beside the chart, clear of the tabs', () => {
+    for (const tab of tabs) {
+      const p = at(flat, tab, { ticket: true })
+      expect(p.ticket!.x + p.ticket!.width).toBeLessThanOrEqual(flat.width - rail.right)
+      const under = (tab === 'options' ? p.own : p.chart)!
+      expect(under.width, tab).toBe(flat.width)
+      // what is under it is told how far it reaches
+      expect(clearIn(under, flat, rail, p.ticket).right).toBeGreaterThanOrEqual(flat.width - p.ticket!.x)
+    }
+  })
+
+  it('half open: one on each side of the fold, never across it', () => {
+    for (const p of [book, tabletop])
+      for (const ticket of [false, true]) {
+        const l = at(p, 'lists', { ticket })
+        expect(l.chart).toEqual(p.segments[0])
+        expect(ticket ? l.ticket : l.own).toEqual(p.segments[1])
       }
   })
 
-  it('drags one sash and leaves the other where it stands', () => {
-    const before = deskWidths(951, 3, DESK_SPLIT)
-    const a = deskWidths(951, 3, dragSash(951, 3, DESK_SPLIT, 'watch', 30))
-    expect(a).toEqual({ watch: before.watch + 30, chart: before.chart - 30, side: before.side })
-    const b = deskWidths(951, 3, dragSash(951, 3, DESK_SPLIT, 'side', 2000))
-    expect(b).toEqual({ watch: before.watch, chart: 951 - 2 * SASH - before.watch - PANE_MIN.side, side: PANE_MIN.side })
+  it('full screen is the chart alone, on whichever tab', () => {
+    for (const p of [flat, upright, ipad]) for (const tab of tabs) expect(at(p, tab, { full: true })).toEqual({ chart: { x: 0, y: 0, width: p.width, height: p.height } })
+    expect(at(book, 'lists', { full: true })).toEqual({ chart: book.segments[0] })
   })
 
-  it('two panes resized to the end do not squeeze the three', () => {
-    const three = deskWidths(951, 3, DESK_SPLIT)
-    const moved = dragSash(669, 2, dragSash(669, 2, DESK_SPLIT, 'side', -900), 'side', 40)
-    expect(deskWidths(669, 2, moved).chart).toBe(PANE_MIN.chart + 40)
-    expect(deskWidths(951, 3, moved)).toEqual(three)
+  it('every pane stays usable, wherever its edge was dragged', () => {
+    for (const p of [flat, upright, ipad, { ...ipad, width: 1180, height: 820 }])
+      for (const tab of tabs)
+        for (const to of [-500, 0, 300, 700, 5000]) {
+          const sizes = dragPane(p, tab, PANES, to)
+          const { chart, own } = at(p, tab, { sizes })
+          for (const r of [chart!, own!]) {
+            expect(inside(r, p), `${tab} ${to}`).toBe(true)
+            expect(Math.min(r.width, r.height), `${tab} ${to}`).toBeGreaterThanOrEqual(200)
+          }
+          expect(apart(chart!, own!)).toBe(true)
+        }
+  })
+
+  it('dragging one tab leaves the others', () => {
+    expect(dragPane(flat, 'lists', PANES, 300)).toEqual({ ...PANES, lists: 300 })
+    expect(dragPane(upright, 'lists', PANES, 400)).toEqual({ ...PANES, stacked: 400 / upright.height })
+  })
+
+  it('a pane is told only what covers it', () => {
+    const { own, chart } = at(flat, 'lists')
+    expect(clearIn(own!, flat, rail)).toEqual({ ...none, bottom: 34 })
+    expect(clearIn(chart!, flat, rail)).toEqual({ ...none, right: 84, bottom: 34 })
   })
 })
 
-describe('text', () => {
-  const scales = [0.9, 1, 1.15, 1.3]
-  const FOUR = ['TICKET', 'CHAIN', 'POS', 'ORD']
-  const FIVE = ['WATCH', ...FOUR]
-  const wide = (labels: readonly string[], text: number) => labels.join('').length * 8 * text + labels.length * 11
-
-  it('shows every side tab whole, however narrow the pane was dragged and however large the text', () => {
-    for (const text of scales) {
-      for (const split of [DESK_SPLIT, { three: [0.25, 0.95], two: 0.95 } as DeskSplit]) {
-        const w = deskWidths(flat.width, 3, split)
-        const bar = deskBar(spaceIn(flat)).height
-        const room = besideCorners(w.side, { ...spaceIn(flat, { x: flat.width - w.side, y: bar, width: w.side, height: flat.height - bar }), right: 0 })
-        expect(wide(FOUR, tabText(room, FOUR, text))).toBeLessThanOrEqual(room)
-        expect(tabText(room, FOUR, text)).toBeGreaterThanOrEqual(0.9)
-
-        const two = deskWidths(upright.width, 2, split).side
-        expect(wide(FIVE, tabText(two, FIVE, text))).toBeLessThanOrEqual(two)
-        expect(tabText(two, FIVE, text)).toBeGreaterThanOrEqual(0.9)
-      }
-      for (const pane of [book.segments[1], tabletop.segments[1]]) {
-        const p = pane === book.segments[1] ? book : tabletop
-        const s = spaceIn(p, pane)
-        const room = besideCorners(pane.width, { ...s, left: 0, right: 0 })
-        expect(wide(FIVE, tabText(room, FIVE, text))).toBeLessThanOrEqual(room)
-        expect(tabText(room, FIVE, text)).toBeGreaterThanOrEqual(Math.min(text, 1.1))
-      }
-    }
-  })
-
-  it('leaves a low window most of its height', () => {
-    const lines = (p: LayoutInput, text: number) => headerLines(p.width, p.height, spaceIn(p), text)
-    expect(lines(closed, 1)).toBe(3)
-    expect(lines(iphone, 1)).toBe(3)
-    expect(lines(iphoneSide, 1)).toBe(1)
-    for (const text of scales) {
-      for (const p of [closedLeft, closedRight, iphoneSide]) expect(lines(p, text)).toBeLessThanOrEqual(2)
-      for (const p of [closed, closedLeft, closedRight, iphone, iphoneSide]) {
-        const s = spaceIn(p)
-        const header = Math.max(lines(p, text) * 40, cornerHeight(s)) + s.top
-        const left = p.height - header - 51 - s.bottom
-        expect(left / p.height, `${p.width}x${p.height}`).toBeGreaterThan(0.6)
-      }
-    }
-  })
-})
-
-describe('the compact header', () => {
-  it('its lines are as tall on every tab, so the account and Settings stay where they are', () => {
-    for (const [name, p] of Object.entries({ closed, closedLeft, closedRight, iphone, iphoneSide }))
-      for (const text of [1, 1.3]) {
-        const s = spaceIn(p)
-        const lines = headerLines(p.width, p.height, s, text)
-        expect(headerRows(s, lines, true).row, name).toBe(headerRows(s, lines, false).row)
-      }
-  })
-
-  it('the chart takes the line the symbol leaves, and goes round the rest of the housing', () => {
-    const s = spaceIn(closed)
-    const { row, corner } = headerRows(s, 3, true)
-    expect(corner).toEqual({ width: s.tr!.width, height: s.tr!.height - 2 * row })
-    expect(headerRows(s, 3, false).corner).toBeUndefined()
-    expect(headerRows(spaceIn(iphone), 3, true)).toEqual({ row: 40 })
-  })
-})
-
-describe('notices under the bars', () => {
-  /** the pane they stand in and where they begin, as app/Shell.tsx has it */
-  const under = (p: LayoutInput, chart: boolean) => {
-    const l = chooseLayout(p)
-    const pane = l.mode === 'split' ? l.first : { x: 0, y: 0, width: p.width, height: p.height }
-    const s = spaceIn(p, pane)
-    const lines = headerLines(p.width, p.height, s, 1)
-    const { row, corner } = headerRows(s, lines, chart)
-    const head = l.mode === 'compact' ? (corner ? 2 * row : Math.max(row * lines, cornerHeight(s))) : deskBar(s).height
-    return { pane: { ...pane, x: pane.x + s.left, width: pane.width - s.left - s.right }, y: pane.y + s.top + head }
-  }
-
-  it('leave the button that closes one clear of the housing and the clock, in every pose and on the chart', () => {
-    for (const [name, p] of Object.entries(DUO_POSES))
-      for (const chart of [false, true]) {
-        const { pane, y } = under(p, chart)
-        const { left, right } = noticeRoom(p, pane, y)
-        const at = { x: pane.x + left, right: pane.x + pane.width - right }
-        for (const o of p.occlusions) if (y < o.y + o.height && y + 54 > o.y) expect(at.right <= o.x || at.x >= o.x + o.width, `${name} ${chart}`).toBe(true)
-        expect(at.right - at.x, name).toBeGreaterThanOrEqual(320)
-      }
-  })
-
-  it('however many there are, leave the screen under them and the tab bar in view', () => {
-    const turned = { ...iphone, width: 874, height: 402, insets: { top: 0, right: 62, bottom: 20, left: 62 }, occlusions: [] }
-    for (const [name, p] of Object.entries({ ...DUO_POSES, iphone, turned })) {
-      const { pane, y } = under(p, false)
-      const { most } = noticeRoom(p, pane, y)
-      const tabs = chooseLayout(p).mode === 'compact' ? 51 + p.insets.bottom : 0
-      expect(most, name).toBeGreaterThanOrEqual(56)
-      // 28 for the line that counts them
-      expect(pane.y + pane.height - y - 28 - most - tabs, name).toBeGreaterThanOrEqual(140)
-    }
-  })
-
-  it('go in beside a housing that reaches past the bar, and take the whole width under one that does not', () => {
-    const sides = (p: LayoutInput, chart = false) => {
-      const { left, right } = noticeRoom(p, under(p, chart).pane, under(p, chart).y)
-      return { left, right }
-    }
-    expect(sides(flat)).toEqual({ left: 0, right: 90 })
-    expect(sides(closed)).toEqual({ left: 0, right: 0 })
-    expect(sides(closed, true)).toEqual({ left: 0, right: 90 })
-    expect(sides(iphone, true)).toEqual({ left: 0, right: 0 })
-  })
+it('notices take a third of the height, and never less than one with its button', () => {
+  expect(noticesMost(678)).toBe(226)
+  expect(noticesMost(120)).toBe(56)
 })
 
 describe('sheets', () => {

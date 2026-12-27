@@ -17,7 +17,7 @@ const SPY: Instrument = { symbol: 'SPY', instrumentType: 'Equity', streamerSymbo
 
 describe('tapping an option that is held', () => {
   beforeEach(() => {
-    selectSymbol({ symbol: 'QQQ', instrumentType: 'Equity', streamerSymbol: 'QQQ' }, 'account')
+    selectSymbol({ symbol: 'QQQ', instrumentType: 'Equity', streamerSymbol: 'QQQ' }, 'portfolio')
     ticket.set(emptyDraft())
   })
 
@@ -31,7 +31,7 @@ describe('tapping an option that is held', () => {
 
   it('opens its underlying in Chain at that expiration and strike, with the ticket ready for exactly it', () => {
     expect(openContract(held('SPY   261229C00690000'), never)).toBe(true)
-    expect(ui.get()).toMatchObject({ symbol: SPY, tab: 'chain', side: 'chain', chainMode: 'chain', contract: { symbol: 'SPY   261229C00690000', instrumentType: 'Equity Option', underlying: 'SPY' } })
+    expect(ui.get()).toMatchObject({ symbol: SPY, tab: 'options', chainMode: 'chain', contract: { symbol: 'SPY   261229C00690000', instrumentType: 'Equity Option', underlying: 'SPY' } })
     expect(selection.get().SPY).toMatchObject({ expiry: '2026-12-29|SPY', open: { strike: 690 } })
   })
 

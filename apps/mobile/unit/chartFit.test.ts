@@ -1,41 +1,5 @@
 import { expect, it } from 'vitest'
-import { changeFits, chartFit, legendFits, statsText, titleRoom } from '../lib/chartFit'
-
-// the chart panel's own size in each place it is shown
-it.each([
-  ['iPhone upright', 402, 560, { stats: true, intervals: 'row', tools: 'title' }],
-  ['closed Duo', 466, 420, { stats: true, intervals: 'row', tools: 'title' }],
-  ['iPhone on its side', 874, 240, { stats: false, intervals: 'title', tools: 'title' }],
-  ['half of a Duo folded like a laptop', 951, 270, { stats: false, intervals: 'title', tools: 'title' }],
-  ['a low, not very wide panel', 466, 250, { stats: false, intervals: 'button', tools: 'title' }],
-  ['the middle of the open Duo, sashes drawn in', 160, 600, { stats: true, intervals: 'row', tools: 'row' }],
-  ['open Duo', 360, 600, { stats: true, intervals: 'row', tools: 'title' }]
-])('%s: the plot comes first', (_where, width, height, fit) => {
-  expect(chartFit(width, height)).toEqual(fit)
-})
-
-it('leaves a readable plot in every panel an iPhone can have', () => {
-  for (let height = 240; height <= 900; height += 10)
-    for (const width of [160, 340, 402, 466, 640, 874]) {
-      const f = chartFit(width, height)
-      const plot = height - 38 - (f.intervals === 'row' ? 41 : 0) - (f.stats ? 100 : 0)
-      expect(plot).toBeGreaterThanOrEqual(f.intervals === 'row' && f.tools === 'title' ? 200 : 160)
-    }
-})
-
-it('shows the change whole, the percentage alone, or nothing', () => {
-  const fits = (room: number) => changeFits(room, 'AAPL', '282.11', '+7.45', '+2.71%')
-  expect(fits(240)).toBe('all')
-  expect(fits(170)).toBe('percent')
-  expect(fits(110)).toBe('none')
-  expect(changeFits(200, '/ESH7', '6850.25', '−125.50', '−1.80%')).toBe('percent')
-})
-
-it('counts the title\'s buttons at their full size when the text is smaller', () => {
-  // the open Duo upright: 355 points of chart, buttons 192 of them at 90% and at 100%
-  for (const text of [0.9, 1]) expect(titleRoom(355 / text, text, chartFit(355 / text, 600)) * text).toBeCloseTo(355 - 192, 6)
-  expect(titleRoom(355, 1.3, chartFit(355, 600))).toBe(355 - 192)
-})
+import { legendFits, statsText } from '../lib/chartFit'
 
 it('keeps the legend off a small plot', () => {
   expect(legendFits(816, 197)).toBe(false)

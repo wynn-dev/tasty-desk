@@ -1,6 +1,7 @@
 import { ChartEngine, type Bar, type Drawing } from '@tasty-desk/charts'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ChartPanel } from '../app/ChartPanel'
+import { setInterval } from '../lib/intervals'
 import { ui } from '../lib/state'
 import { mount, type El } from './hooks'
 
@@ -11,7 +12,7 @@ const world = vi.hoisted(() => ({
   save: vi.fn()
 }))
 vi.mock('react', async (real) => ({ ...(await real<object>()), ...(await import('./hooks')).hooks }))
-vi.mock('one', () => ({ One: { Storage: {} } }))
+vi.mock('one', () => ({ One: { Storage: {} }, useIsFocused: () => true }))
 vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' }, Scroll: 'div', Canvas: 'canvas', Drawing: {} }))
 vi.mock('one/gestures', () => ({ Gestures: {}, useGesture: () => null }))
 vi.mock('@tasty-desk/charts/skia', () => ({
@@ -39,8 +40,6 @@ vi.mock('../lib/subs', () => ({ useTicks: () => new Map(), useQuoteSubs() {}, us
 vi.mock('../lib/textScale', () => ({ barText: () => 1, pt: (n: number) => n, useTextScale: () => 1 }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 400, h: 300 }) }))
 vi.mock('../app/theme', () => ({ useDark: () => true }))
-vi.mock('../app/QuoteStats', () => ({ QuoteStats: () => null }))
-vi.mock('../app/SymbolSearch', () => ({ SymbolSearch: () => null }))
 vi.mock('../app/SheetBody', () => ({ SheetBody: 'div', SheetTitle: 'h2', TallSheet: 'section' }))
 
 const engine = () => world.engines.at(-1) as ChartEngine
@@ -59,8 +58,9 @@ const scrollBack = (n: number) => {
   engine().timeScale.scrollBy(n * engine().timeScale.barSpacing)
 }
 const choose = (symbol: string) => ui.set((s) => ({ ...s, symbol: { symbol, streamerSymbol: symbol, instrumentType: 'Equity' } as never }))
-const open = (p: Parameters<typeof ChartPanel>[0] = {}) => {
-  const panel = mount(ChartPanel, p)
+const CLEAR = { top: 0, right: 0, bottom: 0, left: 0 }
+const open = (p: Partial<Parameters<typeof ChartPanel>[0]> = {}) => {
+  const panel = mount(ChartPanel, { clear: CLEAR, ...p })
   panel.render()
   return panel
 }
@@ -106,13 +106,13 @@ it('a chart at the latest bar stays there', () => {
 })
 
 it('full screen, folding and opening the Duo keep the place; the kept bars may not reach it', () => {
-  const small = open({ compact: true })
+  const small = open({ clear: { ...CLEAR, right: 84 } })
   world.candles(bars(0, 1000), true)
   scrollBack(300)
   const at = edge()
   // half open and turned: the same chart, now compact or no longer
   world.cached = bars(600, 1000)
-  small.render({})
+  small.render({ clear: CLEAR })
   expect(edge()).toBeCloseTo(at)
   small.unmount()
   // in the kept bars
@@ -139,7 +139,7 @@ it('full screen, folding and opening the Duo keep the place; the kept bars may n
   world.candles(bars(0, 1000), true)
   expect(edge()).toBe(1004)
   scrollBack(300)
-  again.find((e) => e.props['data-testid'] === 'interval-1h')!.props.onClick()
+  setInterval(symbol, '1h')
   again.render()
   world.candles(bars(0, 1000), true)
   expect(edge()).toBe(1004)

@@ -1,8 +1,8 @@
-// The chart: @tasty-desk/charts on One's Skia canvas. Pinch/pan/long-press
-// crosshair, intervals 1m..1M, series types, indicators, drawing tools
+// The chart: @tasty-desk/charts on One's Skia canvas, and nothing round it: its
+// controls are the navigation bar's and the bar's (lib/chartHere.ts, lib/intervals.ts).
+// Pinch, pan, long-press crosshair, series types, indicators, drawing tools
 // (synced per symbol on the server), position and working-order lines, and
-// dragging an order line to change its price (confirmed with Face ID). In a
-// small panel the plot keeps its room: lib/chartFit.ts says what gives way.
+// dragging an order line to change its price (confirmed with Face ID).
 import {
   CME_SESSION,
   ChartEngine,
@@ -23,52 +23,38 @@ import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { positionLines } from '@tasty-desk/core/pnl'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import { nameOf } from '@tasty-desk/core/symbols'
-import type { Candle, Instrument } from '@tasty-desk/core/types'
+import type { Candle } from '@tasty-desk/core/types'
+import { useIsFocused } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cachedBars, rememberBars } from '../lib/cache'
-import { HEAD, STRIP, changeFits, chartFit, legendFits, titleRoom } from '../lib/chartFit'
-import { applyLook, chartPrefs, keepInterval, keepLook } from '../lib/chartPrefs'
+import { legendFits } from '../lib/chartFit'
+import { chartHere, type ChartControls } from '../lib/chartHere'
+import { applyLook, keepLook } from '../lib/chartPrefs'
 import { chartView } from '../lib/chartView'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
 import { bindDrawings } from '../lib/drawings'
-import { dayChange, dir, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
-import { cornerHeight, type Size, type Space } from '../lib/layout'
+import { INTERVALS, useInterval, type IntervalId } from '../lib/intervals'
+import type { Insets } from '../lib/layout'
 import { openChange, orderSheet } from '../lib/orderSheet'
-import { useFresh, useQuote } from '../lib/quotes'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
 import { leftOf, orderPrice } from '../lib/ticket'
 import { lineLabel, linePrice, ordersForChart } from '../lib/orderRows'
 import { snapLines } from '../lib/ticks'
-import { QuoteStats } from './QuoteStats'
-import { SymbolSearch } from './SymbolSearch'
 import { useSize } from './size'
 import { useDark } from './theme'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
-import { quoteSlots, slotWidth } from '../lib/slots'
-import { barText, pt, useTextScale } from '../lib/textScale'
+import { pt } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
 import { SheetBody, SheetTitle, TallSheet } from './SheetBody'
 
-const INTERVALS = [
-  { id: '1m', period: '1m', days: 2 },
-  { id: '5m', period: '5m', days: 10 },
-  { id: '15m', period: '15m', days: 20 },
-  { id: '30m', period: '30m', days: 40 },
-  { id: '1h', period: '1h', days: 90 },
-  { id: '4h', period: '4h', days: 365 },
-  { id: '1D', period: '1d', days: 5 * 365 },
-  { id: '1W', period: '1w', days: 12 * 365 },
-  { id: '1M', period: '1mo', days: 30 * 365 }
-] as const
-type IntervalId = (typeof INTERVALS)[number]['id']
 const engineInterval = (id: IntervalId) => (id === '1D' ? '1d' : id === '1W' ? '1w' : id)
 
 const SERIES_LABEL: Record<SeriesType, string> = {
@@ -103,17 +89,23 @@ const TOOL_LABEL: Record<DrawingType, string> = {
 /** what the engine writes on a note until it has words */
 const NEW_NOTE = 'Note'
 
-const savedInterval = (symbol: string) => (chartPrefs(symbol).interval as IntervalId | undefined) ?? '5m'
+/** On the ground of every screen (app/theme.css). */
+const themeOf = (dark: boolean) => (dark ? { ...darkTheme, background: '#0b0b0c', accent: '#e8a93a' } : { ...lightTheme, accent: '#8f5e07' })
 
-/** `space`: full screen, where the panel itself goes round the housing. `corner`: only its first rows do, beside the rest of one. */
-export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compact?: boolean; space?: Space; corner?: Size; testID?: string }) {
+const toggleFull = () => {
+  haptic.tap('soft')
+  ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))
+}
+
+/** `clear`: what of it the system's bars, and a panel over it, cover: the plot runs beneath them, prices and times stay clear. */
+export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
   const title = nameOf(symbol.symbol, symbol.instrumentType)
   const still = useStore(noCanvas)
-  const fullscreen = useStore(ui, (s) => s.chartFullscreen)
+  const shown = useIsFocused()
   const dark = useDark()
-  const [interval, setIv] = useState<IntervalId>(() => savedInterval(symbol.symbol))
-  const [sheet, setSheet] = useState<null | 'type' | 'ind' | 'draw' | 'symbol' | 'interval'>(null)
+  const interval = useInterval(symbol.symbol)
+  const [sheet, setSheet] = useState<null | 'ind' | 'draw'>(null)
   const [tool, setTool] = useState<DrawingType | null>(null)
   const [selected, setSelected] = useState<Drawing | null>(null)
   const [note, setNote] = useState<Drawing | null>(null)
@@ -123,29 +115,18 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   /** orders drawn at one spot, one of which was dragged to `price`: which one is asked */
   const [which, setWhich] = useState<{ ids: string[]; price: number } | null>(null)
   const iv = INTERVALS.find((i) => i.id === interval) ?? INTERVALS[1]
-  const panel = useRef<HTMLDivElement | null>(null)
   const host = useRef<HTMLDivElement | null>(null)
-  const room = useSize(panel)
   const size = useSize(host)
-  const text = barText(useTextScale())
-  const beside = (a?: Size | null, b?: Size | null) => ({ paddingLeft: a?.width ?? 0, paddingRight: b?.width ?? 0 })
-  const up = space ? cornerHeight(space) : 0
-  const down = space ? Math.max(space.bl?.height ?? 0, space.br?.height ?? 0) : 0
-  // points at 100% text, beside the housing
-  const right = space?.tr ?? corner
-  const width = ((room.w || 402) - (space?.tl?.width ?? 0) - (right?.width ?? 0)) / text
-  const fit = chartFit(width, room.h || 560)
-  // a housing deeper than the title and the intervals leaves the quote room beside it
-  const statsUp = up > HEAD + STRIP + 20
-
-  useEffect(() => setIv(savedInterval(symbol.symbol)), [symbol.symbol])
-
+  // what the engine reports
+  const on = useRef<ChartCallbacks>({})
   const surface = useMemo(() => {
     const engine = new ChartEngine({
       symbol: title,
       interval: engineInterval(interval),
       session: symbol.instrumentType === 'Future' ? CME_SESSION : US_EQUITY_SESSION,
-      theme: dark ? darkTheme : lightTheme,
+      theme: themeOf(dark),
+      insets: clear,
+      volumeOverlay: true,
       showVolume: true,
       showLastPrice: true,
       showCountdown: true
@@ -154,28 +135,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
       engine.addIndicator('ema', { length: 21 })
       engine.addIndicator('vwap')
     }
-    return new SkiaChartSurface(engine, UI.Drawing, { pixelRatio: globalThis.devicePixelRatio || 3 })
-    // the engine is rebuilt per symbol and interval; theme changes are applied below
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol.symbol, interval])
-  const engine = surface.engine
-
-  useEffect(() => engine.setTheme(dark ? darkTheme : lightTheme), [engine, dark])
-  useEffect(() => {
-    surface.start()
-    return () => {
-      surface.stop()
-      surface.dispose()
-    }
-  }, [surface])
-  useEffect(() => {
-    if (size.h) engine.setLegend(legendFits(size.w, size.h) ? 'always' : 'crosshair')
-  }, [engine, size])
-
-  // what the engine reports. It adds up every callback it is given, so it gets
-  // these once and they go to this render's handlers
-  const on = useRef<ChartCallbacks>({})
-  useEffect(() => {
+    // it adds up every callback it is given: these once, and they go to this render's handlers
     engine.on({
       onStateChange: () => on.current.onStateChange?.(),
       onDrawingsChange: (list) => on.current.onDrawingsChange?.(list),
@@ -184,7 +144,28 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
       onToolDone: (type) => on.current.onToolDone?.(type),
       onOrderDrag: (id, price, at) => on.current.onOrderDrag?.(id, price, at)
     })
-  }, [engine])
+    return new SkiaChartSurface(engine, UI.Drawing, { pixelRatio: globalThis.devicePixelRatio || 3 })
+    // the engine is rebuilt per symbol and interval; theme changes are applied below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbol.symbol, interval])
+  const engine = surface.engine
+  const [seriesType, setSeriesType] = useState(engine.getState().seriesType)
+  useEffect(() => setSeriesType(engine.getState().seriesType), [engine])
+
+  useEffect(() => engine.setTheme(themeOf(dark)), [engine, dark])
+  useEffect(() => engine.setInsets(clear), [engine, clear])
+  // a tab out of sight has its effects stopped and its chart kept: only one that
+  // another symbol or interval replaced gives its paints back here
+  const kept = useRef(surface)
+  useEffect(() => {
+    if (kept.current !== surface) kept.current.dispose()
+    kept.current = surface
+    surface.start()
+    return () => surface.stop()
+  }, [surface])
+  useEffect(() => {
+    if (size.h) engine.setLegend(legendFits(size.w - clear.left - clear.right, size.h - clear.top - clear.bottom) ? 'always' : 'crosshair')
+  }, [engine, size, clear])
 
   // drawings: kept per symbol, saved as they are made
   const drawings = useRef<ReturnType<typeof bindDrawings> | null>(null)
@@ -210,9 +191,9 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
 
   // bars: cache first, then the server's snapshot and stream
   const key = candleKey(symbol.streamerSymbol, iv.period, false)
-  // a chart that turns compact, or no longer is, stays where it is
+  // a chart that gets narrow, or wide, stays where it is
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const view = useMemo(() => chartView(engine, key, compact ? 90 : 140), [engine, key])
+  const view = useMemo(() => chartView(engine, key, size.w > 600 ? 140 : 90), [engine, key])
   useEffect(() => {
     view.open()
     const bars = cachedBars(key)
@@ -269,7 +250,10 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
 
   useEffect(() => {
     on.current = {
-      onStateChange: () => keepLook(symbol.symbol, engine),
+      onStateChange: () => {
+        keepLook(symbol.symbol, engine)
+        setSeriesType(engine.getState().seriesType)
+      },
       onDrawingsChange: () => drawings.current?.save(),
       onSelectionChange: (id) => setSelected(drawing(id)),
       onDrawingDoubleClick: editNote,
@@ -295,87 +279,27 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     }
   }, [engine, tool])
 
-  const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures), [engine]))
+  const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures, undefined, { edge: 16, onPlotDoubleTap: toggleFull }), [engine]))
   useQuoteSubs([symbol.streamerSymbol])
 
-  function setInterval(id: IntervalId) {
-    haptic.select()
-    keepInterval(symbol.symbol, id)
-    setIv(id)
-  }
-
-  const tools = (
-    <>
-      <button type="button" className="iconBtn" onClick={() => setSheet('type')} aria-label="Series type">
-        TYPE
-      </button>
-      <button type="button" className="iconBtn" onClick={() => setSheet('ind')} aria-label="Indicators">
-        IND
-      </button>
-      <button type="button" className={tool ? 'iconBtn accent' : 'iconBtn'} onClick={() => (tool ? setTool(null) : setSheet('draw'))} aria-label="Drawing tools">
-        {tool ? 'DONE' : 'DRAW'}
-      </button>
-    </>
-  )
-  const intervals = INTERVALS.map((i) => (
-    <button key={i.id} type="button" className={i.id === interval ? 'chip chipOn' : 'chip'} onClick={() => setInterval(i.id)} data-testid={`interval-${i.id}`}>
-      {i.id}
-    </button>
-  ))
+  const toggleTool = () => (tool ? setTool(null) : setSheet('draw'))
+  useEffect(() => {
+    if (!shown) return
+    const mine: ChartControls = {
+      seriesType,
+      seriesTypes: SERIES_TYPES.map((id) => ({ id, label: SERIES_LABEL[id] })),
+      setSeriesType: (type) => engine.setSeriesType(type),
+      drawing: !!tool,
+      openIndicators: () => setSheet('ind'),
+      draw: toggleTool
+    }
+    chartHere.set(mine)
+    return () => chartHere.set((c) => (c === mine ? null : c))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, engine, seriesType, tool])
 
   return (
-    <div ref={panel} className="panel grow" data-testid={testID}>
-      <div className="col" style={{ flex: 'none', minHeight: Math.max(up, corner?.height ?? 0), backgroundColor: 'var(--panel)', ...beside(space?.tl, right) }}>
-        <div className="paneHead" style={{ gap: 6 }}>
-          <button
-            type="button"
-            className="row"
-            style={{ gap: 8, background: 'transparent', border: 0, padding: 0, minHeight: 38, overflow: 'hidden', flex: '0 1 auto' }}
-            onClick={() => setSheet('symbol')}
-            aria-label="Change symbol"
-          >
-            <span className="sym" style={{ fontSize: pt(15) }} data-testid="chart-symbol">
-              {title}
-            </span>
-            <Last inst={symbol} room={titleRoom(width, text, fit)} />
-          </button>
-          {fit.intervals === 'title' ? (
-            <UI.Scroll axis="x" style={{ flex: 1, minWidth: 0 }}>
-              <div className="row" style={{ gap: 4, padding: '0 6px', minHeight: 38 }}>{intervals}</div>
-            </UI.Scroll>
-          ) : (
-            <span className="grow" />
-          )}
-          <div className="row" style={{ flex: 'none' }}>
-            {fit.intervals === 'button' ? (
-              <button type="button" className="iconBtn accent" onClick={() => setSheet('interval')} aria-label={`Interval ${interval}`} data-testid="chart-interval">
-                {interval}
-              </button>
-            ) : null}
-            {fit.tools === 'title' ? tools : null}
-            <button
-              type="button"
-              className="iconBtn"
-              aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
-              data-testid="chart-fullscreen"
-              onClick={() => ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))}
-            >
-              <svg width={15} height={15} viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
-                <path d={fullscreen ? 'M2 2l11 11M13 2L2 13' : 'M9 2h4v4M13 2L8.7 6.3M6 13H2V9M2 13l4.3-4.3'} />
-              </svg>
-            </button>
-          </div>
-        </div>
-        {fit.intervals === 'row' ? (
-          <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
-            <div className="row bar" style={{ gap: 4, padding: fit.tools === 'row' ? '3px 4px' : '6px 8px' }}>
-              {fit.tools === 'row' ? tools : null}
-              {intervals}
-            </div>
-          </UI.Scroll>
-        ) : null}
-        {statsUp ? <QuoteStats inst={symbol} /> : null}
-      </div>
+    <div className="col grow" style={{ overflow: 'hidden' }} data-testid={testID}>
       <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <div ref={gestures} data-testid="chart-plot" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, touchAction: 'none' }}>
           {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
@@ -383,19 +307,19 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
           ) : null}
         </div>
         {refused ? (
-          <OnChart testID="drawing-refused">
+          <OnChart clear={clear} testID="drawing-refused">
             <span className="bannerErr" style={{ flex: 1 }}>{refused}</span>
             <button type="button" className="iconBtn" onClick={() => setRefused(null)} aria-label="Dismiss">
               ✕
             </button>
           </OnChart>
         ) : tool ? (
-          <OnChart>
+          <OnChart clear={clear}>
             <span className="accent">{TOOL_LABEL[tool]}</span>
             <span>Tap the points on the chart</span>
           </OnChart>
         ) : selected ? (
-          <OnChart testID="drawing-selected">
+          <OnChart clear={clear} testID="drawing-selected">
             <span className="accent">{TOOL_LABEL[selected.type]}</span>
             {selected.type === 'text' ? (
               <button type="button" className="iconBtn" onClick={() => editNote(selected.id)} data-testid="note-edit">
@@ -417,15 +341,6 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
           </OnChart>
         ) : null}
       </div>
-      {space ? (
-        // the axes stay clear of a housing at the bottom, and of the home indicator
-        <div className="col" style={{ flex: 'none', minHeight: Math.max(down, space.bottom), paddingBottom: down && !statsUp ? space.bottom : 0, boxSizing: 'border-box', backgroundColor: 'var(--panel)', ...beside(space.bl, space.br) }}>
-          {down && !statsUp ? <QuoteStats inst={symbol} /> : null}
-        </div>
-      ) : compact && fit.stats ? (
-        <QuoteStats inst={symbol} />
-      ) : null}
-
       <PickSheet
         open={!!which}
         title="Which order?"
@@ -434,26 +349,6 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
         onPick={(id) => {
           setWhich(null)
           if (which) dragged(id, which.price)
-        }}
-      />
-      <PickSheet
-        open={sheet === 'interval'}
-        title="Interval"
-        onClose={() => setSheet(null)}
-        options={INTERVALS.map((i) => ({ id: i.id, label: i.id, on: i.id === interval }))}
-        onPick={(id) => {
-          setInterval(id as IntervalId)
-          setSheet(null)
-        }}
-      />
-      <PickSheet
-        open={sheet === 'type'}
-        title="Series type"
-        onClose={() => setSheet(null)}
-        options={SERIES_TYPES.map((t) => ({ id: t, label: SERIES_LABEL[t], on: engine.getState().seriesType === t }))}
-        onPick={(t) => {
-          engine.setSeriesType(t as SeriesType)
-          setSheet(null)
         }}
       />
       <IndicatorSheet open={sheet === 'ind'} engine={engine} onClose={() => setSheet(null)} />
@@ -496,41 +391,16 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
           onClose={() => setNote(null)}
         />
       ) : null}
-      <SymbolSearch open={sheet === 'symbol'} mode="select" onClose={() => setSheet(null)} />
     </div>
   )
 }
 
 /** Words and actions in the plot's top corner: a line, or more where the pane is too narrow for one. */
-function OnChart({ children, testID }: { children: ReactNode; testID?: string }) {
+function OnChart({ clear, children, testID }: { clear: Insets; children: ReactNode; testID?: string }) {
   return (
-    <div className="banner" data-testid={testID} style={{ position: 'absolute', left: 8, top: 8, maxWidth: 'calc(100% - 72px)', flexWrap: 'wrap', minHeight: 36, boxSizing: 'border-box', padding: '4px 10px', borderRadius: 3, border: '1px solid var(--line)' }}>
+    <div className="banner" data-testid={testID} style={{ position: 'absolute', left: clear.left + 8, top: clear.top + 8, maxWidth: `calc(100% - ${72 + clear.left + clear.right}px)`, flexWrap: 'wrap', minHeight: 36, boxSizing: 'border-box', padding: '4px 10px', borderRadius: 3, border: '1px solid var(--line)' }}>
       {children}
     </div>
-  )
-}
-
-function Last({ inst, room }: { inst: Instrument; room: number }) {
-  const q = useQuote(inst.streamerSymbol)
-  const fresh = useFresh(inst.streamerSymbol)
-  const ch = dayChange(q)
-  // the places keep their width while the numbers tick
-  const { last, change, percent } = quoteSlots(q)
-  const text = barText(useTextScale())
-  const show = changeFits(room - (fresh ? 0 : 42), nameOf(inst.symbol, inst.instrumentType), last.widest, change.widest, percent.widest)
-  return (
-    <span className="row" style={{ gap: 6, whiteSpace: 'nowrap', flex: 'none' }}>
-      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: pt(14), minWidth: slotWidth(last, 14 * text) }}>
-        {last.text}
-      </span>
-      {show === 'none' ? null : (
-        <span className={`row ${fresh ? dir(dayChange(q)) : 'stale'}`} style={{ gap: 5, fontSize: pt(12), fontWeight: 600 }}>
-          {show === 'all' ? <span style={{ minWidth: slotWidth(change, 12 * text) }}>{change.text}</span> : null}
-          <span style={{ minWidth: slotWidth(percent, 12 * text) }}>{percent.text}</span>
-        </span>
-      )}
-      {!fresh ? <span className="lbl stale">stale</span> : null}
-    </span>
   )
 }
 

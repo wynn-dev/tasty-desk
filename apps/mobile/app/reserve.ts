@@ -10,9 +10,9 @@ import { auditing, layoutOverride } from '../lib/testing'
 export const windowShape = createStore<LayoutInput | null>(null)
 
 /** Needs a UI.ReservedRegions.Provider around the window (App does that). */
-export function useWindowShape(forced?: LayoutInput): LayoutInput {
+export function useWindowShape(): LayoutInput {
   const override = useStore(layoutOverride)
-  const force = forced ?? (TEST_HOOKS ? (override ?? undefined) : undefined)
+  const force = TEST_HOOKS ? (override ?? undefined) : undefined
   const win = useWindowSize()
   const { horizontal } = useSizeClass()
   const status = useHinge()?.status

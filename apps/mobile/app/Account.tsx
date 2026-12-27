@@ -24,7 +24,7 @@ import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/
 import { groupPositions, headingOf, totals, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
 import { daySlot, moneySlot } from '../lib/slots'
-import { selectSymbol } from '../lib/state'
+import { selectSymbol, ui, type PortfolioPart } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
@@ -410,27 +410,9 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   )
 }
 
-/** Which account the app shows and trades. Only for logins with more than one. */
-export function AccountPicker() {
-  const a = useStore(account)
-  const all = a?.accounts ?? []
-  if (all.length < 2) return null
-  return (
-    <div className="row picker" role="radiogroup" aria-label="Account" data-testid="account-picker">
-      {all.map((x) => {
-        const on = x.accountNumber === a?.accountNumber
-        return (
-          <button key={x.accountNumber} type="button" role="radio" aria-checked={on} className={on ? 'chip chipOn' : 'chip'} data-testid={`account-${tail(x.accountNumber)}`} onClick={() => selectAccount(x.accountNumber)}>
-            {x.nickname || 'Account'} {tail(x.accountNumber)}
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
 export function AccountScreen() {
-  const [tab, setTab] = useState<'positions' | 'orders'>('positions')
+  const tab = useStore(ui, (s) => s.portfolio)
+  const setTab = (portfolio: PortfolioPart) => ui.set((s) => ({ ...s, portfolio }))
   const a = useStore(account)
   const working = useOrders().working.length
   const deviceId = useStore(conn, (c) => c.device?.id)
@@ -438,13 +420,12 @@ export function AccountScreen() {
   const unresolved = useUnanswered().length > 0 || open
   return (
     <div className="panel grow">
-      <AccountPicker />
       <div className="paneHead">
         <button type="button" role="tab" aria-selected={tab === 'positions'} className={tab === 'positions' ? 'chip chipOn' : 'chip'} data-testid="tab-positions" onClick={() => setTab('positions')}>
-          POSITIONS · {a?.positions.length ?? 0}
+          Positions {a?.positions.length ?? 0}
         </button>
         <button type="button" role="tab" aria-selected={tab === 'orders'} className={tab === 'orders' ? 'chip chipOn' : 'chip'} onClick={() => setTab('orders')} data-testid="tab-orders">
-          ORDERS · {working}
+          Orders {working}
           {unresolved ? ' !' : ''}
         </button>
         <span className="grow" />

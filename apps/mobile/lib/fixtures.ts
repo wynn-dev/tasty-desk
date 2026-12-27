@@ -10,7 +10,8 @@ import { lock, lockNow } from './lock'
 import { newTicket } from './orders'
 import { stored, writeJson } from './persist'
 import { sent } from './sent'
-import { settings, ui, type CompactTab, type SideTab, type VolViewId } from './state'
+import { closeTicket, knownTab, openTicket, type Tab } from './nav'
+import { settings, ui, type VolViewId } from './state'
 import { auditing, DUO_POSES, layoutOverride, noCanvas } from './testing'
 import { forcedText } from './textScale'
 import { emptyDraft, stageLeg } from './ticket'
@@ -21,6 +22,14 @@ const wait = (pred: () => boolean, ms: number) =>
     const tick = () => (pred() ? resolve(true) : Date.now() - t0 > ms ? resolve(false) : setTimeout(tick, 50))
     tick()
   })
+
+/** A tab by its name, or what stands on one: positions, orders, or the ticket over it. */
+function show(what: string) {
+  if (what === 'ticket') openTicket()
+  else closeTicket()
+  const part = what === 'orders' || what === 'positions' ? what : undefined
+  ui.set((s) => ({ ...s, tab: part ? 'portfolio' : what === 'ticket' ? s.tab : knownTab(what) satisfies Tab, portfolio: part ?? s.portfolio, chartFullscreen: false }))
+}
 
 export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (!TEST_HOOKS) return
@@ -34,7 +43,8 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     // `fresh=1`: as if the app had just been installed
     setNewInstall(p.get('fresh') === '1')
     newTicket(emptyDraft())
-    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, contract: undefined, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
+    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, contract: undefined, tab: 'lists', portfolio: 'positions', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
+    closeTicket()
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))
     layoutOverride.set(null)
     forcedText.set(null)
@@ -54,12 +64,10 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   const text = p.get('text')
   if (text) forcedText.set(Number(text) || null)
   const tab = p.get('tab')
-  if (tab) ui.set((s) => ({ ...s, tab: tab as CompactTab, chartFullscreen: false }))
-  if (p.get('full') === '1') ui.set((s) => ({ ...s, tab: 'chart', side: 'ticket', chartFullscreen: true }))
+  if (tab) show(tab)
+  if (p.get('full') === '1') ui.set((s) => ({ ...s, tab: 'chart', chartFullscreen: true }))
   const sym = p.get('symbol')
   if (sym) ui.set((s) => ({ ...s, symbol: { symbol: sym, instrumentType: 'Equity', streamerSymbol: sym }, contract: undefined }))
-  const side = p.get('side')
-  if (side) ui.set((s) => ({ ...s, side: side as SideTab, chartFullscreen: false }))
   const vol = p.get('vol')
   if (vol) ui.set((s) => ({ ...s, chainMode: vol === '0' ? 'chain' : 'vol', volView: vol === '0' ? s.volView : (vol as VolViewId) }))
   if (p.get('later') === '1') writeJson('td.tradekey.later', Date.now())

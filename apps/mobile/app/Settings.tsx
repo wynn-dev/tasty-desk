@@ -14,15 +14,6 @@ import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { ActButton } from './ActButton'
 import { EnvTag, Seg } from './bits'
-import { TallSheet } from './SheetBody'
-
-export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return (
-    <TallSheet open={open} title="Settings" share={0.95} onClose={onClose}>
-      <Settings />
-    </TallSheet>
-  )
-}
 
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (

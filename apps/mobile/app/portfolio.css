@@ -1,0 +1,43 @@
+/* The account, its positions and orders. */
+.kv {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.kv-v {
+  font-size: calc(13px * var(--fs));
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.posRow {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 5px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: calc(13px * var(--fs));
+  text-align: left;
+}
+.posGroup {
+  min-height: 36px;
+  background-color: var(--panel-2);
+}
+.posName {
+  font-size: calc(12.5px * var(--fs));
+  font-weight: 600;
+}
+.posLine {
+  --row: calc(14px * var(--fs));
+  font-size: calc(10.5px * var(--fs));
+}
+.picker {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel);
+}

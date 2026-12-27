@@ -1,0 +1,199 @@
+/* The Options tab: the chain, its expirations and the volatility views. */
+/* the price, in place of a heading, while its line is out of view */
+.thPrice {
+  color: var(--accent);
+  font-size: calc(10.5px * var(--fs));
+  font-weight: 700;
+  letter-spacing: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.thPrice.stale {
+  color: var(--stale);
+}
+.chainRow {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+}
+.chainCell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 5px;
+  font-size: calc(12.5px * var(--fs));
+  background-color: transparent;
+  border: 0;
+  color: var(--text);
+}
+.chainStrike {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--panel-2);
+  font-weight: 700;
+  color: var(--text-strong);
+  font-size: calc(12.5px * var(--fs));
+}
+.itm {
+  background-color: var(--itm);
+}
+.atmLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background-color: var(--accent);
+}
+.sigmaLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--line-strong);
+}
+.sigmaShared {
+  background-color: transparent;
+}
+.sigmaTag {
+  font-size: calc(9.5px * var(--fs));
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 2px;
+  color: var(--text);
+  background-color: var(--panel-2);
+}
+.chainMark {
+  font-size: calc(9px * var(--fs));
+  font-weight: 700;
+}
+.chainOrder {
+  border: 1px solid;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+.exp {
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background-color: var(--panel-2);
+  color: var(--text);
+  white-space: nowrap;
+}
+.expOn {
+  border-color: var(--accent);
+  background-color: var(--accent-dim);
+}
+.expDate {
+  font-size: calc(12.5px * var(--fs));
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.expOn .expDate {
+  color: var(--accent);
+}
+.expKind {
+  font-size: calc(9px * var(--fs));
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.expMark {
+  font-size: calc(9px * var(--fs));
+  font-weight: 700;
+  line-height: calc(12px * var(--fs));
+  width: calc(13px * var(--fs));
+  text-align: center;
+  border-radius: 2px;
+  background-color: var(--text);
+  color: var(--panel);
+}
+.expLine {
+  font-size: calc(10.5px * var(--fs));
+  color: var(--muted);
+}
+.expMove {
+  color: var(--text);
+}
+.statK {
+  font-size: calc(9px * var(--fs));
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.statK.accent {
+  color: var(--accent);
+}
+.statV {
+  font-size: calc(12px * var(--fs));
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.statDim,
+.expQuiet {
+  color: var(--faint);
+}
+.volRead {
+  flex: none;
+  min-height: calc(30px * var(--fs));
+  gap: 10px;
+  padding: 0 10px;
+  font-size: calc(12px * var(--fs));
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.volNote {
+  flex: none;
+  min-height: calc(24px * var(--fs));
+  padding: 0 10px;
+  font-size: calc(11px * var(--fs));
+  color: var(--accent);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.volHint {
+  position: absolute;
+  left: 10px;
+  top: 7px;
+  font-size: calc(10px * var(--fs));
+  color: var(--muted);
+  pointer-events: none;
+}
+.volKey {
+  flex: none;
+  min-height: calc(24px * var(--fs));
+  gap: 14px;
+  padding: 0 10px;
+  font-size: calc(10px * var(--fs));
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.staged {
+  background-color: var(--accent-dim);
+  color: var(--accent);
+}
+
+.stagedLine {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

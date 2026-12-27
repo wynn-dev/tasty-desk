@@ -14,5 +14,10 @@ const contrast = (a: string, b: string) => (Math.max(light(a), light(b)) + 0.05)
 it('white on the buy and sell buttons, and the ink on amber, reach 4.5:1 in both themes', () => {
   expect(all('buy').length).toBeGreaterThan(0)
   for (const c of [...all('buy'), ...all('sell')]) expect(contrast('#ffffff', c), c).toBeGreaterThanOrEqual(4.5)
-  all('accent').forEach((c, i) => expect(contrast(all('accent-ink')[i] ?? all('accent-ink')[0], c), c).toBeGreaterThanOrEqual(4.5))
+  expect(all('accent-fill').length).toBeGreaterThan(0)
+  for (const c of all('accent-fill')) for (const ink of all('accent-ink')) expect(contrast(ink, c), c).toBeGreaterThanOrEqual(4.5)
+  // and amber words on the ground of either
+  const grounds = all('bg')
+  expect(all('accent')).toHaveLength(grounds.length)
+  all('accent').forEach((c, i) => expect(contrast(grounds[i], c), c).toBeGreaterThanOrEqual(4.5))
 })

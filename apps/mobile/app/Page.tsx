@@ -1,0 +1,53 @@
+// A screen of the system's navigation: the app's colours and type, what the
+// system's bars cover of it, and whether it is the one that is up.
+import './styles'
+import { useIsFocused, useSafeAreaInsets } from 'one'
+import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react'
+import type { Insets } from '../lib/layout'
+import { createStore, useStore } from '../lib/store'
+import { layoutOverride } from '../lib/testing'
+import { useDark } from './theme'
+import { ScreenShown } from './visible'
+
+const NONE: Insets = { top: 0, right: 0, bottom: 0, left: 0 }
+
+/** What the system's bars cover of the screen that is up: for what floats over every tab. */
+export const barInsets = createStore<Insets>(NONE)
+
+const Clear = createContext<Insets>(NONE)
+/** What the system's bars cover of the pane this stands in. Only content that runs beneath them needs it (Desk's `under`). */
+export const usePaneInsets = () => useContext(Clear)
+
+/** `insets`: what covers the page. */
+export function Page({ children, testID }: { children: (insets: Insets) => ReactNode; testID?: string }) {
+  const bars = useSafeAreaInsets()
+  const forced = useStore(layoutOverride, (s) => s?.insets)
+  const shown = useIsFocused()
+  const insets = useMemo<Insets>(
+    () => ({
+      top: Math.max(bars.top, forced?.top ?? 0),
+      right: Math.max(bars.right, forced?.right ?? 0),
+      bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
+      left: Math.max(bars.left, forced?.left ?? 0)
+    }),
+    [bars.top, bars.right, bars.bottom, bars.left, forced]
+  )
+  useLayoutEffect(() => {
+    if (shown) barInsets.set(insets)
+  }, [shown, insets])
+  return (
+    <div className={useDark() ? 'td' : 'td td-light'} data-testid={testID}>
+      <ScreenShown.Provider value={shown}>{children(insets)}</ScreenShown.Provider>
+    </div>
+  )
+}
+
+/** Room for `children` in `insets`. `under`: they run beneath the bars and ask usePaneInsets themselves. */
+export function Pane({ insets, under, children }: { insets: Insets; under?: boolean; children: ReactNode }) {
+  const pad = under ? null : { paddingTop: insets.top, paddingRight: insets.right, paddingBottom: insets.bottom, paddingLeft: insets.left }
+  return (
+    <div className="col grow" style={{ boxSizing: 'border-box', ...pad }}>
+      <Clear.Provider value={insets}>{children}</Clear.Provider>
+    </div>
+  )
+}

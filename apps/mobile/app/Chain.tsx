@@ -15,7 +15,8 @@ import { haptic } from '../lib/haptics'
 import { STRATEGIES, atmIndex, buildStrategy, riskMarketOf } from '../lib/options'
 import { useFresh } from '../lib/quotes'
 import { aside, stagedBar, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
-import { multiLeg, settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
+import { openTicket } from '../lib/nav'
+import { multiLeg, settings, ticket, ui, type ChainMode, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
 import type { TicketDraft } from '../lib/ticket'
@@ -44,7 +45,7 @@ function underlyingOf(i: Instrument): Instrument {
   return { symbol, instrumentType: i.instrumentType === 'Future Option' ? 'Future' : 'Equity', streamerSymbol: symbol }
 }
 
-export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?: () => void; testID?: string }) {
+export function Chain({ testID = 'chain' }: { testID?: string }) {
   const box = useRef<HTMLDivElement | null>(null)
   const { w: width, h: height } = useSize(box)
   const symbol = useStore(ui, (s) => s.symbol)
@@ -85,12 +86,12 @@ export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?:
           : null
   return (
     <div ref={box} className="panel grow" data-testid={testID}>
-      {status || !chain ? <Empty>{status}</Empty> : width > 0 ? <Loaded key={und.symbol} und={und} chain={chain} width={width} height={height} mode={mode} onTrade={onTrade} /> : null}
+      {status || !chain ? <Empty>{status}</Empty> : width > 0 ? <Loaded key={und.symbol} und={und} chain={chain} width={width} height={height} mode={mode} /> : null}
     </div>
   )
 }
 
-function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument; chain: OptionChain; width: number; height: number; mode: ChainMode; onTrade?: () => void }) {
+function Loaded({ und, chain, width, height, mode }: { und: Instrument; chain: OptionChain; width: number; height: number; mode: ChainMode }) {
   const multi = useStore(multiLeg)
   const [picker, setPicker] = useState(false)
   const [away, setAway] = useState<PriceAway>(null)
@@ -291,7 +292,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
           <ColumnPicker open={picker} onOpenChange={setPicker} shown={fit.side.map((c) => c.id)} />
         </>
       )}
-      <Staged draft={draft} width={width} height={head.staged} slim={!head.strip} onTrade={onTrade} />
+      <Staged draft={draft} width={width} height={head.staged} slim={!head.strip} />
     </>
   )
 }
@@ -326,11 +327,11 @@ function Fold({ label, width, open, onPress, testID }: { label: string; width: n
 
 const isOptionLeg = (l: TicketDraft['legs'][number]) => isOption(l.instrument.instrumentType)
 
-function Staged({ draft, onTrade, ...bar }: { draft: TicketDraft; width: number; height: number; slim: boolean; onTrade?: () => void }) {
+function Staged({ draft, ...bar }: { draft: TicketDraft; width: number; height: number; slim: boolean }) {
   const [risk, setRisk] = useState(false)
   return (
     <>
-      <StagedBar draft={draft} {...bar} onRisk={() => setRisk(true)} onTrade={onTrade} />
+      <StagedBar draft={draft} {...bar} onRisk={() => setRisk(true)} />
       <TallSheet open={risk} title="Risk" share={0.7} onClose={() => setRisk(false)} closeID="risk-close">
         <LiveRisk draft={draft} />
       </TallSheet>
@@ -348,7 +349,7 @@ function LiveRisk({ draft }: { draft: TicketDraft }) {
 }
 
 /** What is staged, by its own underlying and dates whatever symbol is followed. A fixed height, so its coming moves nothing but the last strikes. */
-function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: TicketDraft; width: number; height: number; slim: boolean; onRisk: () => void; onTrade?: () => void }) {
+function StagedBar({ draft, width, height, slim, onRisk }: { draft: TicketDraft; width: number; height: number; slim: boolean; onRisk: () => void }) {
   useStore(ticket)
   const isNew = waiting(useStore(aside), draft) !== undefined
   const n = useNetPrices(draft)
@@ -360,8 +361,7 @@ function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: Tic
   const pad = tight ? { padding: '0 5px' } : undefined
   const toTicket = () => {
     haptic.tap()
-    if (onTrade) onTrade()
-    else ui.set((s) => ({ ...s, tab: 'trade', side: 'ticket' as SideTab }))
+    openTicket()
   }
   return (
     <div className="row bar" style={{ flex: 'none', height, boxSizing: 'border-box', padding: '0 10px', gap: tight ? 6 : 8, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel-2)' }} data-testid="staged-bar">

@@ -2,7 +2,8 @@
 // same symbol, tab, staged order and chart (the shells swap; this does not).
 import { DEFAULT_CHAIN_COLUMNS, type ChainColumnId } from '@tasty-desk/core/options'
 import type { Instrument } from '@tasty-desk/core/types'
-import { DESK_SPLIT, type DeskSplit } from './layout'
+import { PANES, type PaneSizes } from './layout'
+import { knownTab, type Tab } from './nav'
 import { readJson, writeJson } from './persist'
 import { createStore } from './store'
 import { emptyDraft, type TicketDraft } from './ticket'
@@ -30,38 +31,40 @@ const DEFAULTS: Settings = { lockOnOpen: true, lockAfterMinutes: 5, appearance: 
 export const settings = createStore<Settings>({ ...DEFAULTS, ...readJson<Partial<Settings>>('td.settings') })
 settings.subscribe(() => writeJson('td.settings', settings.get()))
 
-export type CompactTab = 'watch' | 'chart' | 'chain' | 'trade' | 'account'
 /** the chain screen: strikes, or the volatility views */
 export type ChainMode = 'chain' | 'vol'
 export type VolViewId = 'smile' | 'term' | 'skew' | 'heatmap' | 'surface'
-export type SideTab = 'ticket' | 'chain' | 'positions' | 'orders'
+export type PortfolioPart = 'positions' | 'orders'
 
 export interface UiState {
   /** the symbol every panel follows */
   symbol: Instrument
   /** the option of it that was tapped: what an empty ticket offers to trade. Its `streamerSymbol` is empty until the server has said it. */
   contract?: Instrument
-  tab: CompactTab
-  side: SideTab
+  /** the tab that is up: the router follows it, and it the router (routes/(tabs)/_layout.tsx) */
+  tab: Tab
+  portfolio: PortfolioPart
   chainMode: ChainMode
   volView: VolViewId
-  /** where the desk's panes were dragged to */
-  desk: DeskSplit
+  /** where the panes beside a chart were dragged to */
+  panes: PaneSizes
   chartFullscreen: boolean
   watchlist: string
 }
 
 const SPY: Instrument = { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }
 
+const saved = readJson<Partial<UiState>>('td.ui')
+
 export const ui = createStore<UiState>({
   symbol: SPY,
-  tab: 'watch',
-  side: 'ticket',
+  portfolio: 'positions',
   chainMode: 'chain',
   volView: 'smile',
-  desk: DESK_SPLIT,
   watchlist: 'Main',
-  ...readJson<Partial<UiState>>('td.ui'),
+  ...saved,
+  tab: knownTab(saved?.tab),
+  panes: { ...PANES, ...saved?.panes },
   // a contract is for the moment it was tapped
   contract: undefined,
   // never restore into a full-screen chart
@@ -76,7 +79,7 @@ ui.subscribe(() => {
   }, 400)
 })
 
-export function selectSymbol(symbol: Instrument, tab?: CompactTab) {
+export function selectSymbol(symbol: Instrument, tab?: Tab) {
   ui.set((s) => ({ ...s, symbol, contract: undefined, tab: tab ?? s.tab }))
 }
 

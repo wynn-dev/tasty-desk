@@ -27,39 +27,39 @@ export interface GridPalette {
 }
 
 export const DARK: GridPalette = {
-  panel: '#121212',
-  panel2: '#1a1a1a',
-  line: '#262626',
-  text: '#e6e6e6',
-  strong: '#ffffff',
-  muted: '#8c8c8c',
-  faint: '#5a5a5a',
-  accent: '#e0a336',
-  accentDim: 'rgba(224,163,54,0.14)',
+  panel: '#0b0b0c',
+  panel2: '#161617',
+  line: '#1c1c1e',
+  text: '#f2f2f2',
+  strong: '#f2f2f2',
+  muted: '#9a9a9e',
+  faint: '#66666b',
+  accent: '#e8a93a',
+  accentDim: 'rgba(232,169,58,0.13)',
   up: '#26b67c',
   down: '#f0444f',
   upFlash: 'rgba(38,182,124,0.15)',
   downFlash: 'rgba(240,68,79,0.15)',
   itm: 'rgba(255,255,255,0.035)',
-  stale: '#6f6f6f'
+  stale: '#7c7c80'
 }
 
 export const LIGHT: GridPalette = {
   panel: '#ffffff',
-  panel2: '#f6f6f4',
-  line: '#e2e2df',
-  text: '#1c1c1c',
-  strong: '#000000',
-  muted: '#6b6b6b',
-  faint: '#a0a0a0',
-  accent: '#b97c12',
-  accentDim: 'rgba(185,124,18,0.12)',
-  up: '#12865a',
-  down: '#d02c38',
-  upFlash: 'rgba(18,134,90,0.16)',
-  downFlash: 'rgba(208,44,56,0.16)',
+  panel2: '#f2f2f1',
+  line: '#ececea',
+  text: '#111111',
+  strong: '#111111',
+  muted: '#66666a',
+  faint: '#9a9a9e',
+  accent: '#8f5e07',
+  accentDim: 'rgba(232,169,58,0.2)',
+  up: '#0f7f54',
+  down: '#cc2834',
+  upFlash: 'rgba(15,127,84,0.16)',
+  downFlash: 'rgba(204,40,52,0.16)',
   itm: 'rgba(0,0,0,0.035)',
-  stale: '#9a9a9a'
+  stale: '#88888c'
 }
 
 const colorOf = (c: string) => color(c)

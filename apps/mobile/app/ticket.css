@@ -1,0 +1,36 @@
+/* The ticket, the review and what sends. */
+.sendBtn {
+  /* a sheet longer than its room would squeeze it to this height, under its own words */
+  flex: none;
+  min-height: 62px;
+  padding: 8px 14px;
+  border-radius: 31px;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: calc(15px * var(--fs));
+  text-align: center;
+}
+.sendBuy {
+  background-color: var(--buy);
+}
+.sendSell {
+  background-color: var(--sell);
+}
+.sendChange {
+  background-color: var(--accent-fill);
+  color: var(--accent-ink);
+}
+.sendOff {
+  background-color: var(--panel-3);
+  color: var(--muted);
+}
+.sendSub {
+  font-size: calc(12px * var(--fs));
+  font-weight: 600;
+}

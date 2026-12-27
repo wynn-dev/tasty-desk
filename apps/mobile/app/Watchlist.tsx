@@ -11,7 +11,8 @@ import { haptic } from '../lib/haptics'
 import { listsLocked, moveSymbol, removeSymbol } from '../lib/lists'
 import { optionTerms } from '../lib/options'
 import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, useQuoteBook, freshTick } from '../lib/quotes'
-import { selectSymbol, ui, type CompactTab } from '../lib/state'
+import type { Tab } from '../lib/nav'
+import { selectSymbol, ui } from '../lib/state'
 import { sheetWidth } from '../lib/layout'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -36,7 +37,7 @@ import { barText, pt, useTextScale } from '../lib/textScale'
 
 const FLASH_MS = 350
 
-export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: boolean; openTab?: CompactTab; testID?: string }) {
+export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: boolean; openTab?: Tab; testID?: string }) {
   const lists = useStore(watchlists)
   const current = useStore(ui, (s) => s.watchlist)
   const selected = useStore(ui, (s) => s.symbol.symbol)

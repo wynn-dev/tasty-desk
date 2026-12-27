@@ -1,6 +1,6 @@
-// Which shell to show for a window, and where its panes may draw: pure, so
+// How a window is divided, and where its panes may draw: pure, so
 // every pose is unit tested. Measured on the iOS 27.2 simulator, iPhone Duo:
-//   closed        466x678 compact      housing 84x174 top right               -> compact (tab bar)
+//   closed        466x678 compact      housing 84x174 top right               -> compact
 //   closed, sideways  678x466          housing 84x82 top left or bottom right -> compact
 //   open flat     951x669 regular      housing 84x124 top right               -> desk (3 panes)
 //   flat, upright 669x951 regular      clock and housing 144x82 top right     -> desk (2 panes)
@@ -8,6 +8,7 @@
 //   tabletop      669x951              a 40 pt fold at y 455.5..495.5, clock and housing 144x82 -> split
 // An iPhone's status bar comes as an occlusion too, as wide as the window: it
 // is a top edge, not a corner. iPad is regular -> desk.
+import type { Tab } from './nav'
 
 export interface Rect {
   x: number
@@ -131,22 +132,8 @@ export function spaceIn(w: Window, pane: Rect = { x: 0, y: 0, width: w.width, he
 /** How tall a pane's top must be so what is under it is clear of the corners. */
 export const cornerHeight = (s: Space) => Math.max(s.tl?.height ?? 0, s.tr?.height ?? 0)
 
-/** The width left between the corners. */
-export const besideCorners = (width: number, s: Space) => width - s.left - s.right - (s.tl?.width ?? 0) - (s.tr?.width ?? 0)
-
 /** How high the notices get in `height`: at least one with the button that closes it. */
 export const noticesMost = (height: number) => Math.max(56, Math.floor(height / 3))
-
-/**
- * The room of the notices that stand across `pane` from `y` down. At the sides
- * they keep clear of a housing deeper than the bar above them, which would
- * cover the button that closes one. However many there are, they take a third
- * of the height (`most`) and scroll, so the screen under them stays in use.
- */
-export function noticeRoom(w: Window, pane: Rect, y: number): { left: number; right: number; most: number } {
-  const s = spaceIn(w, { ...pane, y, height: pane.y + pane.height - y })
-  return { left: s.tl?.width ?? 0, right: s.tr?.width ?? 0, most: noticesMost(pane.y + pane.height - y) }
-}
 
 /**
  * A page that scrolls as one column (pairing, the trade key). Half open it
@@ -167,107 +154,84 @@ export function pageIn(w: LayoutInput) {
   }
 }
 
-// ------------------------------------------------------------------ desk
+// ------------------------------------------------------------------ panes
 
-export const BAR = 42
-
-/**
- * The desk's top bar. Where the housing is about two rows deep the bar takes
- * both, so the panes under it start on one clear line; a deeper one reaches
- * into the pane below, whose own top goes round it.
- */
-export function deskBar(s: Space): { height: number; rows: 1 | 2 } {
-  const h = cornerHeight(s)
-  return h > BAR && h <= 2 * BAR ? { height: Math.max(h, 2 * BAR - 4), rows: 2 } : { height: BAR, rows: 1 }
-}
-
-export const SASH = 11
-/** The least a pane can be and still show its rows whole. */
-export const PANE_MIN = { watch: 232, chart: 260, side: 300 }
-
-export interface DeskSplit {
-  /** three panes: the watchlist's end and the chart's end, as fractions of the width */
-  three: [number, number]
-  /** two panes: the chart's end */
-  two: number
-}
-
-export const DESK_SPLIT: DeskSplit = { three: [0.25, 0.64], two: 0.53 }
-
-export interface PaneWidths {
-  watch: number
+/** How wide the part beside the chart is on each tab, and how much of an upright window the chart takes: as dragged. */
+export interface PaneSizes {
   chart: number
-  side: number
+  /** the chart's own: the chain takes the rest */
+  options: number
+  lists: number
+  portfolio: number
+  search: number
+  /** upright: the chart's part of the height */
+  stacked: number
 }
+export const PANES: PaneSizes = { chart: 248, options: 430, lists: 392, portfolio: 480, search: 392, stacked: 0.55 }
+
+/** The least a pane can be and still show its rows whole, and the most a list needs. */
+const PANE = { list: 200, listMost: 480, chart: 260, chain: 300, low: 220 }
+export const SASH = 11
+/** The ticket beside a chart: a panel that floats clear of the window's edges and the tabs. */
+const TICKET = { width: 330, edge: 14, tabs: 4 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(Math.max(lo, hi), v))
 
-/** The panes' widths for a chosen split: each at least its minimum, and together with the sashes exactly the width. */
-export function deskWidths(width: number, columns: 2 | 3, split: DeskSplit): PaneWidths {
-  if (columns === 2) {
-    const room = width - SASH
-    const chart = clamp(Math.round(split.two * width - SASH / 2), PANE_MIN.chart, room - PANE_MIN.side)
-    return { watch: 0, chart, side: room - chart }
+export interface Panes {
+  chart?: Rect
+  /** the tab's own content */
+  own?: Rect
+  /** none: the ticket is a sheet here */
+  ticket?: Rect
+  /** the edge between the two that can be dragged */
+  sash?: { across: boolean; at: number }
+}
+
+type PaneWindow = Pick<LayoutInput, 'width' | 'height' | 'horizontal' | 'segments'>
+
+/**
+ * What a tab shows, and where, in window points. `insets`: what the system's
+ * bars cover of it. Compact: the chart, or the tab's own. Wide: both, side by
+ * side or upright one over the other. Half open: one on each side of the fold.
+ * A ticket takes the place of what is beside the chart; on Options, of the chart.
+ */
+export function panesIn(w: PaneWindow, tab: Tab, { ticket, full, sizes, insets }: { ticket: boolean; full: boolean; sizes: PaneSizes; insets: Insets }): Panes {
+  const all: Rect = { x: 0, y: 0, width: w.width, height: w.height }
+  const layout = chooseLayout(w)
+  if (layout.mode === 'split') return { chart: layout.first, ...(full ? null : ticket ? { ticket: layout.second } : { own: layout.second }) }
+  if (full) return { chart: all }
+  if (layout.mode === 'compact') return tab === 'chart' ? { chart: all } : { own: all }
+  if (layout.columns === 2) {
+    const at = Math.round(clamp(sizes.stacked * w.height, PANE.low, w.height - PANE.low))
+    return { chart: { ...all, height: at }, own: { ...all, y: at, height: w.height - at }, sash: { across: true, at } }
   }
-  const room = width - 2 * SASH
-  const watch = clamp(Math.round(split.three[0] * width - SASH / 2), PANE_MIN.watch, room - PANE_MIN.chart - PANE_MIN.side)
-  const chart = clamp(Math.round(split.three[1] * width - SASH / 2) - watch - SASH, PANE_MIN.chart, room - watch - PANE_MIN.side)
-  return { watch, chart, side: room - watch - chart }
+  if (ticket) {
+    const panel: Rect = { x: w.width - insets.right - TICKET.tabs - TICKET.width, y: TICKET.edge, width: TICKET.width, height: w.height - 2 * TICKET.edge }
+    return tab === 'options' ? { own: all, ticket: panel } : { chart: all, ticket: panel }
+  }
+  const room = w.width - insets.left - insets.right
+  const first = insets.left + Math.round(tab === 'options' ? clamp(sizes.options, PANE.chart, room - PANE.chain) : clamp(sizes[tab], PANE.list, Math.min(PANE.listMost, room - PANE.chart)))
+  const left: Rect = { ...all, width: first }
+  const right: Rect = { ...all, x: first, width: w.width - first }
+  return { ...(tab === 'options' ? { chart: left, own: right } : { own: left, chart: right }), sash: { across: false, at: first } }
 }
 
-/** A sash dragged by `dx` points from where it stood. The other sash stays, as far as the minimums let it. */
-export function dragSash(width: number, columns: 2 | 3, from: DeskSplit, sash: 'watch' | 'side', dx: number): DeskSplit {
-  const w = deskWidths(width, columns, from)
-  const end = (x: number) => (x + SASH / 2) / width
-  if (columns === 2) return { ...from, two: end(clamp(w.chart + dx, PANE_MIN.chart, width - SASH - PANE_MIN.side)) }
-  const chartEnd = w.watch + SASH + w.chart
-  if (sash === 'watch') return { ...from, three: [end(clamp(w.watch + dx, PANE_MIN.watch, chartEnd - SASH - PANE_MIN.chart)), end(chartEnd)] }
-  return { ...from, three: [end(w.watch), end(clamp(chartEnd + dx, w.watch + SASH + PANE_MIN.chart, width - SASH - PANE_MIN.side))] }
+/** What of a pane the system's bars, and a panel over it, cover. */
+export function clearIn(pane: Rect, w: Pick<LayoutInput, 'width' | 'height'>, insets: Insets, panel?: Rect): Insets {
+  const right = Math.min(w.width - insets.right, panel && panel.x > pane.x ? panel.x - TICKET.tabs : Infinity)
+  return {
+    top: Math.max(0, insets.top - pane.y),
+    left: Math.max(0, insets.left - pane.x),
+    right: Math.max(0, pane.x + pane.width - right),
+    bottom: Math.max(0, pane.y + pane.height - (w.height - insets.bottom))
+  }
 }
 
-// ------------------------------------------------------------------ compact
-
-/** a line of the header */
-const LINE = 40
-
-/** A window this low shares its header's lines: the panel under it needs the height. */
-const LOW = 520
-
-/**
- * The compact header's lines: status, symbol and account each on their own;
- * symbol and account together where they fit or the window is low; and all in
- * one where a low window's housing does not take two anyway.
- */
-export function headerLines(width: number, height: number, s: Space, text: number): 1 | 2 | 3 {
-  const free = besideCorners(width, s)
-  const low = height < LOW
-  if (low && cornerHeight(s) <= BAR && free >= 700 * text) return 1
-  return low || free >= 540 * text ? 2 : 3
-}
-
-/**
- * How tall each line of the compact header is: the same on every tab, so the
- * account and Settings stay where they are. On the chart the last line of a
- * header as deep as the housing is the chart's own title: `corner` is what it
- * stands beside.
- */
-export function headerRows(s: Space, lines: 1 | 2 | 3, chart: boolean): { row: number; corner?: Size } {
-  const deep = cornerHeight(s)
-  const row = Math.max(LINE, Math.floor((deep - 1) / lines))
-  const rest = deep - 2 * row
-  return chart && lines === 3 && s.tr && !s.tl && rest > 0 ? { row, corner: { width: s.tr.width, height: rest } } : { row }
-}
-
-// ------------------------------------------------------------------ tabs
-
-/** a capital of a side tab at 100%, and the room around a label */
-const TAB_CHAR = 8
-const TAB_PAD = 11
-
-/** The side tabs' text scale: the reader's, or as much of it as shows every tab whole. */
-export function tabText(room: number, labels: readonly string[], text: number): number {
-  const most = (room - labels.length * TAB_PAD) / (labels.join('').length * TAB_CHAR)
-  return Math.max(0.8, Math.min(text, Math.floor(most * 100) / 100))
+/** An edge dragged to `at`, as the tab keeps it. */
+export function dragPane(w: PaneWindow, tab: Tab, sizes: PaneSizes, at: number): PaneSizes {
+  const across = chooseLayout(w)
+  if (across.mode === 'desk' && across.columns === 2) return { ...sizes, stacked: clamp(at, PANE.low, w.height - PANE.low) / w.height }
+  return { ...sizes, [tab]: tab === 'options' ? Math.max(PANE.chart, at) : clamp(at, PANE.list, PANE.listMost) }
 }
 
 // ------------------------------------------------------------------ sheets

@@ -32,7 +32,7 @@ export function openContract(p: Position, resolve: (symbol: string) => Promise<I
   const underlying: Instrument = { symbol: at.underlying, instrumentType: future ? 'Future' : 'Equity', streamerSymbol: at.underlying }
   const contract: Instrument = { symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? occToStreamer(p.symbol) ?? '', underlying: at.underlying, multiplier: p.multiplier }
   select(at.underlying, { expiry: at.expiry, strike: undefined, delta: undefined, open: { strike: at.strike, n: ++taps } })
-  ui.set((s) => ({ ...s, symbol: underlying, contract, tab: 'chain', side: 'chain', chainMode: 'chain' }))
+  ui.set((s) => ({ ...s, symbol: underlying, contract, tab: 'options', chainMode: 'chain' }))
   if (future)
     void resolve(at.underlying).then(
       (inst) => ui.set((s) => (s.symbol === underlying ? { ...s, symbol: inst } : s)),

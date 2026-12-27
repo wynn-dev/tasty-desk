@@ -6,12 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { Answers, useTold } from '../app/Answers'
-import { Shell } from '../app/Shell'
+import { Notices } from '../app/Notices'
 import { conn } from '../lib/conn'
 import { intents, putIntents } from '../lib/intents'
 import { noRecord } from '../lib/orders'
 import { sent } from '../lib/sent'
-import { DUO_POSES } from '../lib/testing'
 import { intentOf } from './intents'
 
 const { act, create } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-test-renderer')
@@ -28,12 +27,7 @@ vi.mock('../lib/quotes', () => ({ getQuote: () => undefined, isFresh: () => fals
 vi.mock('../lib/subs', () => ({ useQuoteSubs() {} }))
 // what the notices stand over
 vi.mock('../app/reserve', async () => ({ useWindowShape: (shape: unknown) => shape, windowShape: (await import('../lib/store')).createStore(null) }))
-vi.mock('../app/Account', () => ({ AccountLine: () => null, AccountPicker: () => null, AccountScreen: () => null, Orders: () => null, Positions: () => null }))
-vi.mock('../app/Chain', () => ({ Chain: () => null }))
-vi.mock('../app/ChartPanel', () => ({ ChartPanel: () => null }))
-vi.mock('../app/Settings', () => ({ SettingsSheet: () => null }))
-vi.mock('../app/Ticket', () => ({ Ticket: () => null }))
-vi.mock('../app/Watchlist', () => ({ Watchlist: () => null }))
+vi.mock('../app/Page', async () => ({ barInsets: (await import('../lib/store')).createStore({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 vi.mock('../lib/conn', async () => ({
   // as saved: this phone is paired and not connected yet
   conn: (await import('../lib/store')).createStore({ pairing: { serverId: 'home' }, state: 'connecting', device: { id: 'dev_1', permissions: [] }, status: { env: 'production' }, features: [] }),
@@ -104,10 +98,10 @@ it.each<[string, Partial<OrderIntent>, string]>([
 })
 
 it('two of them are counted above, as the second can be out of view', async () => {
-  await act(async () => void (screen = create(createElement(Shell, { force: DUO_POSES.closed }))))
+  await act(async () => void (screen = create(createElement(Notices, { most: 226 }))))
   expect([all('answer').length, all('notices-count').length]).toEqual([1, 0])
   await act(async () => sent.set([...SENT, { ...SENT[0], id: 'i2' }] as never))
-  expect([all('answer').length, all('notices-count').map(text)]).toEqual([2, ['2 NOTICES']])
+  expect([all('answer').length, all('notices-count').map(text)]).toEqual([2, ['2 notices']])
 })
 
 it('shows nothing on a phone that was unpaired', async () => {

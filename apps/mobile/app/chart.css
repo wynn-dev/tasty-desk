@@ -1,0 +1,23 @@
+/* The chart's own parts and the quote's details. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  border-bottom: 1px solid var(--line);
+}
+.stat {
+  box-sizing: border-box;
+  padding: 5px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-top: 1px solid var(--line);
+}
+.statsRow {
+  grid-template-columns: repeat(8, auto);
+}
+.stat-v {
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--fs));
+  color: var(--text);
+  font-weight: 600;
+}

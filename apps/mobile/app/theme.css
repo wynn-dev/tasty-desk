@@ -1,53 +1,63 @@
-/* Tasty Desk visual language: neutral graphite, one amber accent, green/red for
-   direction only, square-ish corners, dense tabular numbers, uppercase micro-labels.
-   Tokens match the desktop (apps/desktop styles.css) and the chart theme. */
+/* Tasty Desk on iOS: neutral graphite, one amber accent, green and red for
+   direction only, tabular numbers. Glass belongs to what floats, and is the
+   system's. This file has the colours, the type and what several screens share;
+   app/styles.ts names each part's own file. */
+
 .td {
-  --bg: #0b0b0b;
-  --panel: #121212;
-  --panel-2: #1a1a1a;
-  --panel-3: #232323;
-  --line: #262626;
-  --line-strong: #383838;
-  --text: #e6e6e6;
-  --text-strong: #ffffff;
-  --muted: #8c8c8c;
-  --faint: #5a5a5a;
-  --accent: #e0a336;
-  --accent-ink: #111111;
+  /* every screen; what lies behind sheets and panels; fields where there is no glass */
+  --bg: #0b0b0c;
+  --panel: #0b0b0c;
+  --raised: #161617;
+  --panel-2: #161617;
+  --panel-3: #232325;
+  /* between rows there is room, not a line; a line only where a part ends */
+  --line: transparent;
+  --line-strong: rgba(242, 242, 242, 0.14);
+  --text: #f2f2f2;
+  --text-strong: #f2f2f2;
+  --muted: #9a9a9e;
+  /* ticks and marks, never words that matter */
+  --faint: #66666b;
+  /* words and lines; under words */
+  --accent: #e8a93a;
+  --accent-fill: #e8a93a;
+  --accent-ink: #120d02;
+  --accent-dim: rgba(232, 169, 58, 0.13);
+  /* fields and quiet buttons */
+  --quiet: rgba(242, 242, 242, 0.09);
   /* under white type: 4.5:1 and better */
   --buy: #147a50;
-  --sell: #c22f3a;
-  --accent-dim: rgba(224, 163, 54, 0.14);
+  --sell: #c23541;
   --up: #26b67c;
   --down: #f0444f;
   --up-flash: rgba(38, 182, 124, 0.2);
   --down-flash: rgba(240, 68, 79, 0.2);
   --itm: rgba(255, 255, 255, 0.035);
   --press: rgba(255, 255, 255, 0.06);
-  --stale: #6f6f6f;
+  --stale: #7c7c80;
   color-scheme: dark;
 }
 .td-light {
-  --bg: #f2f2f0;
+  --bg: #ffffff;
   --panel: #ffffff;
-  --panel-2: #f6f6f4;
-  --panel-3: #ebebe8;
-  --line: #e2e2df;
-  --line-strong: #cfcfcb;
-  --text: #1c1c1c;
-  --text-strong: #000000;
-  --muted: #6b6b6b;
-  --faint: #a0a0a0;
-  --accent: #b97c12;
-  --accent-ink: #111111;
-  --accent-dim: rgba(185, 124, 18, 0.12);
-  --up: #12865a;
-  --down: #d02c38;
-  --up-flash: rgba(18, 134, 90, 0.16);
-  --down-flash: rgba(208, 44, 56, 0.16);
+  --raised: #f2f2f1;
+  --panel-2: #f2f2f1;
+  --panel-3: #e8e8e6;
+  --line-strong: rgba(17, 17, 17, 0.14);
+  --text: #111111;
+  --text-strong: #111111;
+  --muted: #66666a;
+  --faint: #9a9a9e;
+  --accent: #8f5e07;
+  --accent-dim: rgba(232, 169, 58, 0.2);
+  --quiet: rgba(17, 17, 17, 0.07);
+  --up: #0f7f54;
+  --down: #cc2834;
+  --up-flash: rgba(15, 127, 84, 0.16);
+  --down-flash: rgba(204, 40, 52, 0.16);
   --itm: rgba(0, 0, 0, 0.035);
   --press: rgba(0, 0, 0, 0.05);
-  --stale: #9a9a9a;
+  --stale: #88888c;
   color-scheme: light;
 }
 
@@ -71,7 +81,6 @@
 }
 /* bars keep their height, so their text stops growing at 130% */
 .paneHead,
-.tabbar,
 .thead,
 .stats,
 .volRead,
@@ -83,11 +92,21 @@
 }
 
 /* ------------------------------------------------------------ type */
+/* a screen's title in the navigation bar, a section's, a field's label */
+.title {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
+.section-head {
+  font-size: calc(20px * var(--fs));
+  font-weight: 700;
+  color: var(--text-strong);
+}
 .lbl {
-  font-size: calc(10px * var(--fs));
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: calc(12px * var(--fs));
+  font-weight: 500;
   color: var(--muted);
 }
 .strong {
@@ -183,21 +202,6 @@
   gap: 14px;
   padding-left: 12px;
 }
-.strip {
-  flex: 0 1 auto;
-  column-gap: 10px;
-  padding: 0;
-  border: 0;
-  background-color: transparent;
-  font-size: calc(16px * var(--fs));
-}
-.strip .sym {
-  font-size: calc(16px * var(--fs));
-}
-.stripChg {
-  font-size: calc(13px * var(--fs));
-  font-weight: 600;
-}
 .paneHead {
   height: 38px;
   flex: none;
@@ -208,16 +212,6 @@
   padding: 0 10px;
   border-bottom: 1px solid var(--line);
   background-color: var(--panel);
-}
-.kv {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.kv-v {
-  font-size: calc(13px * var(--fs));
-  font-weight: 600;
-  color: var(--text-strong);
 }
 .kv-v.up,
 .stat-v.up {
@@ -232,99 +226,106 @@
   color: var(--stale);
 }
 .envTag {
-  font-size: calc(9.5px * var(--fs));
+  font-size: calc(11px * var(--fs));
   font-weight: 700;
-  letter-spacing: 0.1em;
-  padding: 2px 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
+  padding: 2px 6px;
+  border-radius: 6px;
   color: var(--muted);
-}
-.envLive {
-  border-color: var(--down);
-  color: var(--down);
+  background-color: var(--quiet);
 }
 .envSim {
-  border-color: var(--accent);
   color: var(--accent);
-}
-.dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 4px;
-  background-color: var(--faint);
-}
-.dotUp {
-  background-color: var(--up);
-}
-.dotWarn {
-  background-color: var(--accent);
-}
-.dotDown {
-  background-color: var(--down);
+  background-color: var(--accent-dim);
 }
 
-/* ------------------------------------------------------------ tab bar */
-.tabbar {
-  flex: none;
-  display: flex;
-  flex-direction: row;
-  border-top: 1px solid var(--line);
-  background-color: var(--panel);
+/* the app's type and colours on something of the system's: a bar, a title */
+.bare {
+  background-color: transparent;
+  box-sizing: border-box;
 }
-.tab {
+.ground {
+  background-color: var(--bg);
+}
+/* the bar above the tabs: the capsule and its height are the system's */
+.symbolBar {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 18px;
+}
+.barSymbol {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  background-color: transparent;
-  border: 0;
-  color: var(--muted);
-  font-size: calc(10px * var(--fs));
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.tabOn {
-  color: var(--accent);
-}
-.tabMark {
-  width: 18px;
-  height: 2px;
-  background-color: transparent;
-}
-.tabMarkOn {
-  background-color: var(--accent);
-}
-
-.sideTabs {
-  height: 41px;
-  flex: none;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
   display: flex;
   flex-direction: row;
-  align-items: stretch;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
 }
-.sideTab {
-  flex: 1 1 auto;
-  padding: 0 2px;
+.barSymbol .sym {
+  font-size: 16px;
+  font-weight: 700;
+}
+.barInterval,
+.barTrade,
+.barQuiet {
+  flex: none;
+  height: 36px;
+  border: 0;
+  border-radius: 18px;
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
-  background-color: transparent;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  color: var(--muted);
-  font-size: calc(10.5px * var(--fs));
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 600;
   white-space: nowrap;
 }
-.sideTabOn {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
+.barInterval {
+  width: 46px;
+  background-color: var(--quiet);
+  color: var(--text);
+}
+.barTrade {
+  width: 72px;
+  background-color: var(--accent-fill);
+  color: var(--accent-ink);
+}
+.barTrade:disabled {
+  opacity: 0.38;
+}
+.barQuiet {
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+/* what floats over the screens: the ticket beside a chart, and the notices */
+.ticketPanel {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 28px;
+  background-color: var(--raised);
+}
+.notices {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 22px;
+  background-color: var(--raised);
+}
+.notices .banner {
+  background-color: transparent;
 }
 
 /* ------------------------------------------------------------ segmented */
@@ -333,24 +334,24 @@
   flex-direction: row;
   flex-wrap: wrap;
   max-width: 100%;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
+  padding: 2px;
+  border-radius: 18px;
+  background-color: var(--quiet);
   overflow: hidden;
   flex: none;
 }
 .segB {
-  padding: 0 9px;
-  height: max(28px, calc(21px * var(--fs)));
+  padding: 0 12px;
+  height: max(32px, calc(24px * var(--fs)));
   display: flex;
   align-items: center;
   justify-content: center;
   background-color: transparent;
   border: 0;
-  border-right: 1px solid var(--line);
+  border-radius: 16px;
   color: var(--muted);
-  font-size: calc(11px * var(--fs));
+  font-size: calc(13px * var(--fs));
   font-weight: 600;
-  letter-spacing: 0.04em;
 }
 .segOn {
   background-color: var(--accent-dim);
@@ -359,37 +360,34 @@
 
 /* ------------------------------------------------------------ buttons */
 .btn {
-  min-height: max(36px, calc(26px * var(--fs)));
-  padding: 0 14px;
+  min-height: max(42px, calc(28px * var(--fs)));
+  padding: 0 16px;
   display: flex;
   flex-direction: row;
   align-items: center;
   justify-content: center;
   text-align: center;
   gap: 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  background-color: var(--panel-2);
+  border: 0;
+  border-radius: 24px;
+  background-color: var(--quiet);
   color: var(--text);
-  font-size: calc(13px * var(--fs));
+  font-size: calc(15px * var(--fs));
   font-weight: 600;
 }
 .btnSm {
-  min-height: max(28px, calc(22px * var(--fs)));
-  padding: 0 10px;
-  font-size: calc(11.5px * var(--fs));
+  min-height: max(34px, calc(24px * var(--fs)));
+  padding: 0 12px;
+  font-size: calc(13px * var(--fs));
 }
 .btnGhost {
   background-color: transparent;
-  border-color: transparent;
 }
 .btnPrimary {
-  background-color: var(--accent);
-  border-color: var(--accent);
+  background-color: var(--accent-fill);
   color: var(--accent-ink);
 }
 .btnDanger {
-  border-color: var(--down);
   color: var(--down);
 }
 .btn:disabled,
@@ -407,9 +405,8 @@
   background-color: transparent;
   border: 0;
   color: var(--muted);
-  font-size: calc(12px * var(--fs));
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: calc(13px * var(--fs));
+  font-weight: 600;
 }
 .iconBtn.accent {
   color: var(--accent);
@@ -418,49 +415,43 @@
   color: var(--down);
 }
 .chip {
-  min-height: max(28px, calc(21px * var(--fs)));
-  padding: 0 10px;
+  min-height: max(32px, calc(22px * var(--fs)));
+  padding: 0 12px;
   display: flex;
   align-items: center;
-  border-radius: 3px;
-  border: 1px solid var(--line);
-  background-color: var(--panel-2);
+  border: 0;
+  border-radius: 16px;
+  background-color: var(--quiet);
   color: var(--text);
-  font-size: calc(11.5px * var(--fs));
+  font-size: calc(13px * var(--fs));
   font-weight: 600;
   white-space: nowrap;
 }
 .chipOn {
-  border-color: var(--accent);
   color: var(--accent);
   background-color: var(--accent-dim);
 }
 /* chosen and on screen, and chosen but without room now */
 .chipFull {
-  border-color: var(--accent);
-  background-color: var(--accent);
+  background-color: var(--accent-fill);
   color: var(--accent-ink);
 }
 .chipWait {
-  border-color: var(--accent);
   color: var(--accent);
   background-color: transparent;
 }
 
 /* ------------------------------------------------------------ inputs */
 .input {
-  height: max(38px, calc(27px * var(--fs)));
-  padding: 0 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  background-color: var(--panel-2);
+  height: max(44px, calc(30px * var(--fs)));
+  padding: 0 12px;
+  border: 0;
+  border-radius: 16px;
+  background-color: var(--quiet);
   color: var(--text-strong);
   caret-color: var(--accent);
-  font-size: calc(15px * var(--fs));
+  font-size: calc(17px * var(--fs));
   font-variant-numeric: tabular-nums;
-}
-.input:focus {
-  border-color: var(--accent);
 }
 .field {
   display: flex;
@@ -481,24 +472,10 @@
   background-color: var(--panel);
 }
 .th {
-  font-size: calc(9.5px * var(--fs));
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--faint);
+  font-size: calc(11px * var(--fs));
+  font-weight: 500;
+  color: var(--muted);
   text-align: right;
-}
-/* the price, in place of a heading, while its line is out of view */
-.thPrice {
-  color: var(--accent);
-  font-size: calc(10.5px * var(--fs));
-  font-weight: 700;
-  letter-spacing: 0;
-  text-align: center;
-  white-space: nowrap;
-}
-.thPrice.stale {
-  color: var(--stale);
 }
 .tr {
   /* a row can be a button, which takes no size from around it */
@@ -537,187 +514,6 @@
 }
 .flashDown {
   background-color: var(--down-flash);
-}
-
-.posRow {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 42px;
-  padding: 5px 10px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  color: var(--text);
-  font-size: calc(13px * var(--fs));
-  text-align: left;
-}
-.posGroup {
-  min-height: 36px;
-  background-color: var(--panel-2);
-}
-.posName {
-  font-size: calc(12.5px * var(--fs));
-  font-weight: 600;
-}
-.posLine {
-  --row: calc(14px * var(--fs));
-  font-size: calc(10.5px * var(--fs));
-}
-.picker {
-  flex: none;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--line);
-  background-color: var(--panel);
-}
-
-/* ------------------------------------------------------------ chain */
-.chainRow {
-  display: flex;
-  flex-direction: row;
-  align-items: stretch;
-  border-bottom: 1px solid var(--line);
-}
-.chainCell {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0 5px;
-  font-size: calc(12.5px * var(--fs));
-  background-color: transparent;
-  border: 0;
-  color: var(--text);
-}
-.chainStrike {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: var(--panel-2);
-  font-weight: 700;
-  color: var(--text-strong);
-  font-size: calc(12.5px * var(--fs));
-}
-.itm {
-  background-color: var(--itm);
-}
-.atmLine {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background-color: var(--accent);
-}
-.sigmaLine {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 1px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: var(--line-strong);
-}
-.sigmaShared {
-  background-color: transparent;
-}
-.sigmaTag {
-  font-size: calc(9.5px * var(--fs));
-  font-weight: 600;
-  padding: 0 4px;
-  border-radius: 2px;
-  color: var(--text);
-  background-color: var(--panel-2);
-}
-.chainMark {
-  font-size: calc(9px * var(--fs));
-  font-weight: 700;
-}
-.chainOrder {
-  border: 1px solid;
-  border-radius: 2px;
-  padding: 0 2px;
-}
-.exp {
-  flex: none;
-  box-sizing: border-box;
-  padding: 0 7px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 1px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  background-color: var(--panel-2);
-  color: var(--text);
-  white-space: nowrap;
-}
-.expOn {
-  border-color: var(--accent);
-  background-color: var(--accent-dim);
-}
-.expDate {
-  font-size: calc(12.5px * var(--fs));
-  font-weight: 700;
-  color: var(--text-strong);
-}
-.expOn .expDate {
-  color: var(--accent);
-}
-.expKind {
-  font-size: calc(9px * var(--fs));
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-.expMark {
-  font-size: calc(9px * var(--fs));
-  font-weight: 700;
-  line-height: calc(12px * var(--fs));
-  width: calc(13px * var(--fs));
-  text-align: center;
-  border-radius: 2px;
-  background-color: var(--text);
-  color: var(--panel);
-}
-.expLine {
-  font-size: calc(10.5px * var(--fs));
-  color: var(--muted);
-}
-.expMove {
-  color: var(--text);
-}
-.statK {
-  font-size: calc(9px * var(--fs));
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.statK.accent {
-  color: var(--accent);
-}
-.statV {
-  font-size: calc(12px * var(--fs));
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-}
-.staged {
-  background-color: var(--accent-dim);
-  color: var(--accent);
-}
-
-.stagedLine {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.statDim,
-.expQuiet {
-  color: var(--faint);
 }
 
 /* ------------------------------------------------------------ banners, sections */
@@ -784,45 +580,24 @@
 .sheetBody {
   /* padding stays inside the sheet's width */
   box-sizing: border-box;
-  background-color: var(--panel);
+  background-color: var(--raised);
   color: var(--text);
   display: flex;
   flex-direction: column;
   font-variant-numeric: tabular-nums;
 }
-.stats {
-  display: grid;
-  grid-template-columns: repeat(4, auto);
-  border-bottom: 1px solid var(--line);
-}
-.stat {
-  box-sizing: border-box;
-  padding: 5px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  border-top: 1px solid var(--line);
-}
-.statsRow {
-  grid-template-columns: repeat(8, auto);
-}
-.stat-v {
-  white-space: nowrap;
-  font-size: calc(12.5px * var(--fs));
-  color: var(--text);
-  font-weight: 600;
-}
 
 /* ------------------------------------------------------------ sash, fold */
 .sash {
-  width: 11px;
-  flex: none;
+  position: absolute;
   display: flex;
-  flex-direction: row;
   justify-content: center;
   align-items: center;
-  background-color: var(--bg);
   touch-action: none;
+}
+.sashAcross .sashGrip {
+  width: 36px;
+  height: 4px;
 }
 .sashGrip {
   width: 3px;
@@ -832,10 +607,6 @@
 }
 .sashActive {
   background-color: var(--accent);
-}
-.fold {
-  flex: none;
-  background-color: var(--bg);
 }
 
 /* ------------------------------------------------------------ lock, pairing */
@@ -855,86 +626,11 @@
 .brandMark {
   font-size: calc(11px * var(--fs));
   font-weight: 700;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
   color: var(--muted);
 }
-.sendBtn {
-  /* a sheet longer than its room would squeeze it to this height, under its own words */
-  flex: none;
-  min-height: 54px;
-  padding: 8px 14px;
-  border-radius: 3px;
-  border: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  color: #ffffff;
-  font-weight: 700;
-  font-size: calc(13px * var(--fs));
-  letter-spacing: 0.02em;
-  text-align: center;
-}
-.sendBuy {
-  background-color: var(--buy);
-}
-.sendSell {
-  background-color: var(--sell);
-}
-.sendChange {
-  background-color: var(--accent);
-  color: var(--accent-ink);
-}
-.sendOff {
-  background-color: var(--panel-3);
-  color: var(--muted);
-}
-.sendSub {
-  font-size: calc(10px * var(--fs));
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-/* ------------------------------------------------------------ vol views */
-.volRead {
-  flex: none;
-  min-height: calc(30px * var(--fs));
-  gap: 10px;
-  padding: 0 10px;
-  font-size: calc(12px * var(--fs));
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.volNote {
-  flex: none;
-  min-height: calc(24px * var(--fs));
-  padding: 0 10px;
-  font-size: calc(11px * var(--fs));
-  color: var(--accent);
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.volHint {
-  position: absolute;
-  left: 10px;
-  top: 7px;
-  font-size: calc(10px * var(--fs));
-  color: var(--muted);
-  pointer-events: none;
-}
-.volKey {
-  flex: none;
-  min-height: calc(24px * var(--fs));
-  gap: 14px;
-  padding: 0 10px;
-  font-size: calc(10px * var(--fs));
-  color: var(--muted);
-  border-top: 1px solid var(--line);
-  white-space: nowrap;
-  overflow: hidden;
+/* what stands in a sheet or panel stands on its ground */
+.sheetBody,
+.ticketPanel {
+  --panel: var(--raised);
+  --panel-2: var(--panel-3);
 }

@@ -1,7 +1,7 @@
 // The order ticket model: what the user staged -> the exact OrderRequest the
 // server receives, and the words the send button shows. Pure; unit tested.
 import { isBuy, isEntry, orderRole, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
-import { filledNothing, fillPrice, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { filledNothing, fillPrice, orderStatusText, quantityText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { orderNow } from '@tasty-desk/core/changed'
 import { cancelHeadline, changeHeadline, describeChanged, describeIntent, describeRequest, describeSummary, doubtText, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
@@ -41,6 +41,8 @@ export interface TicketDraft {
   limit?: number
   /** nobody has set a price yet: `limit` is what the ticket offers, and follows the mid (lib/followSymbol.ts). It never reaches the server */
   offered?: true
+  /** filled in to close what was held then (`closingAll`): it may never open anything (`whyNotClosing`). It never reaches the server */
+  closes?: true
   stop?: number
   /** multi-leg limit orders: whether the net price is paid or received */
   priceEffect?: PriceEffect
@@ -156,6 +158,22 @@ export function validateDraft(d: TicketDraft, position: PositionLookup): string[
   return bracket ? validateBracket(bracket) : validateOrder(buildOrder(d, position))
 }
 
+/**
+ * Why an order that was filled in as a close is none any more, by what is held
+ * now. Whether an order opens or closes is only said at its review: without this
+ * one, the close of what is gone by then would open the same size the other way.
+ */
+export function whyNotClosing(d: TicketDraft, position: PositionLookup): string | undefined {
+  if (!d.closes) return undefined
+  const [{ instrument, side, ratio }] = d.legs
+  const held = position(instrument.symbol)
+  if (!held) return 'You no longer hold this'
+  const words = `You now hold ${quantityText(Math.abs(held))}`
+  if (held > 0 !== (side === 'sell')) return `${words} ${held < 0 ? 'short' : 'long'}`
+  const size = d.quantity * ratio
+  return Math.abs(held) < size ? `${words}, not ${quantityText(size)}` : undefined
+}
+
 /** The draft in words, while it is being edited. */
 export function describeOrder(d: TicketDraft, env: ShownEnv, position: PositionLookup): string {
   if (!d.legs.length) return 'NO ORDER'
@@ -189,12 +207,13 @@ function lowest(d: TicketDraft): TicketDraft {
 }
 
 /** Prices and exits belong to exactly these legs: other legs start without any, as a plain limit order at what is offered. */
-const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, offered: true, stop: undefined, priceEffect: undefined, bracket: undefined, refused: undefined })
+const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, offered: true, closes: undefined, stop: undefined, priceEffect: undefined, bracket: undefined, refused: undefined })
 
 /**
  * The order the other way for all of `held` (signed: negative for short) of this
- * instrument. It only brings a position down, so it has no exits. One that is on
- * that side already keeps its price and how long it stands.
+ * instrument. It only brings a position down, so it has no exits, and is never
+ * reviewed as anything else (`whyNotClosing`). One that is on that side already
+ * keeps its price and how long it stands.
  */
 export function closingAll(d: TicketDraft, instrument: Instrument, held: number): TicketDraft {
   const side = held < 0 ? 'buy' : 'sell'
@@ -204,7 +223,7 @@ export function closingAll(d: TicketDraft, instrument: Instrument, held: number)
   const same = d.legs.length === 1 && leg.instrument.symbol === instrument.symbol && leg.side === side
   const { limit, stop } = d.refused ?? {}
   const left = same ? { ...d, legs, bracket: undefined, refused: limit === undefined && stop === undefined ? undefined : { limit, stop } } : withLegs(d, legs)
-  return { ...left, quantity: Math.abs(held) }
+  return { ...left, quantity: Math.abs(held), closes: true }
 }
 
 /** The ticket of an order that was sent, with the terms that order has since a change of it. */

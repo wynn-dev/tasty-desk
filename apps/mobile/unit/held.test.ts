@@ -2,19 +2,21 @@
 // there, and that the button only fills in the order for it.
 import type { AccountSnapshot, Instrument, Order, OrderIntent, Position } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { applyAccounts, chooseAccount } from '../lib/data'
+import { applyAccounts, chooseAccount, markAccountsStale } from '../lib/data'
 import { accountFor } from '../lib/draftAccount'
 import { closeHeld, heldOf, type HeldFacts } from '../lib/held'
 import { intents, intentsListed } from '../lib/intents'
-import { ticketPhase } from '../lib/orders'
+import { editTicket, review, ticketPhase } from '../lib/orders'
+import { aside, startOrder, undoNewOrder } from '../lib/staging'
 import { ticket, ui } from '../lib/state'
-import { draftOf, emptyDraft, typeExit, typePrice, type TicketDraft } from '../lib/ticket'
+import { draftOf, emptyDraft, flipLeg, stageLeg, typeExit, typePrice, type TicketDraft } from '../lib/ticket'
 import { intentOf } from './intents'
 
-const at = vi.hoisted(() => ({ calls: [] as string[], quotes: {} as Record<string, { bid: number; ask: number }> }))
+const at = vi.hoisted(() => ({ calls: [] as string[], asked: [] as unknown[], quotes: {} as Record<string, { bid: number; ask: number }> }))
 vi.mock('../lib/conn', () => ({
-  call: async (method: string) => {
+  call: async (method: string, params: unknown) => {
     at.calls.push(method)
+    at.asked.push(params)
     return new Promise(() => {})
   },
   conn: { get: () => ({ status: { env: 'mock' }, features: [] }), subscribe: () => () => {} },
@@ -134,5 +136,130 @@ describe('Close in the ticket', () => {
     ticketPhase.set({ kind: 'sending', intent: intentOf({}) } as never)
     closeHeld()
     expect(ticket.get().legs).toEqual([])
+  })
+})
+
+describe('the review of what Close filled in', () => {
+  const FUT: Instrument = { symbol: '/ESH7', instrumentType: 'Future', streamerSymbol: '/ESH27:XCME', multiplier: 50, tickSize: 0.25 }
+  const holds = (quantity: number, i = CALL, x: Partial<Position> = {}) =>
+    applyAccounts([snap(quantity ? [held({ symbol: i.symbol, instrumentType: i.instrumentType, streamerSymbol: i.streamerSymbol, quantity, ...x })] : [])], 'SIM0001')
+  /** Close what is held of it, as the ticket's button does. */
+  const close = (quantity = -2, i = CALL) => {
+    holds(quantity, i)
+    ui.set((s) => ({ ...s, contract: i }))
+    ticket.set(emptyDraft())
+    closeHeld()
+    expect(ticket.get()).toMatchObject({ quantity: Math.abs(quantity), closes: true })
+  }
+  const refused = async (words: string | RegExp) => {
+    await review()
+    expect(ticketPhase.get()).toMatchObject({ kind: 'failed', messages: [typeof words === 'string' ? words : expect.stringMatching(words)] })
+    expect(at.calls).toEqual([])
+  }
+  const asks = (action: string, quantity: number) => {
+    void review()
+    expect(at.calls).toEqual(['orders.preview'])
+    expect(at.asked[0]).toMatchObject({ order: { legs: [{ action, quantity }] } })
+    // the mark is the phone's own
+    expect(at.asked[0]).not.toHaveProperty('order.closes')
+  }
+
+  beforeEach(() => {
+    at.calls = []
+    at.asked = []
+    at.quotes = Object.fromEntries([CALL, QQQ, FUT].map((i) => [i.streamerSymbol, { bid: 4, ask: 4.5 }]))
+    ticketPhase.set({ kind: 'editing' })
+    intents.set([])
+    intentsListed.set(true)
+    aside.set(null)
+    chooseAccount('SIM0001')
+    ui.set((s) => ({ ...s, symbol: QQQ, contract: CALL }))
+  })
+
+  describe.each<[string, Instrument, string, string]>([
+    ['an option', CALL, 'Buy to Close', 'Sell to Close'],
+    ['a stock', QQQ, 'Buy to Close', 'Sell to Close'],
+    ['a future', FUT, 'Buy', 'Sell']
+  ])('of %s', (_, i, buy, sell) => {
+    it('goes on while it is held short', () => {
+      close(-2, i)
+      asks(buy, 2)
+    })
+    it('or long', () => {
+      close(3, i)
+      asks(sell, 3)
+    })
+    it('stops once the position is gone, and never opens one', async () => {
+      close(-2, i)
+      holds(0)
+      await refused('You no longer hold this')
+      close(2, i)
+      holds(0)
+      await refused('You no longer hold this')
+    })
+    it('stops once less of it is held', async () => {
+      close(-2, i)
+      holds(-1, i)
+      await refused('You now hold 1, not 2')
+    })
+    it('stops once it is held the other way', async () => {
+      close(-2, i)
+      holds(3, i)
+      await refused('You now hold 3 long')
+      close(2, i)
+      holds(-3, i)
+      await refused('You now hold 3 short')
+    })
+    it('a future says to the server that it closes', () => {
+      close(-2, i)
+      void review()
+      expect((at.asked[0] as { closes?: boolean }).closes).toBe(i === FUT ? true : undefined)
+    })
+  })
+
+  it('stops while what is held is not known', async () => {
+    close()
+    markAccountsStale()
+    await refused(/^Still loading the account/)
+    holds(-2, CALL, { stale: true })
+    await refused(/not known yet/)
+  })
+  it('is for fewer of them too, but not for more, nor once they are gone', async () => {
+    close(-5)
+    editTicket((d) => ({ ...typePrice(d, 'limit', '4', 4), quantity: 2 }))
+    holds(-1)
+    await refused('You now hold 1, not 2')
+    holds(0)
+    await refused('You no longer hold this')
+    holds(-3)
+    asks('Buy to Close', 2)
+  })
+  it('stays a close while it waits behind another order', async () => {
+    close()
+    startOrder(QQQ, 'buy')
+    expect(ticket.get().closes).toBeUndefined()
+    undoNewOrder()
+    holds(0)
+    await refused('You no longer hold this')
+  })
+  it('can be done with what is held by then', async () => {
+    close()
+    holds(-1)
+    await refused('You now hold 1, not 2')
+    closeHeld()
+    asks('Buy to Close', 1)
+  })
+  it('is no close any more on the other side, or with another leg', () => {
+    close()
+    expect(flipLeg(ticket.get(), 0, 'buy').closes).toBe(true)
+    expect(flipLeg(ticket.get(), 0, 'sell').closes).toBeUndefined()
+    expect(stageLeg(ticket.get(), QQQ, 'buy', true).closes).toBeUndefined()
+    expect(stageLeg(ticket.get(), CALL, 'buy', false).closes).toBeUndefined()
+  })
+  it('an order somebody wrote opens as before', () => {
+    holds(0)
+    ticket.set(draft('buy', 2))
+    editTicket((d) => typePrice(d, 'limit', '4', 4))
+    asks('Buy to Open', 2)
   })
 })

@@ -17,7 +17,7 @@ import { replacements } from '@tasty-desk/core/replaced'
 import type { AgentApproval, ConnectionStatus, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer, signingClient, takeIntents } from './conn'
-import { account, accountLive, chooseAccount, everyOrder, ordersOf, positionQty } from './data'
+import { account, accountLive, chooseAccount, everyOrder, ordersOf, positionQty, positionStale } from './data'
 import { brackets, dropBracket, followBracket, judged, listedOf, recorded, saveBrackets } from './brackets'
 import { confirmTrade } from './device'
 import { accountFor, writeFor, wrote } from './draftAccount'
@@ -32,7 +32,7 @@ import { dropSent, isSent, noteNotSent, noteSent, noteTold, saveSent, sent, sent
 import { multiLeg, ticket } from './state'
 import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
 import { createStore } from './store'
-import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, standStill, validateDraft, type TicketDraft } from './ticket'
+import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, standStill, validateDraft, whyNotClosing, type TicketDraft } from './ticket'
 import { canSend, type Phase } from './ticketMachine'
 import { learnTick } from './ticks'
 
@@ -285,6 +285,12 @@ export async function review(): Promise<void> {
   if (!accountNumber || !accountLive.get()) return ticketFlow.fail(['Still loading the account from the server. Try again in a moment.'])
   const own = accountFor(d)
   if (own && own !== accountNumber) return ticketFlow.fail([`This order was written for account ${tail(own)}, and account ${tail(accountNumber)} is shown now. Choose the account it is for.`])
+  // the ticket's Close filled it in: it is that, or nothing
+  if (d.closes) {
+    if (positionStale(d.legs[0].instrument.symbol)) return ticketFlow.fail([SAY.updating])
+    const why = whyNotClosing(d, positionQty)
+    if (why) return ticketFlow.fail([why])
+  }
   // asked for as it stands, it is for this account from here on
   wrote(d)
   const params = paramsFor(d, accountNumber)

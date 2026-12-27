@@ -12,6 +12,7 @@ import { editTicket, review, ticketPhase } from '../lib/orders'
 import { atPrice, withMid } from '../lib/pricing'
 import { freshTick, quoteTick } from '../lib/quotes'
 import { startedDraft } from '../lib/startDraft'
+import { stageClose } from '../lib/staging'
 import { ticket, ui } from '../lib/state'
 import { draftOf, flipLeg, standStill, typeExit, typePrice } from '../lib/ticket'
 import { clearTicks, ticks } from '../lib/ticks'
@@ -182,4 +183,22 @@ describe('the offered price', () => {
       expect(limit()).toBe(Number((506 + i / 100).toFixed(2)))
     }
   })
+})
+
+it('a close stays one while the ticket is put away, goes along with the mid and is opened again', async () => {
+  const holds = (quantity: number) =>
+    applyAccounts([{ accountNumber: 'SIM0001', accounts: [{ accountNumber: 'SIM0001' }], positions: quantity ? [{ key: 'k', accountNumber: 'SIM0001', symbol: 'SPY', instrumentType: 'Equity', underlying: 'SPY', quantity }] : [], orders: [] } as unknown as AccountSnapshot], undefined)
+  holds(-2)
+  openTicket()
+  await vi.advanceTimersByTimeAsync(0)
+  stageClose(SPY, -2)
+  closeTicket()
+  await market('SPY', 505.4, 505.44)
+  openTicket()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ticket.get()).toMatchObject({ legs: [{ side: 'buy' }], quantity: 2, limit: 505.42, closes: true })
+  holds(0)
+  await review()
+  expect(ticketPhase.get()).toMatchObject({ kind: 'failed', messages: ['You no longer hold this'] })
+  expect(at.asked).toEqual([])
 })

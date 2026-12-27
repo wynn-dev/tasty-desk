@@ -18,14 +18,13 @@ import { clearIn, panesIn, PANES, sheetRoom } from '../lib/layout'
 import { lock, unlock } from '../lib/lock'
 import { LockWindow } from '../lib/lockWindow'
 import { answerApproval, approvalReview, approvalWords } from '../lib/orders'
-import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { plainWords, type ShownEnv } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { ActButton, usePress } from './ActButton'
 import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
-import { Warnings } from './IntentView'
+import { ApprovalDetails, useApprovalMarket } from './ApprovalDetails'
 import { SheetBody } from './SheetBody'
 import { windowShape } from './reserve'
 import { useVisible } from './visible'
@@ -81,6 +80,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   const known = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
   const [loaded, setLoaded] = useState<OrderIntent>()
   const intent = known ?? loaded
+  const market = useApprovalMarket(intent)
   const missing = !!a.intentId && !intent
   useEffect(() => {
     if (missing) approvalReview(a.intentId!).then(setLoaded, (e: Error) => setError(`Its warnings could not be loaded, so it cannot be approved here: ${e.message}`))
@@ -122,37 +122,29 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   // this to the native sheet, but its type does not list it.
   const hold = { interactiveDismissDisabled: !ready } as object
   const review = (
-    <div className="col scroll grow" style={{ padding: 16, gap: 12 }}>
-      <div className="row" style={{ gap: 8 }}>
-        <span className="accent" role="heading">Agent request</span>
+    <div className="col scroll grow" style={{ padding: '26px 18px 22px', gap: 12 }}>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap', flex: 'none' }}>
+        <span className="accent strong" role="heading" style={{ fontSize: pt(15) }}>Desk agent asks</span>
         <EnvTag env={ENVS[a.env] ?? 'unknown'} />
-        {a.accountNumber ? <span className="muted" style={{ fontSize: pt(12) }}>{tail(a.accountNumber)}</span> : null}
         <span className="grow" />
-        <span className="muted" style={{ fontSize: pt(12) }}>
-          {left}s
-        </span>
+        {more ? <span className="muted">1 of {more + 1}</span> : null}
+        <span className="muted" style={{ fontSize: pt(14) }}>{left}s left</span>
       </div>
       {offline || readOnly ? <span className="accent">{offline ? 'Offline' : 'Read only'}</span> : null}
       {cannot ? <CannotApprove id={a.id} why={cannot} /> : null}
-      <span className="strong" style={{ fontSize: pt(17) }}>
-        {plainWords(a.title)}
-      </span>
-      <div className="col" style={{ gap: 4 }}>
-        {a.lines.map((l, i) => (
-          <span key={i} className="mono">
-            {plainWords(l)}
-          </span>
-        ))}
-      </div>
-      {intent ? <Warnings intent={intent} /> : missing && !error ? <span className="muted">Loading its warnings…</span> : null}
-      {more ? <span className="muted">+{more} more waiting</span> : null}
-      {error ? <span className="down">{plainWords(error)}</span> : null}
-      <div className="row" style={{ gap: 10 }}>
-        <ActButton terms={terms} className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy || offline} onAct={() => void respond(false)} data-testid="approval-reject">
+      <ApprovalDetails a={a} intent={intent} market={market} />
+      {missing && !error ? (
+        <div className="col" role="status" aria-label="Loading warnings" style={{ flex: 'none', gap: 8 }}>
+          {[85, 57].map((w) => <div key={w} style={{ width: `${w}%`, height: pt(15), backgroundColor: 'var(--quiet)', borderRadius: 6 }} />)}
+        </div>
+      ) : null}
+      {error ? <span role="alert" className="down" style={{ fontSize: pt(15) }}>{plainWords(error)}</span> : null}
+      <div className="row" style={{ gap: 10, flex: 'none', flexWrap: 'wrap', marginTop: 'auto', alignItems: 'stretch' }}>
+        <ActButton terms={terms} className="btn" style={{ flex: `1 1 ${pt(74)}`, minHeight: 54, borderRadius: 42, padding: 8 }} disabled={busy || offline} onAct={() => void respond(false)} data-testid="approval-reject">
           Reject
         </ActButton>
-        <ActButton terms={terms} className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onAct={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
-          Approve · {biometry().name}
+        <ActButton terms={terms} className="btn btnPrimary" style={{ flex: `3 1 ${pt(185)}`, fontSize: pt(17), minHeight: 54, padding: 8, borderRadius: 42 }} disabled={busy || noApprove} onAct={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
+          Approve with {biometry().name}
         </ActButton>
       </div>
     </div>
@@ -160,10 +152,10 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   if (panel && shape) {
     const clear = clearIn(panel, shape, shape.insets)
     return (
-      <div className="ticketPanel" style={{ position: 'absolute', top: panel.y + clear.top, left: panel.x + clear.left,
+      <UI.Glass className="ticketPanel" style={{ backgroundColor: 'transparent', position: 'absolute', top: panel.y + clear.top, left: panel.x + clear.left,
         width: panel.width - clear.left - clear.right, height: panel.height - clear.top - clear.bottom }}>
-        <SheetBody sheet={sheet} tall testID="approval-panel">{review}</SheetBody>
-      </div>
+        <SheetBody sheet={sheet} tall style={{ backgroundColor: 'transparent' }} testID="approval-panel">{review}</SheetBody>
+      </UI.Glass>
     )
   }
   return (

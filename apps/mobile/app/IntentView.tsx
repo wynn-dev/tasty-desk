@@ -42,19 +42,19 @@ export function Summary({ intent: i }: { intent: OrderIntent }) {
   return (
     <div className="col" style={{ gap: i.operation === 'cancel' ? 8 : 3 }}>
       {i.summary.map((l, n) => (
-        <span key={n} className="mono" style={{ fontSize: pt(12) }}>
-          {plainWords(l)}
+        <span key={n} style={{ fontSize: pt(15), fontWeight: 500 }}>
+          {plainWords(l).replaceAll(' · ', ', ')}
         </span>
       ))}
     </div>
   )
 }
 
-export function Warnings({ intent }: { intent: OrderIntent }) {
+export function Warnings({ intent, shown }: { intent: OrderIntent; shown?: readonly string[] }) {
   return (
     <>
-      {intent.warnings.map((w, n) => (
-        <span key={n} className="accent" style={{ fontSize: pt(12) }}>
+      {intent.warnings.map((w, n) => shown?.includes(`Warning: ${w.message}`) ? null : (
+        <span key={n} className="accent" style={{ fontSize: pt(15) }}>
           {plainWords(w.message)}
         </span>
       ))}

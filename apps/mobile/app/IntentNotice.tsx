@@ -41,24 +41,24 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
     <div className="section" style={{ gap: 6 }} data-testid={testID}>
       <span className="lbl accent">
         {i.operation === 'cancel' ? 'Cancel' : i.operation === 'replace' ? 'Price change' : 'Order'}
-        {` · account ${tail(i.accountNumber)}`}
+        {`, account ${tail(i.accountNumber)}`}
       </span>
       <Summary intent={i} />
       <IntentOutcome intent={i} />
       {unknown && i.operation === 'cancel' && !again.length ? (
-        <span className="faint" style={{ fontSize: pt(11) }}>
+        <span className="muted" style={{ fontSize: pt(14) }}>
           If a check shows the order still working, another cancel can be reviewed here.
         </span>
       ) : null}
       {canHide && releases ? (
-        <span style={{ fontSize: pt(12) }}>{CHECK_FIRST}</span>
+        <span style={{ fontSize: pt(15) }}>{CHECK_FIRST}</span>
       ) : null}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {again.map((x) => (
           <button
             key={x.orderId ?? 'all'}
             type="button"
-            className="btn btnSm"
+            className="btn" style={{ minHeight: 44 }}
             disabled={busy || !tradeGate(c).canModify}
             onClick={() => openCancel({ accountNumber: i.accountNumber, orderId: x.orderId, after: i.id })}
             data-testid={`${testID}-again-${x.orderId ?? 'all'}`}
@@ -67,13 +67,13 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
           </button>
         ))}
         {unknown ? (
-          <button type="button" className="btn btnSm" disabled={busy} onClick={() => void act(recheck)} data-testid={`${testID}-check`}>
+          <button type="button" className="btn" style={{ minHeight: 44 }} disabled={busy} onClick={() => void act(recheck)} data-testid={`${testID}-check`}>
             Check now
           </button>
         ) : null}
         {canHide ? (
           // a button of its own for each, so that a tap never ends on the other one
-          <button key={releases ? 'dismiss' : 'hide'} type="button" className="btn btnSm" disabled={busy} onClick={() => void act(releases ? acknowledge : hide)} data-testid={`${testID}-hide`}>
+          <button key={releases ? 'dismiss' : 'hide'} type="button" className="btn" style={{ minHeight: 44 }} disabled={busy} onClick={() => void act(releases ? acknowledge : hide)} data-testid={`${testID}-hide`}>
             {releases ? 'I checked, dismiss' : 'Hide on this iPhone'}
           </button>
         ) : null}
@@ -84,11 +84,11 @@ export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testI
 }
 
 /** Sent before the app was closed or left this server, which has not said yet what became of it. This phone knows no more than when it went out. */
-export const sentWords = (a: SentAction) => `Order action · sent ${new Date(a.sentAt).toLocaleString()} · ${envLabel(a.env)}`
+export const sentWords = (a: SentAction) => `Order action, sent ${new Date(a.sentAt).toLocaleString()}, ${envLabel(a.env)}`
 export function UnansweredOutcome({ sent: a }: { sent: SentAction }) {
   const lost = useStore(noRecord, (l) => l.includes(a.id))
   return (
-    <span className={a.notSent ? 'down' : 'accent'} style={{ fontSize: pt(12.5), fontWeight: 600 }}>
+    <span className={a.notSent ? 'down' : 'accent'} style={{ fontSize: pt(15), fontWeight: 600 }}>
       {a.notSent ? `Never went out: ${plainWords(a.notSent)}` : lost ? NO_RECORD : 'Outcome unknown until the server answers. It is never resent.'}
     </span>
   )
@@ -100,7 +100,7 @@ export function UnansweredNotice({ sent: a }: { sent: SentAction }) {
       <span className="lbl accent">{sentWords(a)}</span>
       <UnansweredOutcome sent={a} />
       {lost ? (
-        <button type="button" className="btn btnSm" style={{ alignSelf: 'flex-start' }} onClick={() => letGo(a.id)} data-testid={`sent-${a.id}-hide`}>
+        <button type="button" className="btn" style={{ minHeight: 44, alignSelf: 'flex-start' }} onClick={() => letGo(a.id)} data-testid={`sent-${a.id}-hide`}>
           Hide on this iPhone
         </button>
       ) : null}

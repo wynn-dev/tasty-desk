@@ -28,20 +28,20 @@ export function CannotApprove({ id, why }: { id: string; why: string }) {
     }
   }
   return (
-    <div className="col" style={{ gap: 8, padding: 12, border: '1px solid var(--accent)', borderRadius: 3 }} data-testid="approval-cannot">
+    <div className="col" style={{ gap: 8, flex: 'none', fontSize: pt(15) }} data-testid="approval-cannot">
       <span className="strong accent">This iPhone cannot approve requests</span>
-      <span style={{ fontSize: pt(12.5) }}>{why}</span>
-      <span className="muted" style={{ fontSize: pt(12) }}>
-        Leave it to approve it on another device. Only Reject turns it down.
+      <span style={{ fontSize: pt(15) }}>{why}</span>
+      <span className="muted" style={{ fontSize: pt(14) }}>
+        Only Reject turns it down. You can leave it for another device.
       </span>
-      {error ? <span className="down" style={{ fontSize: pt(12) }}>{plainWords(error)}</span> : null}
+      {error ? <span className="down" style={{ fontSize: pt(14) }}>{plainWords(error)}</span> : null}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {setup && bio.available ? (
-          <button type="button" className="btn" disabled={busy} onClick={() => void turnOn()} data-testid="approval-setup">
+          <button type="button" className="btn" style={{ minHeight: 44 }} disabled={busy} onClick={() => void turnOn()} data-testid="approval-setup">
             Turn on the trade key
           </button>
         ) : null}
-        <button type="button" className="btn" disabled={busy} onClick={() => setAside(id)} data-testid="approval-leave">
+        <button type="button" className="btn" style={{ minHeight: 44 }} disabled={busy} onClick={() => setAside(id)} data-testid="approval-leave">
           Leave it waiting
         </button>
       </div>

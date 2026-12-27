@@ -13,10 +13,53 @@ struct WatchEntry: Codable, Equatable {
   let percent: String
   let fresh: Bool
   let loading: Bool
+  let start: Int
   let line: [Double]
+  let gaps: [Int]
+}
+
+// A vertical start fails before List decides whether to scroll. Only the
+// graph owns horizontal starts, leaving the rest of the row to swipe actions.
+private struct SparkDrag: UIGestureRecognizerRepresentable {
+  let width: CGFloat
+  let enabled: Bool
+  let set: (Double?) -> Void
+
+  final class Direction: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+      guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+      let v = pan.velocity(in: pan.view)
+      return abs(v.x) > 1.3 * abs(v.y)
+    }
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+      other is UIPanGestureRecognizer && !(other is UIScreenEdgePanGestureRecognizer)
+    }
+  }
+
+  func makeCoordinator(converter: CoordinateSpaceConverter) -> Direction { Direction() }
+  func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+    let pan = UIPanGestureRecognizer()
+    pan.isEnabled = enabled
+    pan.maximumNumberOfTouches = 1
+    pan.delegate = context.coordinator
+    return pan
+  }
+  func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+    pan.isEnabled = enabled
+  }
+  func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+    switch pan.state {
+    case .began, .changed: set(max(0, min(1, context.converter.localLocation.x / width)))
+    default: set(nil)
+    }
+  }
 }
 
 private struct QuoteRow: View, Equatable {
+  let minute: Int?
+  let editing: Bool
+  let scrub: (Int?) -> Void
   let row: WatchEntry
   let selected: Bool
   let scale: Double
@@ -24,16 +67,27 @@ private struct QuoteRow: View, Equatable {
   @State private var flash: Color?
 
   nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.row == rhs.row && lhs.selected == rhs.selected && lhs.scale == rhs.scale && lhs.dark == rhs.dark
+    lhs.minute == rhs.minute && lhs.editing == rhs.editing && lhs.row == rhs.row && lhs.selected == rhs.selected && lhs.scale == rhs.scale && lhs.dark == rhs.dark
   }
 
   private var muted: Color { dark ? Color(white: 0.62) : Color(white: 0.40) }
   private var up: Color { dark ? Color(red: 0.15, green: 0.71, blue: 0.49) : Color(red: 0.06, green: 0.5, blue: 0.33) }
   private var down: Color { dark ? Color(red: 0.94, green: 0.27, blue: 0.31) : Color(red: 0.8, green: 0.16, blue: 0.2) }
+  private var value: (price: String, points: String, percent: String) {
+    guard let minute else { return (row.price, row.points, row.percent) }
+    let i = minute - row.start
+    guard row.line.indices.contains(i), !row.gaps.contains(i) else { return ("–", "–", "–") }
+    let p = row.line[i]
+    let price = String(format: abs(p) < 1 && p != 0 ? "%.4f" : "%.2f", p)
+    guard let base = row.base, base > 0 else { return (price, "–", "–") }
+    func signed(_ n: Double) -> String { abs(n) < 0.005 ? "0.00" : String(format: "%+.2f", n) }
+    return (price, signed(p - base), signed((p - base) * 100 / base) + "%")
+  }
+
   private var direction: Color {
     guard row.fresh else { return muted }
-    if row.points.hasPrefix("-") || row.percent.hasPrefix("-") { return down }
-    if row.points.hasPrefix("+") || row.percent.hasPrefix("+") { return up }
+    if value.points.hasPrefix("-") || value.percent.hasPrefix("-") { return down }
+    if value.points.hasPrefix("+") || value.percent.hasPrefix("+") { return up }
     return muted
   }
 
@@ -52,28 +106,28 @@ private struct QuoteRow: View, Equatable {
           if !row.detail.isEmpty {
             Text(row.detail).font(.system(size: 13 * scale)).foregroundStyle(muted)
           } else if large {
-            sparkline.frame(width: min(112, width - right - 6), height: 15 * scale)
+            sparkline(width: max(0, min(112, width - right - 6)), height: 15 * scale)
           } else if wide {
-            Text(row.spread).font(.system(size: 13 * scale)).foregroundStyle(muted)
+            Text(minute == nil ? row.spread : " ").font(.system(size: 13 * scale)).foregroundStyle(muted)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         if !large && spark >= 44 {
-          sparkline.frame(width: spark, height: 30)
+          sparkline(width: spark, height: 44)
         }
         VStack(alignment: .trailing, spacing: 2) {
-          if row.loading {
+          if row.loading && minute == nil {
             placeholder.frame(width: 60 * scale, height: 13 * scale)
             placeholder.frame(width: 48 * scale, height: 10 * scale)
           } else {
-            Text(row.price).font(.system(size: 17 * scale, weight: .medium))
-              .foregroundStyle(row.fresh ? flash ?? .primary : muted)
+            Text(value.price).font(.system(size: 17 * scale, weight: .medium))
+              .foregroundStyle(row.fresh ? (minute == nil ? flash ?? .primary : .primary) : muted)
               .onChange(of: row.last) { before, after in
                 guard row.fresh, let before, let after else { return }
                 flash = after > before ? up : down
                 withAnimation(.easeOut(duration: 0.4)) { flash = nil }
               }
-            Text(wide && !large ? "\(row.points)  \(row.percent)" : row.percent)
+            Text(wide && !large ? "\(value.points)  \(value.percent)" : value.percent)
               .font(.system(size: 13 * scale, weight: .medium)).foregroundStyle(direction)
           }
         }
@@ -91,13 +145,26 @@ private struct QuoteRow: View, Equatable {
 
   private var placeholder: some View { Capsule().fill(.primary.opacity(0.08)) }
 
-  @ViewBuilder private var sparkline: some View {
+  private func sparkline(width: Double, height: Double) -> some View {
+    graph.frame(width: width, height: min(30, height))
+      .frame(height: height).contentShape(Rectangle())
+      .gesture(SparkDrag(width: width, enabled: !editing && width >= 44 && row.line.count > 1) { fraction in
+        scrub(fraction.map { row.start + Int(($0 * Double(row.line.count - 1)).rounded()) })
+      })
+  }
+
+  @ViewBuilder private var graph: some View {
     if row.line.count < 2 {
-      if row.loading { placeholder.frame(height: 8) } else { Text("–").foregroundStyle(muted) }
+      if row.loading && minute == nil { placeholder.frame(height: 8) } else { Text("–").foregroundStyle(muted) }
     } else {
       Canvas { context, size in
-        let lo = min(row.line.min()!, row.base ?? .infinity)
-        let hi = max(row.line.max()!, row.base ?? -.infinity)
+        let samples = row.line.indices.filter { !row.gaps.contains($0) }
+        guard !samples.isEmpty else { return }
+        var values = row.line
+        if let last = row.last, row.fresh { values[values.count - 1] = last }
+        let prices = samples.map { values[$0] }
+        let lo = min(prices.min()!, row.base ?? .infinity)
+        let hi = max(prices.max()!, row.base ?? -.infinity)
         func y(_ p: Double) -> Double { hi == lo ? size.height / 2 : 1 + (size.height - 2) * (hi - p) / (hi - lo) }
         if let base = row.base {
           var dotted = Path()
@@ -106,11 +173,19 @@ private struct QuoteRow: View, Equatable {
           context.stroke(dotted, with: .color(muted.opacity(0.5)), style: StrokeStyle(lineWidth: 0.7, dash: [1, 3]))
         }
         var path = Path()
-        for (i, p) in row.line.enumerated() {
+        for i in samples {
+          let p = values[i]
           let point = CGPoint(x: Double(i) * size.width / Double(row.line.count - 1), y: y(p))
-          if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+          if i == samples.first { path.move(to: point) } else { path.addLine(to: point) }
         }
         context.stroke(path, with: .color(direction), style: StrokeStyle(lineWidth: 1.35, lineJoin: .round))
+        if let minute, row.line.indices.contains(minute - row.start) {
+          let x = Double(minute - row.start) * size.width / Double(row.line.count - 1)
+          var cursor = Path()
+          cursor.move(to: CGPoint(x: x, y: 0))
+          cursor.addLine(to: CGPoint(x: x, y: size.height))
+          context.stroke(cursor, with: .color(.accentColor), lineWidth: 1.25)
+        }
       }
     }
   }
@@ -125,12 +200,25 @@ public struct WatchEditor: View {
   let scale: Double
   let editing: Bool
   let writable: Bool
+  let onStep: () -> Void
+  @State private var minute: Int? = nil
+  @State private var lastStep = 0.0
   let first: String
   let onScroll: (String) -> Void
   let onSelect: (String) -> Void
   let onShown: (String) -> Void
   let onReorder: (String, String, Bool) -> Void
   let onRemove: (String) -> Void
+
+  private func scrub(_ next: Int?) {
+    guard next != minute else { return }
+    minute = next
+    let now = ProcessInfo.processInfo.systemUptime
+    if next != nil, now - lastStep >= 0.04 {
+      lastStep = now
+      onStep()
+    }
+  }
 
   private func move(_ source: Int, to target: Int) {
     guard source != target, rows.indices.contains(source), rows.indices.contains(target) else { return }
@@ -149,7 +237,7 @@ public struct WatchEditor: View {
     List {
       ForEach(Array(rows.enumerated()), id: \.element.symbol) { index, row in
         Button { if !editing { onSelect(row.symbol) } } label: {
-          QuoteRow(row: row, selected: row.symbol == selected, scale: scale, dark: dark).equatable()
+          QuoteRow(minute: minute, editing: editing, scrub: scrub, row: row, selected: row.symbol == selected, scale: scale, dark: dark).equatable()
         }
         .buttonStyle(.plain)
         .onAppear { onShown(row.symbol) }
@@ -188,6 +276,16 @@ public struct WatchEditor: View {
       let index = Int(top / max(48, 53 * scale))
       if rows.indices.contains(index) { onScroll(rows[index].symbol) }
     }
+    .overlay(alignment: .top) {
+      if let minute {
+        Text(Date(timeIntervalSince1970: Double(minute) * 60), format: .dateTime.hour().minute())
+          .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+          .padding(.horizontal, 10).padding(.vertical, 4)
+          .foregroundStyle(.black).background(Color(red: 0.91, green: 0.66, blue: 0.23), in: Capsule())
+          .allowsHitTesting(false)
+      }
+    }
+    .onDisappear { minute = nil }
     .listStyle(.plain)
     .ignoresSafeArea(.container, edges: .horizontal)
     .scrollContentBackground(.hidden)

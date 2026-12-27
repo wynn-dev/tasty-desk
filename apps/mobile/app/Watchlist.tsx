@@ -152,7 +152,7 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
       last: q?.last ?? null, base: q?.prevClose ?? null,
       price: px(q?.last), points: signed(dayChange(q)), percent: pct(dayChangePct(q)),
       fresh: online && book.fresh(streamerSymbol), loading: online && !q,
-      line: sparkline(streamerSymbol) ?? []
+      ...(sparkline(streamerSymbol) ?? { start: 0, line: [], gaps: [] })
     }
   }), [items, online, book, history])
   return (
@@ -164,6 +164,7 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
       scale={useTextScale()}
       editing={editing}
       writable={!!onRemove}
+      onStep={haptic.select}
       first={bookmark && bookmark.listName === listName ? bookmark.first : ''}
       onScroll={first => {
         if (listName) writeJson('td.listTop', { listName, first })

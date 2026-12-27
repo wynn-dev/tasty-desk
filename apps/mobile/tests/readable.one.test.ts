@@ -1,6 +1,6 @@
 import { expect, test } from 'one/test'
 import { DUO_POSES } from '../lib/testing'
-import { exists, fixture, refixture, shows, until } from './support/app'
+import { exists, fixture, refixture, until } from './support/app'
 import { testServer } from './support/server'
 
 // Every pose at every text size, screen by screen: no text cut off, under the

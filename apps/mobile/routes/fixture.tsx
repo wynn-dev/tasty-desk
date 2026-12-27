@@ -3,7 +3,7 @@
 // stays as it was (routes/_layout.tsx). While a fixture is applied the route
 // has the screen to itself; once applied, the app opens on its tab.
 // Parameters: see lib/fixtures.ts.
-//   reset=1 (fresh=1: as a new install)  lock=0|1  lockin=<ms>  grid=text|canvas
+//   reset=1 (fresh=1: as a new install)  lock=0|1  lockin=<ms>  grid=text|canvas  appearance=dark|light
 //   biometry=<answers in turn, the last one stays: pass|fail (cancelled)|wrong (no match)|lockout>
 //   pose=closed|flat|book|tabletop|iphone|auto  pair=<link>  tradekey=1  later=1  tab=<tab>  leg=<option symbol, staged at 10>
 import '../app/boot'

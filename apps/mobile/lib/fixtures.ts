@@ -60,6 +60,8 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (bio) One.Storage.setItem(stored('td.test.biometry'), bio)
   const grid = p.get('grid')
   if (grid === 'text' || grid === 'canvas') settings.set((s) => ({ ...s, grid }))
+  const appearance = p.get('appearance')
+  if (appearance === 'dark' || appearance === 'light') settings.set((s) => ({ ...s, appearance }))
   const pose = p.get('pose')
   const fold = () => layoutOverride.set(pose === 'auto' ? null : ((DUO_POSES as Record<string, LayoutInput>)[pose!] ?? null))
   // `posein`: folds later, when what the test opened meanwhile is over the desk

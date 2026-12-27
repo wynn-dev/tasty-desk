@@ -5,7 +5,7 @@ import { replacements } from '@tasty-desk/core/replaced'
 import type { Order, Position } from '@tasty-desk/core/types'
 import { iOS } from 'one/ios'
 import * as UI from 'one/ui'
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react'
 import { alertsToShow, removeAlerts, seenAlert, useAlerts, useAlertsLocked } from '../lib/alerts'
 import { orderToShow } from '../lib/nav'
 import { brackets, lostOf } from '../lib/brackets'
@@ -37,6 +37,7 @@ import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
+import { useDark } from './theme'
 
 const value = (s: string) => s.replace(/—/g, '–').replace(/ · /g, ', ')
 const dollars = (v?: number) => value(money(v, 0))
@@ -71,7 +72,7 @@ function AccountHead({ positions, loading }: { positions: PositionView[]; loadin
   const who = a?.accounts.find((x) => x.accountNumber === a.accountNumber)
   const suffix = a?.accountNumber ? tail(a.accountNumber) : ''
   const powers = [['Option power', b?.derivativeBp], ['Stock power', b?.equityBp], ['Cash', b?.cash]] as const
-  const figures = [['Net liquidation', b?.netLiq], ...powers, ['Day trading power', b?.dayTradingBp], ['Maintenance requirement', b?.maintenanceReq], ['Maintenance excess', b?.maintenanceExcess], ['Pending cash', b?.pendingCash]] as const
+  const figures = [['Net\u00a0liquidation', b?.netLiq], ...powers, ['Day trading power', b?.dayTradingBp], ['Maintenance requirement', b?.maintenanceReq], ['Maintenance excess', b?.maintenanceExcess], ['Pending cash', b?.pendingCash]] as const
   if (loading) return <div className="col pfHead" style={{ gap: 12 }}><div className="pfPlaceholder" style={{ height: pt(36), width: '70%' }} /><div className="pfPlaceholder" style={{ height: pt(34) }} /></div>
   return (
     <>
@@ -324,11 +325,12 @@ const legs = (o: Order) => orderWords(o).replace(/\b(BUY|SELL)( OPEN| CLOSE)? (?
 const headline = (o: Order) => o.legs.length === 1 && !o.missingLegs?.length ? legs(o).replace(/^(Buy|Sell) (open|close) /, '$1 ') : legs(o)
 
 function Ring({ progress }: { progress?: number }) {
+  const tint = useDark() ? '#e8a93a' : '#8f5e07'
   return (
     <div className="pfRing" aria-hidden="true">
       {progress !== undefined ? (
         <iOS.Gauge value={progress} label="" style={{ width: 56, height: 56, position: 'absolute', top: -15, left: -15 }}
-          swiftStyle={{ gaugeStyle: 'accessoryCircularCapacity', tint: '#e8a93a', scaleEffectWithSAndAnchor: { s: 0.46, anchor: 'center' } }} />
+          swiftStyle={{ gaugeStyle: 'accessoryCircularCapacity', tint, scaleEffectWithSAndAnchor: { s: 0.46, anchor: 'center' } }} />
       ) : <div className="pfBlankRing" />}
     </div>
   )
@@ -345,6 +347,7 @@ function OrderFacts({ order: o, working }: { order: Order; working: readonly Ord
 }
 
 function PriceAlerts() {
+  const dark = useDark()
   const list = useAlerts()
   const locked = useAlertsLocked()
   const [failed, setFailed] = useState<string>()
@@ -373,7 +376,7 @@ function PriceAlerts() {
             seenAlert(a.id)
             selectSymbol(instrumentOf(a), 'chart')
           }}>
-            <iOS.Image systemName={a.reached ? 'bell.fill' : 'bell'} swiftStyle={{ width: 26, height: 26, foregroundStyle: locked ? '#888888' : '#e8a93a' }} />
+            <iOS.Image systemName={a.reached ? 'bell.fill' : 'bell'} swiftStyle={{ width: 26, height: 26, foregroundStyle: locked ? '#888888' : dark ? '#e8a93a' : '#8f5e07' }} />
             <div className="col grow">
               <span className={locked ? 'pfMain muted' : 'pfMain'}>{nameOf(a.symbol, a.instrumentType)} {exactPx(a.price)}</span>
               <span className="muted">{a.reached ? 'Reached ' + new Date(a.reached.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : a.side === 'above' ? 'Waiting for a rise' : 'Waiting for a fall'}</span>
@@ -386,7 +389,9 @@ function PriceAlerts() {
   )
 }
 
-export function Orders({ testID = 'orders' }: { testID?: string }) {
+type Scroller = RefObject<ComponentRef<typeof UI.Scroll> | null>
+
+export function Orders({ testID = 'orders', scroller, header }: { testID?: string; scroller?: Scroller; header?: ReactNode }) {
   const a = useStore(account)
   const c = useStore(conn)
   const gate = tradeGate(c)
@@ -395,6 +400,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const stale = c.state !== 'ready' || !!warning || !live
   const [opened, setOpened] = useState<string>()
   const requested = useStore(orderToShow)
+  const list = useRef<HTMLDivElement | null>(null)
   const focus = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!requested || requested.account !== a?.accountNumber) return
@@ -406,12 +412,23 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       setOpened(requested.id)
       return
     }
-    const frame = requestAnimationFrame(() => {
-      focus.current?.scrollIntoView({ block: 'nearest' })
-      if (orderToShow.get() === requested) orderToShow.set(null)
+    // The row may be inside a native swipe view. Scroll the list itself once
+    // the expanded row has been measured, including any notices above it.
+    let attempts = 0
+    let frame = requestAnimationFrame(function reveal() {
+      if (orderToShow.get() !== requested) return
+      const row = focus.current?.getBoundingClientRect()
+      const content = list.current?.getBoundingClientRect()
+      if (!row?.height || !content?.height) {
+        if (++attempts < 6) frame = requestAnimationFrame(reveal)
+        else orderToShow.set(null)
+        return
+      }
+      scroller?.current?.scrollTo({ x: 0, y: Math.max(0, row.top - content.top), animated: false })
+      orderToShow.set(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [a, live, opened, requested])
+  }, [a, live, opened, requested, scroller])
   const known = useStore(intents)
   const orders = a?.orders ?? []
   const { working, done } = useOrders()
@@ -424,7 +441,8 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
     setOpened(opened === id ? undefined : id)
   }
   return (
-    <div className="col" data-testid={testID}>
+    <div className="col" data-testid={testID} ref={list}>
+      {header}
       <Unresolved />
       {warning ? <div className="banner bannerWarn">{warning}</div> : null}
       {gate.modifyReason && working.length && c.tradeKey === 'ready' && !c.status?.readOnly && c.state === 'ready' ? <div className="banner bannerWarn">{gate.modifyReason}</div> : null}
@@ -508,8 +526,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
 
 type Place = ReturnType<typeof portfolioPlace>
 
-function List({ place, part, children }: { place: Place; part: PortfolioPart; children: ReactNode }) {
-  const scroller = useRef<ComponentRef<typeof UI.Scroll>>(null)
+function List({ place, part, scroller, children }: { place: Place; part: PortfolioPart; scroller: Scroller; children: ReactNode }) {
   const request = useStore(orderToShow)
   const restoring = useRef(!request)
   const offset = useRef(place.place[part])
@@ -549,6 +566,7 @@ function Portfolio({ id }: { id?: string }) {
   const [place] = useState(() => portfolioPlace(id))
   const [part, setPart] = useState(place.place.part)
   const ref = useRef<HTMLDivElement | null>(null)
+  const scroller = useRef<ComponentRef<typeof UI.Scroll>>(null)
   const { w, h } = useSize(ref)
   const scale = useTextScale()
   const loading = !a || a.loaded === false && !a.balances && !a.positions.length && !a.orders.length
@@ -602,10 +620,10 @@ function Portfolio({ id }: { id?: string }) {
   return (
     <div className="col grow" ref={ref}>
       {!small ? header : null}
-      <List key={part} part={part} place={place}>
-        {small ? header : null}
+      <List key={part} part={part} place={place} scroller={scroller}>
+        {small && (loading || part === 'positions') ? header : null}
         {loading ? [0, 1, 2].map((n) => <div key={n} className="pfPosition" style={{ padding: 18 }}><div className="pfPlaceholder" style={{ height: pt(20), width: '52%' }} /><div className="pfPlaceholder" style={{ height: pt(14) }} /></div>) :
-          part === 'positions' ? <Positions positions={positions} width={w / scale} /> : <Orders />}
+          part === 'positions' ? <Positions positions={positions} width={w / scale} /> : <Orders scroller={scroller} header={small ? header : null} />}
       </List>
     </div>
   )

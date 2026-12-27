@@ -177,7 +177,7 @@ let strikeWidth: number
 vi.mock('one/gestures', () => ({ Gestures: { tap: () => null }, useGesture: () => null }))
 vi.mock('one/values', () => ({ useValue: () => ({}) }))
 vi.mock('../lib/analytics', () => ({ spotOf: () => undefined }))
-vi.mock('../app/theme', () => ({ useGridMode: () => mode, usePalette: () => ({ stale: 'stale', up: 'up', down: 'down' }) }))
+vi.mock('../app/theme', () => ({ useDark: () => true, useGridMode: () => mode, usePalette: () => ({ stale: 'stale', up: 'up', down: 'down' }) }))
 vi.mock('../app/grid/openAt', () => ({ useOpenAt: () => ({}) }))
 vi.mock('../app/grid/taps', () => ({ useTaps: () => ({}) }))
 vi.mock('../app/grid/CanvasGrid', () => ({

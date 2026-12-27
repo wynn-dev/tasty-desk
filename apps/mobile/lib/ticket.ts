@@ -6,6 +6,7 @@ import { orderNow } from '@tasty-desk/core/changed'
 import { cancelHeadline, changeHeadline, describeChanged, describeIntent, describeRequest, describeSummary, doubtText, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import type { Changed } from '@tasty-desk/core/orderWords'
+import { fieldText } from './priceText'
 
 export * from '@tasty-desk/core/orderWords'
 
@@ -51,7 +52,7 @@ export type PriceField = 'limit' | 'stop' | 'takeProfit' | 'stopLoss'
 /** A price of the draft, and what its box says: a refused one the text that was typed for it. */
 export function priceIn(d: TicketDraft, field: PriceField): { value?: number; text: string } {
   const value = field === 'limit' || field === 'stop' ? d[field] : d.bracket?.[field]
-  return { value, text: value === undefined ? '' : Number.isNaN(value) ? (d.refused?.[field] ?? '') : String(value) }
+  return { value, text: Number.isNaN(value) ? (d.refused?.[field] ?? '') : fieldText(value) }
 }
 
 /** `text` typed as this price, and what it was read as. */

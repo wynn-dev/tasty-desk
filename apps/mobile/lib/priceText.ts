@@ -1,4 +1,5 @@
 // Prices and quantities typed into a field: read by the same rules as on the Mac.
+import { exactPx } from './format'
 import { parsePrice as parseTyped, pricePoint } from '@tasty-desk/core/typed'
 
 export { parseWhole as parseQuantity, USE_POINT } from '@tasty-desk/core/typed'
@@ -22,6 +23,9 @@ export function parsePrice(typed: string, stepAt: (price: number) => number | un
   const step = stepAt(decimal)
   return step !== undefined && thirdDecimal(step) && onStep(decimal, step) ? decimal : NaN
 }
+
+/** What a price's own field says of it: 6.10, as the prices beside it, and read back as the same price. */
+export const fieldText = (price: number | undefined): string => (price === undefined || Number.isNaN(price) ? '' : exactPx(price))
 
 /** Refused because of its comma. A comma alone is only the start of one. */
 export const commaRefused = (typed: string, price: number | undefined): boolean => Number.isNaN(price) && typed.includes(',') && typed.trim() !== ','

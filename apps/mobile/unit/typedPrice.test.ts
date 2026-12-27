@@ -203,7 +203,7 @@ it('a price set by a button takes the place of a refused one, text and all', asy
   await show(createElement(Ticket, {}))
   await type('ticket-limit', '1,234')
   await does(() => editTicket((d) => atPrice(d, { price: 278.5, effect: 'Credit' })))
-  expect(byId('input', 'ticket-limit').props.value).toBe('278.5')
+  expect(byId('input', 'ticket-limit').props.value).toBe('278.50')
   expect(ticket.get().refused).toBeUndefined()
   expect(says('Use a point for decimals')).toBe(false)
 })

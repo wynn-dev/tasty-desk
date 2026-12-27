@@ -14,7 +14,7 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
-import { commaRefused, parsePrice, USE_POINT } from '../lib/priceText'
+import { commaRefused, fieldText, parsePrice, USE_POINT } from '../lib/priceText'
 import { changeWords, orderHead } from '../lib/reviewWords'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
@@ -40,7 +40,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const live = useStore(account, (a) => a?.orders.find((o) => o.id === order.id && o.accountNumber === order.accountNumber))
   const o = live ?? order
   const old = orderPrice(o)
-  const [text, setText] = useState(String(price ?? old ?? ''))
+  const [text, setText] = useState(fieldText(price ?? old))
   const working = useOrders().working.some((x) => x === live)
   // an order does not carry its tick: no stepping until the server has said it
   const inst = order.legs[0] && namedLeg(order.legs[0]) ? order.legs[0] : undefined

@@ -1,11 +1,19 @@
 import { tickFor } from '@tasty-desk/core/orders'
 import { describe, expect, it } from 'vitest'
-import { commaRefused, parsePrice, parseQuantity } from '../lib/priceText'
+import { commaRefused, fieldText, parsePrice, parseQuantity } from '../lib/priceText'
 
 const cents = () => 0.01
 const unknown = () => undefined
 /** A US stock: finer steps below a dollar only. */
 const stock = (p: number) => tickFor({ tickSizes: [{ value: 0.0001, threshold: 1 }, { value: 0.01 }] }, p)
+
+describe('a price in its own field', () => {
+  it('has the decimals of the prices beside it, and is read back as the same price', () => {
+    expect([6.1, 625, 0.65, 1.085, 117.03125, 0.0001, 0].map(fieldText)).toEqual(['6.10', '625.00', '0.65', '1.085', '117.03125', '0.0001', '0.00'])
+    expect([undefined, NaN].map(fieldText)).toEqual(['', ''])
+    for (let c = 0; c < 200_000; c += 7) for (const p of [c / 100, c / 32, c / 10_000]) expect(parsePrice(fieldText(p), unknown)).toBe(Number(p.toFixed(8)))
+  })
+})
 
 describe('typed prices', () => {
   it('reads the comma of a European number pad as the decimal sign', () => {

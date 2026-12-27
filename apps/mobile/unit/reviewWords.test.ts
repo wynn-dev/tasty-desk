@@ -77,6 +77,13 @@ describe('a reviewed order, laid out', () => {
     const leg = (strike: string, quantity: number) => ({ instrumentType: 'Equity Option' as const, symbol: `NVDA  270115C00${strike}000`, quantity, action: 'Buy to Open' as const })
     expect(reviewWords(placed({ ...shares('Buy to Open'), legs: [leg('190', 1), leg('200', 3)] }))?.title).toBe('NVDA, 2 legs')
   })
+
+  it('of two roots it goes by what both are on, and each leg names its own root and day', () => {
+    const leg = (symbol: string, action: 'Sell to Open' | 'Buy to Open') => ({ instrumentType: 'Equity Option' as const, symbol, quantity: 1, action })
+    const w = reviewWords(placed({ ...shares('Buy to Open'), legs: [leg('SPXW  270108C06850000', 'Sell to Open'), leg('SPX   270115C06850000', 'Buy to Open')] }))
+    expect(w?.title).toBe('SPX, 2 legs')
+    expect(w?.rows.map((r) => r.value)).toEqual(['SPXW 01/08/27 6850C', 'SPX 01/15/27 6850C'])
+  })
 })
 
 describe('the server’s own lines are shown instead', () => {

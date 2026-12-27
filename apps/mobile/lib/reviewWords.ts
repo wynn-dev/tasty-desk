@@ -5,7 +5,7 @@
 // one by one: then the server's lines themselves are shown.
 import { closingAction, exactPrice, isBuy, orderTerms } from '@tasty-desk/core/orders'
 import { namedLeg } from '@tasty-desk/core/orderStatus'
-import { nameOf } from '@tasty-desk/core/symbols'
+import { nameOf, underlyingSymbol } from '@tasty-desk/core/symbols'
 import type { LegAction, Order, OrderIntent, OrderLeg, OrderRequest } from '@tasty-desk/core/types'
 import { leftOf, orderWords, partsOf, plainWords, priceText, spreadOf } from './ticket'
 
@@ -101,7 +101,9 @@ function exitRows(exits: OrderRequest[], entry: OrderRequest): { rows: ReviewRow
 function titleOf(legs: OrderRequest['legs']): string {
   if (legs.length === 1) return `${verb(legs[0].action)} ${legs[0].quantity} ${nameOf(legs[0].symbol, legs[0].instrumentType)}`
   const s = spreadOf(legs)
-  const root = nameOf(legs[0].symbol, legs[0].instrumentType).split(' ')[0]
+  const roots = new Set(legs.map((l) => nameOf(l.symbol, l.instrumentType).split(' ')[0]))
+  // SPXW beside SPX: the title goes by what both are on, and each leg's row names its own
+  const root = roots.size > 1 ? underlyingSymbol(legs[0].symbol) : [...roots][0]
   return s ? `${s.side === 'buy' ? 'Buy' : 'Sell'}${s.closing ? ' to close' : ''} ${s.units} ${root} ${spreadName(s.strategy, s.contract)}` : `${root}, ${legs.length} legs`
 }
 

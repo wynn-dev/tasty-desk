@@ -3,7 +3,7 @@
 import './styles'
 import { useIsFocused, useSafeAreaInsets } from 'one'
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react'
-import { railed, underBars, type Insets } from '../lib/layout'
+import { barInColumn, railed, underBars, type Insets } from '../lib/layout'
 import { createStore, useStore } from '../lib/store'
 import { auditing, layoutOverride } from '../lib/testing'
 import { ui } from '../lib/state'
@@ -23,7 +23,7 @@ const Clear = createContext<Insets>(NONE)
 /** What the system's bars cover of the pane this stands in. Only content that runs beneath them needs it (Desk's `under`). */
 export const usePaneInsets = () => useContext(Clear)
 
-/** `insets`: what covers the page, the glass bar too. */
+/** `insets`: what covers the page, the glass bar too unless it is the chart's alone (barInColumn). */
 export function Page({ children, testID }: { children: (insets: Insets) => ReactNode; testID?: string }) {
   const bars = useSafeAreaInsets()
   const forced = useStore(layoutOverride, (s) => s?.insets)
@@ -32,21 +32,18 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
   const skip = useStore(auditing) && !shown
   const full = useStore(ui, (s) => s.chartFullscreen)
   // an iPad has its tabs at the top
-  const below = useWindowShape().horizontal !== 'regular'
-  const insets = useMemo<Insets>(
-    () =>
-      underBars(
-        {
-          top: Math.max(bars.top, forced?.top ?? 0),
-          right: Math.max(bars.right, forced?.right ?? 0),
-          bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
-          left: Math.max(bars.left, forced?.left ?? 0)
-        },
-        full,
-        below
-      ),
-    [bars.top, bars.right, bars.bottom, bars.left, forced, full, below]
-  )
+  const shape = useWindowShape()
+  const below = shape.horizontal !== 'regular'
+  const column = barInColumn(shape)
+  const insets = useMemo<Insets>(() => {
+    const safe = {
+      top: Math.max(bars.top, forced?.top ?? 0),
+      right: Math.max(bars.right, forced?.right ?? 0),
+      bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
+      left: Math.max(bars.left, forced?.left ?? 0)
+    }
+    return column && !full ? safe : underBars(safe, full, below)
+  }, [bars.top, bars.right, bars.bottom, bars.left, forced, full, below, column])
   useLayoutEffect(() => {
     if (shown) barInsets.set(insets)
   }, [shown, insets])

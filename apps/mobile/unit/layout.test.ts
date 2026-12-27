@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PANES, chooseLayout, clearIn, dragPane, noticesMost, pageIn, panesIn, railed, rowsTop, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, underBars, type Insets, type LayoutInput, type Rect } from '../lib/layout'
+import { PANES, barInColumn, barPlace, chooseLayout, clearIn, dragPane, noticesMost, pageIn, panesIn, railed, rowsTop, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, underBars, type Insets, type LayoutInput, type Rect } from '../lib/layout'
 import { TABS } from '../lib/nav'
 import { DUO_POSES } from '../lib/testing'
 
@@ -190,6 +190,28 @@ describe('sheets', () => {
     expect(sheetSpace(iphoneSide, 402)).toEqual({ left: 62, right: 62, deep: 0, foot: 20 })
     expect(sheetWidth(iphoneSide)).toBe(750)
     expect(sheetWidth(iphone)).toBe(386)
+  })
+})
+
+describe('the bar beside a list', () => {
+  const side = { ...ipad, width: 1180, height: 820 }
+  it('is the chart\'s alone where the two stand side by side, and the system\'s everywhere else', () => {
+    for (const p of [flat, side]) expect(barInColumn(p)).toBe(true)
+    for (const p of [closed, closedLeft, upright, ipad, book, tabletop, iphone, iphoneSide]) expect(barInColumn(p)).toBe(false)
+  })
+  it('stays inside the chart\'s column, clear of the tabs, as low as the system\'s, with room for the symbol, its price and Trade', () => {
+    for (const [p, safe] of [[flat, { top: 0, right: 84, bottom: 34, left: 0 }], [side, { top: 74, right: 0, bottom: 20, left: 0 }]] as const)
+      for (const { id: tab } of TABS)
+        for (const to of [undefined, 0, 5000]) {
+          const sizes = to === undefined ? PANES : dragPane(p, tab, PANES, to)
+          const chart = panesIn(p, tab, { ticket: false, full: false, sizes, insets: safe }).chart!
+          const bar = barPlace(clearIn(chart, p, underBars(safe, false)))
+          const [left, right] = [chart.x + bar.left, chart.x + chart.width - bar.right]
+          expect(left).toBeGreaterThanOrEqual(chart.x + 8)
+          expect(right).toBeLessThanOrEqual(Math.min(chart.x + chart.width, p.width - safe.right) - 8)
+          expect(right - left, `${tab} ${to}`).toBeGreaterThanOrEqual(304)
+          expect(bar.bottom).toBe(safe.right ? 24 : 20)
+        }
   })
 })
 

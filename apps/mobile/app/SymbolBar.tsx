@@ -24,7 +24,7 @@ import { compact, dayChange, dir, ivPct, px } from '../lib/format'
 import { ems } from '../lib/gridFit'
 import { haptic } from '../lib/haptics'
 import { INTERVALS, setInterval, useInterval } from '../lib/intervals'
-import { barSheet, openTicket } from '../lib/nav'
+import { barSheet, openTicket, ticketOpen } from '../lib/nav'
 import { useFresh, useQuote } from '../lib/quotes'
 import { quoteSlots } from '../lib/slots'
 import { selectSymbol, ui } from '../lib/state'
@@ -40,6 +40,14 @@ import { useDark } from './theme'
 
 /** Points across, as in theme.css: the capsule's ends, the interval, Trade or what stands for it, and between any two. */
 const BAR = { left: 18, right: 6, interval: 46, trade: 72, readOnly: 106, readOnlyWords: 72, gap: 8 }
+
+/** A sheet would let it show through, and a ticket beside the chart has the symbol and its own button. */
+export function useBarUp(): boolean {
+  const full = useStore(ui, (s) => s.chartFullscreen)
+  const writing = useStore(ticketOpen)
+  const sheet = useStore(barSheet, (s) => !!s)
+  return !full && !writing && !sheet
+}
 
 export function SymbolBar() {
   const take = useStore(barTakes, firstTake)
@@ -178,28 +186,42 @@ function Quote({ inst, words: { trouble, short = [] }, room }: { inst: Instrumen
   )
 }
 
+/** Points before each, as in theme.css. */
+const MORE = 18
+
 /** What fits of it, the last ones left out first. */
 function More({ inst, room }: { inst: Instrument; room: number }) {
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   const earnings = useMetrics(inst.symbol)?.earnings?.date?.slice(0, 10)
+  const [bid, ask] = [px(q?.bid), px(q?.ask)]
   const cells: [string, string | false | undefined | ''][] = [
-    ['Bid', px(q?.bid)],
-    ['Ask', px(q?.ask)],
     ['Range', q?.low != null && q.high != null && `${px(q.low)} to ${px(q.high)}`],
     ['Volume', compact(q?.volume)],
     // not every symbol has these
     ['Volatility', q?.iv != null && ivPct(q.iv)],
     ['Next earnings', earnings && earnings >= easternDateOf(Date.now()) && dayMonth(earnings)]
   ]
-  let left = room
+  // the two are one figure: neither without the other
+  let left = room - Math.max(ems(`Bid ${bid}`), ems(`Ask ${ask}`)) * 12 - 5 - MORE
+  if (left < 0) return null
   return (
     <>
+      <span className="barPair">
+        <span className="barLines">
+          <span className="barPrice muted">Bid</span>
+          <span className="barPrice muted">Ask</span>
+        </span>
+        <span className="barLines">
+          <span className={fresh ? 'barPrice' : 'barPrice stale'}>{bid}</span>
+          <span className={fresh ? 'barPrice' : 'barPrice stale'}>{ask}</span>
+        </span>
+      </span>
       {cells
         .filter((c): c is [string, string] => {
           const [k, v] = c
           if (!v) return false
-          left -= Math.max(ems(k) * 12, ems(v) * 13.5) + 24
+          left -= Math.max(ems(k) * 12, ems(v) * 13.5) + MORE
           return left >= 0
         })
         .map(([k, v]) => (

@@ -3,9 +3,10 @@
 // runs beneath the system's bars.
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useHeaderHeight, useWindowSize } from 'one'
+import * as UI from 'one/ui'
 import { Gestures, useGesture } from 'one/gestures'
 import { haptic } from '../lib/haptics'
-import { clearIn, dragPane, panesIn, railed, rowsTop, SASH, type Insets, type LayoutInput, type Rect } from '../lib/layout'
+import { barInColumn, barPlace, clearIn, dragPane, panesIn, railed, rowsTop, SASH, underBars, type Insets, type LayoutInput, type Rect } from '../lib/layout'
 import { ticketOpen, type Tab } from '../lib/nav'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -13,6 +14,7 @@ import { auditing } from '../lib/testing'
 import { ChartPanel } from './ChartPanel'
 import { Page, Pane } from './Page'
 import { useWindowShape } from './reserve'
+import { SymbolBar, useBarUp } from './SymbolBar'
 
 /** `under`: the tab's own content runs beneath the bars too (usePaneInsets). */
 export function Desk({ tab, own, under }: { tab: Tab; own: ReactNode; under?: boolean }) {
@@ -33,18 +35,26 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   const marginTop = useStore(auditing) ? Math.max(0, win.height - shape.height) : undefined
   // the search field is part of it, in a rail's window too
   const top = tab === 'search' ? Math.max(insets.top, bar) : rowsTop(insets, bar)
+  const column = barInColumn(shape)
+  const barUp = useBarUp()
   const chart = useMemo(() => {
     if (!panes.chart) return
+    const over = column && !full ? underBars(insets, false) : insets
     // another tab's title stands in the window's corner: the chart's legend goes under it
     const titled = tab !== 'chart' && !railed(insets) && !full && !panes.chart.x && !panes.chart.y
-    return clearIn(panes.chart, shape, titled ? { ...insets, top } : insets, panes.ticket)
-  }, [panes, shape, insets, top, tab, full])
+    return clearIn(panes.chart, shape, titled ? { ...over, top } : over, panes.ticket)
+  }, [panes, shape, insets, top, tab, full, column])
   const mine = useMemo(() => panes.own && clearIn(panes.own, shape, { ...insets, top }, panes.ticket), [panes, shape, insets, top])
   return (
     <div className="grow" style={{ position: 'relative', marginTop }}>
       {panes.chart && chart ? (
         <div key="chart" className="col" style={place(panes.chart)}>
           <ChartPanel clear={chart} />
+          {column && barUp ? (
+            <UI.Glass className="barGlass" style={{ position: 'absolute', borderRadius: 24, ...barPlace(chart) }}>
+              <SymbolBar />
+            </UI.Glass>
+          ) : null}
         </div>
       ) : null}
       {panes.own && mine ? (

@@ -169,8 +169,8 @@ export interface PaneSizes {
 }
 export const PANES: PaneSizes = { chart: 248, options: 430, lists: 392, portfolio: 480, search: 392, stacked: 0.55 }
 
-/** The least a pane can be and still show its rows whole, and the most a list needs. */
-const PANE = { list: 200, listMost: 480, chart: 260, chain: 300, low: 220 }
+/** The least a pane can be and still show its rows whole, the chart its bar, and the most a list needs. */
+const PANE = { list: 200, listMost: 480, chart: 320, chain: 300, low: 220 }
 export const SASH = 11
 /** The ticket beside a chart: a panel that floats clear of the window's edges and the tabs. */
 const TICKET = { width: 330, edge: 14, tabs: 4 }
@@ -218,7 +218,7 @@ export function panesIn(w: PaneWindow, tab: Tab, { ticket, full, sizes, insets }
 }
 
 /** The glass bar above the tabs: no safe area counts it. `rail`: the tabs stand at the right, as on the Duo, and it is alone down there. `tabs`: an iPhone's, with the home indicator. */
-const GLASS = { height: 48, gap: 12, rail: 60, railBottom: 24, tabs: 83, full: 16 }
+const GLASS = { height: 48, gap: 12, side: 8, rail: 60, railBottom: 24, tabs: 83, full: 16 }
 /** Between the window's top and a screen's first line where no navigation bar stands. */
 const TOP = 14
 
@@ -239,6 +239,18 @@ export function underBars(safe: Insets, full: boolean, below = false): Insets {
   const under = railed(safe) ? GLASS.railBottom : below ? Math.max(safe.bottom, GLASS.tabs) : safe.bottom
   return { ...safe, bottom: under + GLASS.height + GLASS.gap }
 }
+
+/**
+ * Where a list and the chart stand side by side the glass bar is the chart's
+ * alone, and ours to place: the system's runs across the window, over the list's last rows.
+ */
+export function barInColumn(w: PaneWindow): boolean {
+  const l = chooseLayout(w)
+  return l.mode === 'desk' && l.columns === 3
+}
+
+/** That bar in its chart's pane, from what covers the pane (clearIn, with underBars). */
+export const barPlace = (clear: Insets) => ({ left: clear.left + GLASS.side, right: clear.right + GLASS.side, bottom: clear.bottom - GLASS.gap - GLASS.height, height: GLASS.height })
 
 /** What of a pane the system's bars, and a panel over it, cover. */
 export function clearIn(pane: Rect, w: Pick<LayoutInput, 'width' | 'height'>, insets: Insets, panel?: Rect): Insets {

@@ -2,9 +2,11 @@
 import '../../app/boot'
 import { Tabs, usePathname, useRouter } from 'one'
 import { useEffect, useRef } from 'react'
-import { SymbolBar } from '../../app/SymbolBar'
+import { windowShape } from '../../app/reserve'
+import { SymbolBar, useBarUp } from '../../app/SymbolBar'
 import { useDark } from '../../app/theme'
-import { barSheet, orderToShow, pathOf, stood, tabAt, TABS, ticketOpen } from '../../lib/nav'
+import { barInColumn } from '../../lib/layout'
+import { orderToShow, pathOf, stood, tabAt, TABS } from '../../lib/nav'
 import { ui } from '../../lib/state'
 import { useStore } from '../../lib/store'
 
@@ -39,10 +41,9 @@ export default function TabsLayout() {
   useTabFollows()
   const full = useStore(ui, (s) => s.chartFullscreen)
   const dark = useDark()
-  const writing = useStore(ticketOpen)
-  const sheet = useStore(barSheet, (s) => !!s)
-  // a sheet would let it show through, and a ticket beside the chart has the symbol and its own button
-  const bar = !full && !writing && !sheet
+  // beside a list it stands in the chart's column (Desk)
+  const across = useStore(windowShape, (w) => !w || !barInColumn(w))
+  const bar = useBarUp() && across
   return (
     <Tabs
       screenOptions={{

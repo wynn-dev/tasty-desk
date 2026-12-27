@@ -7,10 +7,10 @@ import type { PriceAlert } from '@tasty-desk/core/types'
 import { useEffect, useState } from 'react'
 import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
 import { conn } from '../lib/conn'
-import { noticesMost } from '../lib/layout'
+import { barInColumn, noticesMost, panesIn, underBars } from '../lib/layout'
 import { barSheet, orderToShow, ticketOpen } from '../lib/nav'
 import { opened } from '../lib/openedLink'
-import { selectSymbol } from '../lib/state'
+import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useLostExits, useResults, type Notice } from './Answers'
 import { NoticeStrip } from './NoticeStrip'
@@ -47,8 +47,10 @@ export function FloatingNotices() {
   const bars = useStore(barInsets)
   const shape = useStore(windowShape)
   const beside = useTicketBeside()
-  const writing = useStore(ticketOpen) && !beside
+  const ticket = useStore(ticketOpen)
+  const writing = ticket && !beside
   const sheet = useStore(barSheet, (s) => !!s) || writing
+  const { tab, panes: sizes, chartFullscreen: full } = useStore(ui)
   const dark = useDark()
   const [all, setAll] = useState(false)
   const many = list.length > FEW
@@ -59,11 +61,16 @@ export function FloatingNotices() {
     if (!many) setAll(false)
   }, [many])
   if (!list.length || !shape) return null
-  const room = shape.width - bars.left - bars.right - 16
+  // beside a list they stand over the chart, as the bar does
+  const column = barInColumn(shape) && !full
+  const { chart } = column ? panesIn(shape, tab, { ticket, full, sizes, insets: bars }) : {}
+  const left = Math.max(bars.left, chart?.x ?? 0)
+  const end = Math.min(shape.width - bars.right, chart ? chart.x + chart.width : Infinity)
+  const bottom = (column ? underBars(bars, false) : bars).bottom
   return (
     <div
       className={dark ? 'td bare notices' : 'td td-light bare notices'}
-      style={{ left: bars.left + 8, ...(sheet ? { top: bars.top + 8 } : { bottom: bars.bottom + 8 }), width: Math.min(room, 440) }}
+      style={{ left: left + 8, ...(sheet ? { top: bars.top + 8 } : { bottom: bottom + 8 }), width: Math.min(end - left - 16, 440) }}
       data-testid="notices"
     >
       {many ? (

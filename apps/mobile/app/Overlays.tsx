@@ -4,9 +4,9 @@
 // On iOS the cover lies beneath the lock window, which hides the sheets too
 // (lib/lock.ts): it is there from the first frame, before that window is up.
 import type { AgentApproval, OrderIntent } from '@tasty-desk/core/types'
-import mark from '../assets/splash.png'
 import * as UI from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import mark from '../assets/splash.png'
 import { openSheets, type OpenSheet } from '../lib/answers'
 import { aside, setAside, toShow } from '../lib/approvals'
 import { conn } from '../lib/conn'
@@ -25,6 +25,7 @@ import { pt, useTextScale } from '../lib/textScale'
 import { ActButton, usePress } from './ActButton'
 import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
+import { ApprovalChart } from './ApprovalChart'
 import { ApprovalDetails, useApprovalMarket } from './ApprovalDetails'
 import { SheetBody } from './SheetBody'
 import { windowShape } from './reserve'
@@ -104,7 +105,11 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   // A native sheet is above any panel. Present another sheet over it until
   // it closes. In either place SheetBody covers everything beneath the request.
   const aboveSheet = useStore(openSheets, (list) => list.some((s) => s !== sheet))
-  const panel = shape && !aboveSheet && panesIn(shape, 'chart', { ticket: true, full: false, sizes: PANES, insets: shape.insets }).ticket
+  const panel = useMemo(
+    () => shape && !aboveSheet ? panesIn(shape, 'chart', { ticket: true, full: false, sizes: PANES, insets: shape.insets }).ticket : undefined,
+    [shape, aboveSheet]
+  )
+  const chart = shape && !aboveSheet ? <ApprovalChart shape={shape} height={height} panel={panel} instrument={market.instrument} /> : null
   // A turn or fold starts a new second for both a tap and a swipe.
   const layout = shape && [shape.width, shape.height, shape.hinge?.status, shape.segments.length].join('/')
   const terms = [layout, panel ? 'panel' : 'sheet', a.id, a.accountNumber, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
@@ -151,21 +156,39 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   if (panel && shape) {
     const clear = clearIn(panel, shape, shape.insets)
     return (
-      <UI.Glass className="ticketPanel" style={{ backgroundColor: 'transparent', position: 'absolute', top: panel.y + clear.top, left: panel.x + clear.left,
-        width: panel.width - clear.left - clear.right, height: panel.height - clear.top - clear.bottom }}>
-        <SheetBody sheet={sheet} tall style={{ backgroundColor: 'transparent' }} testID="approval-panel">{review}</SheetBody>
-      </UI.Glass>
+      <>
+        {chart}
+        <UI.Glass
+          className="ticketPanel"
+          style={{
+            backgroundColor: 'transparent',
+            borderRadius: 28,
+            position: 'absolute',
+            top: panel.y + clear.top,
+            left: panel.x + clear.left,
+            width: panel.width - clear.left - clear.right,
+            height: panel.height - clear.top - clear.bottom
+          }}
+        >
+          <SheetBody sheet={sheet} tall style={{ backgroundColor: 'transparent' }} testID="approval-panel">
+            {review}
+          </SheetBody>
+        </UI.Glass>
+      </>
     )
   }
   return (
-    <UI.Sheet.Root open snapPoints={[height]} onOpenChange={(o) => !o && !busy && !offline && (cannot ? setAside(a.id) : void dismissed())}>
-      <UI.Sheet.Viewport nativeSheet={hold}>
-        <UI.Sheet.Popup>
-          <SheetBody sheet={sheet} testID="approval-sheet" tall style={{ flex: 'none', height: `calc(${height}px + env(safe-area-inset-bottom, 0px))` }}>
-            {review}
-          </SheetBody>
-        </UI.Sheet.Popup>
-      </UI.Sheet.Viewport>
-    </UI.Sheet.Root>
+    <>
+      {chart}
+      <UI.Sheet.Root open snapPoints={[height]} onOpenChange={(o) => !o && !busy && !offline && (cannot ? setAside(a.id) : void dismissed())}>
+        <UI.Sheet.Viewport nativeSheet={hold}>
+          <UI.Sheet.Popup>
+            <SheetBody sheet={sheet} testID="approval-sheet" tall style={{ flex: 'none', height: `calc(${height}px + env(safe-area-inset-bottom, 0px))`, backgroundColor: aboveSheet ? 'var(--raised)' : 'transparent' }}>
+              {review}
+            </SheetBody>
+          </UI.Sheet.Popup>
+        </UI.Sheet.Viewport>
+      </UI.Sheet.Root>
+    </>
   )
 }

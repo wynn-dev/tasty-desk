@@ -8,8 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-dom/server')
 
-const world = vi.hoisted(() => ({ hooks: false, path: '/', tab: 'chart', behind: false }))
-vi.mock('one', () => ({ useRouter: () => ({ canGoBack: () => world.behind, back: () => {} }), Slot: () => '[route]', usePathname: () => world.path, useSearchParams: () => new URLSearchParams(), Redirect: ({ href }: { href: string }) => `[to ${href}]` }))
+const world = vi.hoisted(() => ({ hooks: false, path: '/', tab: 'chart' }))
+vi.mock('one', () => ({ useRouter: () => ({ navigate: () => {} }), Slot: () => '[route]', usePathname: () => world.path, useSearchParams: () => new URLSearchParams(), Redirect: ({ href }: { href: string }) => `[to ${href}]` }))
 vi.mock('../lib/hooks', () => ({
   get TEST_HOOKS() {
     return world.hooks
@@ -36,7 +36,6 @@ async function config(hooks: boolean) {
 beforeEach(() => {
   vi.resetModules()
   world.tab = 'chart'
-  world.behind = false
 })
 afterEach(() => vi.unstubAllEnvs())
 
@@ -75,6 +74,6 @@ it('a test build has its two routes in place of the app, and every other link st
   world.tab = 'lists'
   expect(await drawn('[...link].tsx')).toBe('[to /lists]')
   // the screen it was opened over comes back, whichever that was
-  world.behind = true
+  ;(await import('../lib/nav')).stood.set('/portfolio/settings')
   expect(await drawn('[...link].tsx')).toBe('')
 })

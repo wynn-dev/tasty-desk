@@ -4,16 +4,17 @@
 import { Redirect, useRouter } from 'one'
 import { useEffect, useState } from 'react'
 import { TEST_HOOKS } from '../lib/hooks'
-import { pathOf } from '../lib/nav'
+import { pathOf, stood } from '../lib/nav'
 import { ui } from '../lib/state'
 
+/** Whichever links came one after the other: back past all of them. */
 function Leave() {
   const router = useRouter()
-  const [behind] = useState(router.canGoBack)
+  const [from] = useState(stood.get)
   useEffect(() => {
-    if (behind) router.back()
+    if (from) void router.navigate(from as '/chart')
   }, [])
-  return behind ? null : <Redirect href={pathOf(ui.get().tab)} />
+  return from ? null : <Redirect href={pathOf(ui.get().tab)} />
 }
 
 export default function OpenedLink() {

@@ -22,6 +22,9 @@ export const tabAt = (path: string): Tab | undefined => TABS.find((t) => path ==
 /** A tab an earlier version kept by another name opens the chart. */
 export const knownTab = (tab: unknown): Tab => TABS.find((t) => t.id === tab)?.id ?? 'chart'
 
+/** The screen of a tab that is up, or was before a link of a test build came over it. */
+export const stood = createStore<string | null>(null)
+
 /** The ticket is out: a sheet, or beside a chart that is wide enough. */
 export const ticketOpen = createStore(false)
 export const openTicket = () => ticketOpen.set(true)

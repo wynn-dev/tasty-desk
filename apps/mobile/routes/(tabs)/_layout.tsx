@@ -5,7 +5,7 @@ import { useEffect, useRef } from 'react'
 import { SymbolBar } from '../../app/SymbolBar'
 import { useDark } from '../../app/theme'
 import { useTicketBeside } from '../../app/TicketPlace'
-import { barSheet, orderToShow, pathOf, tabAt, TABS, ticketOpen } from '../../lib/nav'
+import { barSheet, orderToShow, pathOf, stood, tabAt, TABS, ticketOpen } from '../../lib/nav'
 import { ui } from '../../lib/state'
 import { useStore } from '../../lib/store'
 
@@ -20,6 +20,9 @@ function useTabFollows() {
   useEffect(() => {
     if (at) ui.set((s) => (s.tab === at ? s : { ...s, tab: at, chartFullscreen: false }))
   }, [at])
+  useEffect(() => {
+    if (at) stood.set(path)
+  }, [at, path])
   const first = useRef(true)
   useEffect(() => {
     // it opened on this one (routes/index.tsx)

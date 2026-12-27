@@ -183,7 +183,7 @@ test(
     const name = /Trade (NVDA \d\d\/\d\d\/\d\d [\d.]+P)/.exec(trade)?.[1]
     expect(!!name).toBe(true)
     await app.getByTestId('held-NVDA-0-options').tap()
-    await until(app, exists(app, 'chain'), 'its chain')
+    await until(app, exists(app, 'chain-expirations'), 'its chain')
     await app.getByTestId('bar-trade').tap()
     await until(app, exists(app, 'ticket-buy-symbol'), 'ticket')
     await until(app, shows(app, name!), 'the ticket offers exactly that option')

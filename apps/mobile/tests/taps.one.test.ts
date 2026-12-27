@@ -28,8 +28,9 @@ test(
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'iphone', tab: 'options', symbol: 'NVDA', pair: s.pairLink() })
     const centre = async () => Number(await app.getByTestId('chain-canvas-centre').text())
-    const bid = { x: 100, y: 480 }
-    const staged = exists(app, 'open-risk')
+    // the calls' bids stand right of the 112 points of chart
+    const bid = { x: 142, y: 480 }
+    const staged = exists(app, 'staged-bar')
     await until(app, async () => (await centre()) > 0, 'chain')
     await app.clock.advance(1000)
     const opened = await centre()
@@ -39,7 +40,8 @@ test(
       await app.clock.advance(1500)
       expect(await staged()).toBe(false)
     }
-    expect((await centre()) > opened).toBe(true)
+    // the highest strike is at the top, as on the chart
+    expect((await centre()) < opened).toBe(true)
 
     // a finger that slides off the price it landed on
     await app.touch([
@@ -55,8 +57,8 @@ test(
     await tap(app, bid.x, bid.y)
     await until(app, staged, 'a tap on a list that stands still stages')
     await app.clock.advance(800)
-    // the bar takes its room from the end of the list: what is in the middle moves by a row at most, and nothing else does
-    expect(stood - (await centre()) <= 2.5 && (await centre()) <= stood).toBe(true)
+    // the legs take the place of the symbol in the bar, and no room of the list
+    expect(await centre()).toBe(stood)
   },
   { targets: ['ios'] }
 )

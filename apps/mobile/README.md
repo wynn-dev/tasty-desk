@@ -126,7 +126,7 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
 
 ## Develop
 
-The app is a workspace package (`@tasty-desk/mobile`): `pnpm install` links `@tasty-desk/core`, `protocol` and `charts` into `node_modules`, and One builds them from source. One's own tooling is the standalone CLI (`~/.local/bin/one`, 3.18.0); it needs no npm dependencies.
+The app is a workspace package (`@tasty-desk/mobile`): `pnpm install` links `@tasty-desk/core`, `protocol` and `charts` into `node_modules`, and One builds them from source. One's own tooling is the standalone CLI (`~/.local/bin/one`, 3.18.0); it needs no npm dependencies. `pnpm typecheck` at the repo root checks the app's types too, also in CI, where there is no CLI: `tsconfig.check.json` takes them from the npm package of the same version (`one-types`), so raise both together.
 
 ```bash
 pnpm install                                   # from the repo root

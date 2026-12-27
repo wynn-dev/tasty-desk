@@ -251,6 +251,10 @@ importers:
       '@tasty-desk/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+    devDependencies:
+      one-types:
+        specifier: npm:one@3.18.0
+        version: one@3.18.0
 
   apps/server:
     dependencies:
@@ -1876,6 +1880,15 @@ packages:
 
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
+
+  one@3.18.0:
+    resolution: {integrity: sha512-QKs54DgAoCtdHt3hervCcxb6dFJddYMrWXFEOtnOMg9ofFLI9Sz1Wj9wueC7L6lY9U7tO1hpSIx/eqJR27+UNg==}
+    hasBin: true
+    peerDependencies:
+      typegpu: 0.12.7
+    peerDependenciesMeta:
+      typegpu:
+        optional: true
 
   p-cancelable@2.1.1:
     resolution: {integrity: sha512-BZOr3nRQHOntUjTrH8+Lh54smKHoHyur8We1V8DSMVrl5A2malOOwuJRnKRDjSnkoeBh4at6BwEnb5I7Jl31wg==}
@@ -4018,6 +4031,8 @@ snapshots:
   once@1.4.0:
     dependencies:
       wrappy: 1.0.2
+
+  one@3.18.0: {}
 
   p-cancelable@2.1.1: {}
 

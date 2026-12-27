@@ -262,6 +262,7 @@ export class ChartEngine {
   private rows: (FollowedRows & { min: number; max: number }) | null = null
   private zones: readonly PriceZone[] = []
   private levels: readonly PriceLevel[] = []
+  private legendRoom = 0
 
   // options
   theme: ChartTheme
@@ -822,7 +823,8 @@ export class ChartEngine {
   /** Thin lines with small words, which nothing takes hold of. */
   setLevels(list: readonly PriceLevel[]): void {
     this.levels = list
-    this.invalidate(LAYER_MAIN)
+    // the legend has a ground where one runs through it
+    this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 
   /**
@@ -1306,6 +1308,13 @@ export class ChartEngine {
   setLegendTag(tag: string | undefined): void {
     if (this.opts.legendTag === tag) return
     this.opts.legendTag = tag
+    this.invalidate(LAYER_OVERLAY)
+  }
+
+  /** Phone look: this much of the right edge is under buttons at the legend's height: the legend wraps before them. */
+  setLegendRoom(room: number): void {
+    if (this.legendRoom === room) return
+    this.legendRoom = room
     this.invalidate(LAYER_OVERLAY)
   }
 
@@ -2178,7 +2187,13 @@ export class ChartEngine {
       }
       const own = this.titled && !pointed ? [] : this.mainPane.indicators.flatMap(valuesOf)
       if (own[0] && items.length) own[0] = { ...own[0], line: true }
-      this.legendBoxes.push(...paintLegend(p, place, [...items, ...own], this.plotWidth - 4, pointed ? 3 : 2))
+      const rows = pointed ? 3 : 2
+      const foot = place.top + rows * LEGEND_FOOT / 2
+      const crossed = this.levels.some((l) => {
+        const y = this.mainScale.toY(l.price)
+        return y >= place.top && y <= foot
+      })
+      this.legendBoxes.push(...paintLegend(p, place, [...items, ...own], Math.min(this.plotWidth - 4, this.width - this.legendRoom), rows, crossed ? t.background : undefined))
     }
     const studies = this.panes.length - 1
     for (let k = 1; k <= studies; k++) {

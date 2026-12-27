@@ -17,3 +17,11 @@ const LEAST = 120
 /** Where the prices end while a sheet covers `covers` of the window's height: above it. A pane that ends at none of the bars (`bottom` 0) is not at the window's foot, where sheets stand. */
 export const overSheet = (clear: Insets, height: number, covers: number): Insets =>
   clear.bottom && covers > clear.bottom && height - clear.top - covers >= LEAST ? { ...clear, bottom: covers } : clear
+
+/** The two buttons of the navigation bar, from the right edge, with room before them. */
+const BUTTONS = 124
+/**
+ * What of the right edge is under the navigation bar's buttons at the height of the legend, which begins at `top`: none
+ * where the bar ends above it, or there is no bar over this chart.
+ */
+export const legendRoom = (top: number, header: number, bare: boolean) => (!bare && top && header > top ? BUTTONS : 0)

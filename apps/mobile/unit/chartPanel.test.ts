@@ -5,6 +5,7 @@ import type { RowItem } from '../app/GlassRow'
 import { removeAlerts } from '../lib/alerts'
 import { barTakes, firstTake } from '../lib/barTakes'
 import { chartHere } from '../lib/chartHere'
+import { barSheet } from '../lib/nav'
 import { dragged } from '../lib/draggedOrder'
 import { draftLines, moveDraftLine } from '../lib/draftLines'
 import { setInterval } from '../lib/intervals'
@@ -26,7 +27,7 @@ const world = vi.hoisted(() => ({
   working: [] as unknown[]
 }))
 vi.mock('react', async (real) => ({ ...(await real<object>()), ...(await import('./hooks')).hooks }))
-vi.mock('one', () => ({ One: { Storage: {}, Clipboard: { setString: world.copy } }, useIsFocused: () => true, useReducedMotion: () => false }))
+vi.mock('one', () => ({ One: { Storage: {}, Clipboard: { setString: world.copy } }, useHeaderHeight: () => 0, useIsFocused: () => true, useReducedMotion: () => false }))
 vi.mock('one/ios', () => ({ iOS: { presentAlert: world.alert, Image: 'i' } }))
 vi.mock('one/ui', () => ({
   Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' },
@@ -69,6 +70,7 @@ vi.mock('../lib/useOrders', () => ({ useOrders: () => ({ working: world.working 
 vi.mock('../lib/subs', () => ({ useTicks: () => new Map(), useQuoteSubs() {}, useCandles: (s: string | undefined, _p: string, _t: number, on: typeof world.candles) => void (world.asked.push(s), (world.candles = on)) }))
 vi.mock('../lib/textScale', () => ({ barText: () => 1, pt: (n: number) => n, useTextScale: () => 1 }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 400, h: 300 }) }))
+vi.mock('../app/Page', () => ({ useRail: () => true }))
 vi.mock('../app/theme', () => ({ useDark: () => true }))
 vi.mock('../app/SheetBody', () => ({ SheetBody: 'div', SheetTitle: 'h2', TallSheet: 'section' }))
 
@@ -406,5 +408,7 @@ it('an indicator tapped lets go of the line in hand, and the simulator is named 
     chartHere.get()!.openIndicators()
     panel.render()
     expect(sheet()).toBe(to)
+    // the bar makes way for it
+    expect(barSheet.get()).toBe(to ? 'indicators' : null)
   }
 })

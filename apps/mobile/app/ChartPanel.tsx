@@ -7,13 +7,13 @@ import { CME_SESSION, ChartEngine, SERIES_TYPES, US_EQUITY_SESSION, newId, type 
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
 import { envLabel, type ShownEnv } from '@tasty-desk/core/orderWords'
 import { nameOf } from '@tasty-desk/core/symbols'
-import { One, useIsFocused, useReducedMotion } from 'one'
+import { One, useHeaderHeight, useIsFocused, useReducedMotion } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assistive } from '../lib/assistive'
 import { barTakes, firstTake } from '../lib/barTakes'
-import { legendFits, overSheet } from '../lib/chartFit'
+import { legendFits, legendRoom, overSheet } from '../lib/chartFit'
 import { chartHere, type ChartControls } from '../lib/chartHere'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
@@ -26,7 +26,7 @@ import { haptic } from '../lib/haptics'
 import { TEST_HOOKS } from '../lib/hooks'
 import { useInterval } from '../lib/intervals'
 import type { Insets } from '../lib/layout'
-import { ticketOpen } from '../lib/nav'
+import { barSheet, ticketOpen } from '../lib/nav'
 import { cancelOrder, changePrice, openTrade } from '../lib/orderEntry'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -43,6 +43,7 @@ import { chartTheme } from './chartTheme'
 import { GlassRow, type RowItem } from './GlassRow'
 import { Indicators, useIndicatorsCover } from './Indicators'
 import { NoticeStrip } from './NoticeStrip'
+import { useRail } from './Page'
 import { useSize } from './size'
 import { useDark } from './theme'
 
@@ -82,6 +83,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const online = c.state === 'ready'
   const tags = barText(useTextScale())
   const motion = !useReducedMotion()
+  const rail = useRail()
   const interval = useInterval(symbol.symbol)
   /** the indicators' sheet: with one of them open, or none */
   const [sheet, setSheet] = useState<{ at?: string } | null>(null)
@@ -153,6 +155,15 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
 
   useEffect(() => engine.setTheme(chartTheme(dark, online)), [engine, dark, online])
   useEffect(() => engine.setInsets(clear), [engine, clear])
+  const room = legendRoom(clear.top, useHeaderHeight(), full || rail)
+  useEffect(() => engine.setLegendRoom(room), [engine, room])
+  // the bar would shine through it, as through the bar's own sheets
+  const open = shown && !!sheet
+  useEffect(() => {
+    if (!open) return
+    barSheet.set('indicators')
+    return () => barSheet.set((s) => (s === 'indicators' ? null : s))
+  }, [open])
   useEffect(() => engine.setTitled(full), [engine, full])
   useEffect(() => engine.setMotion(motion), [engine, motion])
   useEffect(() => engine.setTagScale(Math.max(1, tags)), [engine, tags])
@@ -357,7 +368,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
             ) : null}
           </div>
         ) : null}
-        {assist ? <ChartAssist words={spoken()} acts={assistActs()} clear={clear} /> : null}
+        {assist ? <ChartAssist spoken={spoken} acts={assistActs()} clear={clear} /> : null}
         {row ? <GlassRow {...row} size={size} clear={{ ...clear, bottom: clear.bottom + TIMES }} testID={hold ? 'hold' : 'touched'} /> : null}
         {refused || (full && take) ? (
           <div className="plotFoot" style={{ left: clear.left + 8, right: clear.right + 8, bottom: clear.bottom + TIMES + 8 }}>

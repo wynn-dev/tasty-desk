@@ -232,6 +232,32 @@ describe('the phone look', () => {
     expect(paint().left).toContain('One')
   })
 
+  it('gives the legend a ground only where a level runs through it', () => {
+    const { chart, p, paint } = phone()
+    const grounds = () => p.overlay.ops.filter((o) => o.op === 'fillRect' && o.color === chart.theme.background && o.y < 14 + 32).length
+    chart.setLevels([{ price: chart.mainScale.fromY(300), text: 'One', color: 'mark' }])
+    paint()
+    expect(grounds()).toBe(0)
+    chart.setLevels([{ price: chart.mainScale.fromY(14 + 8), text: 'One', color: 'mark' }])
+    paint()
+    expect(grounds()).toBeGreaterThanOrEqual(4)
+  })
+
+  it('wraps the legend before the buttons that stand over the plot', () => {
+    // the iPhone 18 Pro
+    const { chart, p, paint } = phone({ insets: { top: 76, right: 0, bottom: 142, left: 0 } })
+    chart.resize(402, 874)
+    chart.addIndicator('ema')
+    const words = () => p.overlay.ops.flatMap((o) => (o.op === 'text' && o.y < 76 + 48 ? [{ text: o.text, x: o.x, y: o.y }] : []))
+    chart.handleGesture({ type: 'long-press', x: 150, y: 400 })
+    paint()
+    expect(Math.max(...words().map((w) => w.x))).toBeGreaterThan(402 - 200)
+    chart.setLegendRoom(200)
+    paint()
+    expect(words().map((w) => w.text)).toContain('Vol')
+    for (const w of words()) expect(w.x, w.text).toBeLessThan(402 - 200)
+  })
+
   const hold = (chart: ChartEngine, x: number, y: number, to = y) => {
     chart.handleGesture({ type: 'long-press', x, y })
     if (to !== y) chart.handleGesture({ type: 'pointer-move', x, y: to, pointer: 'touch', time: (clock += 20) })

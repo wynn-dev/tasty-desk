@@ -46,15 +46,14 @@ export function useIndicatorsCover(open: boolean): number {
 }
 
 export function All({ engine, at }: { engine: ChartEngine; at?: string }) {
-  // the engine keeps them: this only draws them again
-  const [, setRev] = useState(0)
+  // the engine keeps them; read from it while drawing they would stay as they were
+  const [{ on, volumeOn }, setShown] = useState(() => shownBy(engine))
   const [chosen, setChosen] = useState(at)
   const act = (change: () => void) => {
     haptic.select()
     change()
-    setRev((r) => r + 1)
+    setShown(shownBy(engine))
   }
-  const on = engine.getIndicators()
   const one = on.find((i) => i.id === chosen)
   const volume = () => act(() => engine.setShowVolume(!engine.showVolume))
   return (
@@ -68,7 +67,7 @@ export function All({ engine, at }: { engine: ChartEngine; at?: string }) {
         {on.map((i) => (
           <Chip key={i.id} color={indicatorColor(i, engine.theme)} name={indicatorName(i.type)} setting={indicatorSetting(i)} open={i === one} hidden={i.hidden} testID={`ind-chip-${i.type}`} onClick={() => act(() => setChosen(i === one ? undefined : i.id))} />
         ))}
-        {engine.showVolume ? <Chip color={engine.theme.text} name="Volume" setting="" testID="ind-chip-volume" onClick={volume} /> : null}
+        {volumeOn ? <Chip color={engine.theme.text} name="Volume" setting="" testID="ind-chip-volume" onClick={volume} /> : null}
       </div>
       {one ? (
         <Settings key={one.id} engine={engine} ind={one} act={act} close={() => setChosen(undefined)} />
@@ -81,13 +80,15 @@ export function All({ engine, at }: { engine: ChartEngine; at?: string }) {
               else engine.addIndicator(type)
             })} />
           ))}
-          <Choice name="Volume" on={engine.showVolume} testID="ind-volume" onClick={volume} />
+          <Choice name="Volume" on={volumeOn} testID="ind-volume" onClick={volume} />
         </div>
       )}
       <div className="sheetEnd" />
     </div>
   )
 }
+
+const shownBy = (engine: ChartEngine) => ({ on: engine.getIndicators(), volumeOn: engine.showVolume })
 
 const Chip = ({ color, name, setting, open, hidden, testID, onClick }: { color: string; name: string; setting: string; open?: boolean; hidden?: boolean; testID: string; onClick: () => void }) => (
   <button type="button" className={open ? 'indChip indChipOpen' : 'indChip'} style={hidden ? { opacity: 0.55 } : undefined} aria-expanded={open} aria-label={`${name} ${setting}${hidden ? ', hidden' : ''}`} data-testid={testID} onClick={onClick}>

@@ -2,11 +2,18 @@
 // server receives, and the words the send button shows. Pure; unit tested.
 import { isBuy, isEntry, orderRole, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
 import { filledNothing, fillPrice, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
-import { describeRequest, doubtText, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
-import type { AgentApproval, BracketRequest, Instrument, Order, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
+import { orderNow } from '@tasty-desk/core/changed'
+import { describeChanged, describeRequest, doubtText, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
+import type { AgentApproval, BracketRequest, Instrument, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import type { Changed } from '@tasty-desk/core/orderWords'
 
 export * from '@tasty-desk/core/orderWords'
+
+/** The words of an order that was sent, on the terms it has now if it was changed since: what works is said, not what was sent first. */
+export function wordsNow(i: OrderIntent, sent: string, seen: Parameters<typeof orderNow>[1]): string {
+  const now = i.operation === 'place' || i.operation === 'bracket' ? orderNow(i, seen) : undefined
+  return now ? describeChanged(i, now) : sent
+}
 
 export interface TicketLeg {
   instrument: Instrument

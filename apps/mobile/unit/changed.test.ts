@@ -8,7 +8,7 @@ vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {
 
 import { account, applyAccount, chooseAccount, clearAccounts } from '../lib/data'
 import { outcomeOf, replacementOf } from '../lib/intents'
-import { asChanged, describeChanged, describeIntent, draftOf } from '../lib/ticket'
+import { asChanged, describeChanged, describeIntent, draftOf, wordsNow } from '../lib/ticket'
 import { toApiOrder } from '@tasty-desk/core/orders'
 import { donePrice, priceOf } from '../lib/orderRows'
 import { intentOf } from './intents'
@@ -216,6 +216,14 @@ describe('the ticket of an order that was changed', () => {
     expect(said([old, works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.20 CR · DAY · SIM')
     // and once more, to another time in force
     expect(said([old, works('1000005', 4.2, { status: 'Cancelled', replacesOrderId: '1000002' }), works('1000009', 4.35, { timeInForce: 'GTC', replacesOrderId: '1000005' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.35 CR · GTC · SIM')
+  })
+
+  it('its notice says it too, and the words that were sent only while they stand', () => {
+    const notice = (i: OrderIntent, orders: Order[]) => wordsNow(i, 'as it was sent', { orders, intents: [] })
+    expect(notice(strangle, [works('1000002', 4)])).toBe('as it was sent')
+    expect(notice(strangle, [old, works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.20 CR · DAY · SIM')
+    // a change and a cancel are named by what was asked
+    expect(notice(change('i2', '1000002', { broker: became('1000005', '1000002') }), [works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('as it was sent')
   })
 
   it('has it from the change while the new order is not in the list yet', () => {

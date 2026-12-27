@@ -15,7 +15,7 @@ import { orderSheet } from '../lib/orderSheet'
 import { noteTold, sent, sentTo } from '../lib/sent'
 import { showOrder } from '../lib/state'
 import { useStore } from '../lib/store'
-import { cancelHeadline, changeHeadline, describeIntent, describeSummary, plainWords } from '../lib/ticket'
+import { cancelHeadline, changeHeadline, describeIntent, describeSummary, plainWords, wordsNow } from '../lib/ticket'
 import { sentWords, UnansweredOutcome } from './IntentNotice'
 import { NoticeStrip } from './NoticeStrip'
 
@@ -107,10 +107,11 @@ function Result({ intent: i, title, onClose }: { intent: OrderIntent; title: str
   const orders = useStore(everyOrder)
   const known = useStore(intents)
   const [failed, setFailed] = useState<string | undefined>()
-  const o = outcomeOf(i, { orders, intents: known })
+  const seen = { orders, intents: known }
+  const o = outcomeOf(i, seen)
   const id = i.broker?.orderId ?? i.targetOrderId
   return (
-    <NoticeStrip sign={o.tone} title={commas(title)} onOpen={id ? () => showOrder({ account: i.accountNumber, id }) : undefined} onClose={onClose} testID="answer">
+    <NoticeStrip sign={o.tone} title={commas(wordsNow(i, title, seen))} onOpen={id ? () => showOrder({ account: i.accountNumber, id }) : undefined} onClose={onClose} testID="answer">
       <span className="noticeMore">
         <span className={o.tone === 'ok' ? 'up' : o.tone === 'bad' ? 'down' : 'accent'}>{commas(o.text).replace(/\.$/, '')}</span>
         {`, account ${tail(i.accountNumber)}`}

@@ -75,11 +75,12 @@ export function TicketReview({ phase: p, draft, gate, part }: { phase: InReview;
   )
 }
 
-/** What the server stored, in rows; in its own lines where those cannot be told apart (lib/reviewWords.ts). */
-function Stored({ intent: i }: { intent: OrderIntent }) {
+/** What the server stored, in rows; in its own lines where those cannot be told apart (lib/reviewWords.ts). `terms`: over them, where no head says them. */
+export function Stored({ intent: i, terms }: { intent: OrderIntent; terms?: true }) {
   const w = reviewWords(i)
   return (
     <div className="tkRows tkPair">
+      {terms && w ? <span className="tkTerms2 tkWhole">{w.terms}</span> : null}
       <div className="tkWhole" data-testid="review-summary">
         {w ? (
           <>

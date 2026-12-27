@@ -4,11 +4,11 @@ import type { Order } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { unseen } from '../lib/answers'
 import { arrangement, chooseLayout, type LayoutInput } from '../lib/layout'
-import { closeAnswered, openCancel, openChange, orderSheet, screenMoved } from '../lib/orderSheet'
+import { closeAnswered, openCancel, openChange, openClose, orderSheet, screenMoved } from '../lib/orderSheet'
 import { DUO_POSES } from '../lib/testing'
 import { intentOf } from './intents'
 
-const phases = vi.hoisted(() => ({ cancel: { kind: 'editing' } as object, change: { kind: 'editing' } as object }))
+const phases = vi.hoisted(() => ({ cancel: { kind: 'editing' } as object, change: { kind: 'editing' } as object, close: { kind: 'editing' } as object }))
 vi.mock('one', () => ({ One: { AppState: { current: () => 'active' } } }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
 vi.mock('../lib/lock', () => ({ lock: { get: () => ({ locked: false }) } }))
@@ -17,10 +17,13 @@ vi.mock('../lib/gate', () => ({ tradeGate: () => ({ canPreview: false }) }))
 vi.mock('../lib/orders', () => ({
   cancelPhase: { get: () => phases.cancel },
   changePhase: { get: () => phases.change },
+  closePhase: { get: () => phases.close },
   editCancel: () => {},
   editChange: () => {},
+  editClose: () => {},
   reviewCancel: () => {},
-  reviewChange: () => {}
+  reviewChange: () => {},
+  reviewClose: () => {}
 }))
 
 interface Screen {
@@ -78,4 +81,25 @@ describe.each(Object.keys(ways))('a %s confirmed after the screen changed under 
       expect(told(way, s, { ...s, shape })).toBe(0)
     }
   })
+})
+
+it('a close is told on the screen it was made on too: the row of its position says nothing of it', () => {
+  screenMoved()
+  unseen.set([])
+  openClose({ accountNumber: 'SIM0001' } as never)
+  phases.close = { kind: 'sent', label: 'SELL 100 NVDA', intent: intentOf({ outcome: 'accepted' }) }
+  closeAnswered()
+  phases.close = { kind: 'editing' }
+  expect(orderSheet.get()).toBeNull()
+  expect(unseen.get()).toMatchObject([{ words: 'SELL 100 NVDA · account …0001' }])
+})
+
+it('nothing else opens over a close that is being sent', () => {
+  openClose({ accountNumber: 'SIM0001' } as never)
+  phases.close = { kind: 'sending' }
+  for (const way of Object.values(ways)) way()
+  openClose({ accountNumber: 'SIM0002' } as never)
+  phases.close = { kind: 'editing' }
+  expect(orderSheet.get()).toMatchObject({ kind: 'close', target: { accountNumber: 'SIM0001' } })
+  orderSheet.set(null)
 })

@@ -10,17 +10,20 @@
 //   changePrice(order)                       types a new price
 //   changePrice(order, price)                its line was dragged there: the bar has Review
 //   cancelOrder(order), cancelBracket(order)
+//   whyNoClose(p), closePosition(p)          one stock position, with nothing else working on it
 //
 // An order that was being written is never lost to a new one: it waits behind
 // it, for Undo in the ticket (lib/staging.ts).
 import { isOption } from '@tasty-desk/core/symbols'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import { barTakes } from './barTakes'
+import { closeTarget, SAY, touches, whyNotClose } from './closePosition'
 import { call } from './conn'
 import { dragOrder } from './draggedOrder'
 import { openTicket, ticketOpen } from './nav'
 import { openContract } from './openContract'
-import { openCancel, openChange } from './orderSheet'
+import { closeFacts } from './orders'
+import { openCancel, openChange, openClose } from './orderSheet'
 import type { NetPrice } from './pricing'
 import { clearForNew, priceStaged, stageStrategy, startOrder } from './staging'
 import { selectSymbol, showOrder, ui } from './state'
@@ -86,10 +89,6 @@ export const cancelBracket = (o: Order) => openCancel({ accountNumber: o.account
 
 /**
  * What a position offers.
- *
- * There is no Close: a new order beside working exits can turn the position
- * around, and the safety check of a plain one has not passed. When it has, it is
- * a kind of its own here, and nothing that calls these changes.
  */
 export type PositionOffer =
   /** an order filled in it, and what is held now is not known yet */
@@ -99,12 +98,6 @@ export type PositionOffer =
   /** the ordinary ticket, nothing filled in */
   | { kind: 'trade' }
 
-/** An order that names it, or that has a leg of its underlying which its report does not name. */
-const touches = (o: Order, p: Position) => {
-  const legs = [...o.legs, ...(o.missingLegs ?? [])]
-  if (legs.some((l) => l.symbol === p.symbol)) return true
-  return (!legs.length || legs.some((l) => !l.symbol)) && o.underlying === p.underlying
-}
 export const ordersOn = (p: Position, working: readonly Order[]) => working.filter((o) => o.accountNumber === p.accountNumber && touches(o, p))
 
 /** `working`: from `useOrders`, which knows of replaced orders too. */
@@ -118,4 +111,21 @@ export function openPosition(p: Position, working: readonly Order[]) {
   const offered = positionOffer(p, working)
   if (offered.kind === 'orders') showOrder({ account: p.accountNumber, id: offered.orders[0].id })
   else if (offered.kind === 'trade') openTrade({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? '', multiplier: p.multiplier })
+}
+
+/**
+ * Why a position has no Close of its own; undefined: offer it. Read it while
+ * drawing the row, and leave the button out for any reason: `positionOffer`
+ * says what there is instead.
+ */
+export function whyNoClose(p: Position): string | undefined {
+  const facts = closeFacts()
+  const target = closeTarget(p, facts)
+  return target ? whyNotClose(target, facts) : SAY.kind
+}
+
+/** Review the one order that ends it, for confirming. Nothing is sent. */
+export function closePosition(p: Position) {
+  const target = closeTarget(p, closeFacts())
+  if (target && !whyNoClose(p)) openClose(target)
 }

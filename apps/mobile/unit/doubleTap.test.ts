@@ -65,7 +65,7 @@ vi.mock('../lib/conn', async () => {
 })
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet() {}, closeAnswered() {}, orderSheet: { get: () => null, subscribe: () => () => {} } }))
 vi.mock('../app/reserve', async () => ({ windowShape: (await import('../lib/store')).createStore(null) }))
-vi.mock('../app/Page', async () => ({ barInsets: (await import('../lib/store')).createStore({ top: 0, right: 0, bottom: 0, left: 0 }) }))
+vi.mock('../app/Page', async () => ({ usePaneInsets: () => ({ top: 0, bottom: 0 }), barInsets: (await import('../lib/store')).createStore({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 0, h: 0 }) }))
 vi.mock('../app/LiveChart', () => ({ LiveChart: 'canvas' }))
 vi.mock('../app/IntentNotice', () => ({ IntentNotice: () => null }))

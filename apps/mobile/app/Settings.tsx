@@ -12,12 +12,14 @@ import { settings, type Appearance } from '../lib/state'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { ActButton } from './ActButton'
+import { usePaneInsets } from './Page'
 import { formRow, PickerRow, SettingsForm, ToggleRow, Value } from './SettingsForm'
 
 /** Keep the confirmation in view, clear of the scrolling form. */
 function Ask({ words, no, yes, testID, onNo, onYes }: { words: string[]; no: string; yes: string; testID: string; onNo: () => void; onYes: () => void }) {
+  const { bottom } = usePaneInsets()
   return (
-    <div className="col scroll" style={{ gap: 12, maxHeight: '85%', padding: '16px 20px', backgroundColor: 'var(--raised)' }} data-testid={`${testID}-ask`}>
+    <div className="col scroll" style={{ gap: 12, marginBottom: bottom, maxHeight: '85%', padding: '16px 20px', backgroundColor: 'var(--raised)' }} data-testid={`${testID}-ask`}>
       {words.map((w) => (
         <span key={w} style={{ fontSize: pt(15) }}>
           {w}

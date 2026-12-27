@@ -8,7 +8,7 @@ export function SettingSwitch({ label, on, disabled, testID, change }: SwitchPro
       testID={testID}
       isOn={on}
       onIsOnChange={change}
-      swiftStyle={{ labelsHidden: true, disabled }}
+      swiftStyle={{ labelsHidden: true, disabled, height: 44 }}
       style={{ width: 64, height: 44 }}
     />
   )

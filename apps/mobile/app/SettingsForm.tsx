@@ -10,8 +10,19 @@ export const formRow = { minHeight: 32, listRowInsets: { edges: 'vertical', leng
 
 export function SettingsForm({ children, testID }: { children: ReactNode; testID: string }) {
   const dark = useDark()
+  // The form already clears the navigation and tab bars. Only the floating
+  // symbol bar (48 pt and its 12 pt gap) needs a scroll content margin.
   return (
-    <iOS.Form style={{ flex: 1 }} testID={testID} colorScheme={dark ? 'dark' : 'light'} tint={dark ? '#e8a93a' : '#8f5e07'}>
+    <iOS.Form
+      style={{ flex: 1 }}
+      testID={testID}
+      colorScheme={dark ? 'dark' : 'light'}
+      tint={dark ? '#e8a93a' : '#8f5e07'}
+      swiftStyle={{
+        contentMarginsWithEdgesAndLengthAndPlacement: { edges: 'bottom', length: 60, placement: 'scrollContent' },
+        scrollEdgeEffectStyle: { edges: 'vertical', style: 'soft' }
+      }}
+    >
       {children}
     </iOS.Form>
   )

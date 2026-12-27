@@ -16,8 +16,9 @@ vi.mock('one/ios', () => ({ iOS: {
     if (label === 'Copy diagnostics') world.press = onPress
     return label ?? children
   },
-  HStack: 'div', Slot: 'div', Spacer: 'i', Image: () => null, Picker: () => null
+  HStack: ({ children }: any) => children, Slot: 'div', Spacer: 'i', Image: () => null, Picker: () => null
 } }))
+vi.mock('../app/Page', () => ({ usePaneInsets: () => ({ top: 0, bottom: 0 }) }))
 vi.mock('../app/theme', () => ({ useDark: () => true }))
 vi.mock('../lib/conn', () => ({ APP_VERSION: '1', conn: { get: () => world.conn } }))
 vi.mock('../lib/store', () => ({ useStore: (s: { get(): unknown }) => s.get() }))

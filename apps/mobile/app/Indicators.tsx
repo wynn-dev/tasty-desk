@@ -1,0 +1,170 @@
+// The indicators, in a low sheet so the chart above shows each one at once.
+// Those on the chart are chips on top; a chip opens its settings.
+import type { ChartEngine, IndicatorConfig, ParamSpec } from '@tasty-desk/charts'
+import { getIndicator } from '@tasty-desk/charts'
+import * as UI from 'one/ui'
+import { useEffect, useState, type ReactNode } from 'react'
+import { INDICATORS, indicatorColor, indicatorName, indicatorSetting, settingOf } from '../lib/indicatorWords'
+import { haptic } from '../lib/haptics'
+import { useTextScale } from '../lib/textScale'
+import { SettingMenu } from './SettingMenu'
+import { SettingSwitch } from './SettingSwitch'
+import { SheetBody } from './SheetBody'
+import { Sign } from './Sign'
+
+const HEIGHT = 430
+
+const SOURCES = ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'] as const
+const SOURCE: Record<string, string> = { open: 'Open', high: 'High', low: 'Low', close: 'Close', hl2: 'High and low', hlc3: 'High, low and close', ohlc4: 'All four prices' }
+
+/** `at`: the one whose settings it opens with. */
+export function Indicators({ open, engine, at, onClose }: { open: boolean; engine: ChartEngine; at?: string; onClose: () => void }) {
+  // grown text needs more than the low sheet has
+  const snaps = useTextScale() > 1.1 ? [HEIGHT, 1] : [HEIGHT]
+  return (
+    <UI.Sheet.Root open={open} snapPoints={snaps} defaultSnapPoint={HEIGHT} onOpenChange={(o) => !o && onClose()}>
+      <UI.Sheet.Viewport>
+        <UI.Sheet.Popup>
+          <SheetBody tall open={open} testID="indicators" style={{ flex: 1, minHeight: 0 }}>
+            {open ? <All key={at} engine={engine} at={at} /> : null}
+          </SheetBody>
+        </UI.Sheet.Popup>
+      </UI.Sheet.Viewport>
+    </UI.Sheet.Root>
+  )
+}
+
+export function All({ engine, at }: { engine: ChartEngine; at?: string }) {
+  // the engine keeps them: this only draws them again
+  const [, setRev] = useState(0)
+  const [chosen, setChosen] = useState(at)
+  const act = (change: () => void) => {
+    haptic.select()
+    change()
+    setRev((r) => r + 1)
+  }
+  const on = engine.getIndicators()
+  const one = on.find((i) => i.id === chosen)
+  const volume = () => act(() => engine.setShowVolume(!engine.showVolume))
+  return (
+    <div className="col scroll grow">
+      <div className="indHead">
+        <UI.Sheet.Title style={{ margin: 0, padding: 0, display: 'flex' }}>
+          <span className="quoteName">Indicators</span>
+        </UI.Sheet.Title>
+      </div>
+      <div className="indChips">
+        {on.map((i) => (
+          <Chip key={i.id} color={indicatorColor(i, engine.theme)} name={indicatorName(i.type)} setting={indicatorSetting(i)} open={i === one} hidden={i.hidden} testID={`ind-chip-${i.type}`} onClick={() => act(() => setChosen(i === one ? undefined : i.id))} />
+        ))}
+        {engine.showVolume ? <Chip color={engine.theme.text} name="Volume" setting="" testID="ind-chip-volume" onClick={volume} /> : null}
+      </div>
+      {one ? (
+        <Settings key={one.id} engine={engine} ind={one} act={act} close={() => setChosen(undefined)} />
+      ) : (
+        <div className="indAll">
+          {INDICATORS.map(([type, name]) => (
+            <Choice key={type} name={name} on={on.some((i) => i.type === type)} testID={`ind-${type}`} onClick={() => act(() => {
+              const last = on.findLast((i) => i.type === type)
+              if (last) engine.removeIndicator(last.id)
+              else engine.addIndicator(type)
+            })} />
+          ))}
+          <Choice name="Volume" on={engine.showVolume} testID="ind-volume" onClick={volume} />
+        </div>
+      )}
+      <div className="sheetEnd" />
+    </div>
+  )
+}
+
+const Chip = ({ color, name, setting, open, hidden, testID, onClick }: { color: string; name: string; setting: string; open?: boolean; hidden?: boolean; testID: string; onClick: () => void }) => (
+  <button type="button" className={open ? 'indChip indChipOpen' : 'indChip'} style={hidden ? { opacity: 0.55 } : undefined} aria-expanded={open} aria-label={`${name} ${setting}${hidden ? ', hidden' : ''}`} data-testid={testID} onClick={onClick}>
+    <span className="indDash" style={{ backgroundColor: color }} />
+    <span>{name}</span>
+    {setting ? <span className="indSetting">{setting}</span> : null}
+  </button>
+)
+
+const Choice = ({ name, on, testID, onClick }: { name: string; on: boolean; testID: string; onClick: () => void }) => (
+  <button type="button" className={on ? 'indChoice accent' : 'indChoice'} aria-pressed={on} data-testid={testID} onClick={onClick}>
+    <span>{name}</span>
+    {on ? <Sign name="checkmark" size={14} tone="accent" /> : null}
+  </button>
+)
+
+function Settings({ engine, ind, act, close }: { engine: ChartEngine; ind: IndicatorConfig; act: (change: () => void) => void; close: () => void }) {
+  const def = getIndicator(ind.type)
+  if (!def) return null
+  const params = { ...def.defaults, ...ind.params }
+  const set = (key: string, value: number | string | boolean) => act(() => engine.updateIndicator(ind.id, { ...params, [key]: value }))
+  const name = indicatorName(ind.type)
+  return (
+    <div className="indSettings" data-testid="ind-settings">
+      {def.params.map((p) => (
+        <Row key={p.key} label={p.label}>
+          {p.kind === 'source' ? (
+            <SettingMenu label={p.label} value={String(params[p.key])} choices={SOURCES} describe={(s) => SOURCE[s] ?? s} change={(s) => set(p.key, s)} testID={`ind-set-${p.key}`} />
+          ) : p.kind === 'bool' ? (
+            <SettingSwitch label={p.label} on={!!params[p.key]} testID={`ind-set-${p.key}`} change={(v) => set(p.key, v)} />
+          ) : (
+            <NumberBox spec={p} value={Number(params[p.key])} set={(v) => set(p.key, v)} />
+          )}
+        </Row>
+      ))}
+      <div className="indActs">
+        <button type="button" className="btn btnSm" data-testid="ind-hide" onClick={() => act(() => engine.setIndicatorHidden(ind.id, !ind.hidden))}>
+          {ind.hidden ? 'Show' : 'Hide'}
+        </button>
+        <button type="button" className="btn btnSm" data-testid="ind-again" onClick={() => act(() => engine.addIndicator(ind.type))}>
+          Another {name}
+        </button>
+        <button
+          type="button"
+          className="btn btnSm btnDanger"
+          data-testid="ind-remove"
+          onClick={() => {
+            act(() => engine.removeIndicator(ind.id))
+            close()
+          }}
+        >
+          Remove
+        </button>
+      </div>
+    </div>
+  )
+}
+
+const Row = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div className="indRow">
+    <span className="grow">{label}</span>
+    {children}
+  </div>
+)
+
+/** On the chart as it is typed; what is no number for it goes back when the box is left. */
+function NumberBox({ spec, value, set }: { spec: ParamSpec; value: number; set: (v: number) => void }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => {
+    if (settingOf(text, spec) !== value) setText(String(value))
+    // only a value that came from elsewhere
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value])
+  return (
+    <input
+      className="input"
+      style={{ width: 92, textAlign: 'right' }}
+      inputMode={spec.kind === 'int' ? 'numeric' : 'decimal'}
+      value={text}
+      aria-label={spec.label}
+      data-testid={`ind-set-${spec.key}`}
+      onChange={(e) => {
+        const typed = (e.target as HTMLInputElement).value
+        setText(typed)
+        const v = settingOf(typed, spec)
+        if (v !== undefined && v !== value) set(v)
+      }}
+      onBlur={() => setText(String(value))}
+    />
+  )
+}

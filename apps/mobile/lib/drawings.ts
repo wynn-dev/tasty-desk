@@ -30,6 +30,8 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 interface Watcher {
   show(list: Drawing[]): void
+  /** what the server does not have yet, after `show` */
+  unsent(ids: ReadonlySet<string>): void
   refused(why: string): void
 }
 const watchers = new Map<string, Set<Watcher>>()
@@ -40,11 +42,17 @@ function put(key: string, e: Entry) {
   all[key] = e
   writeJson(book!.key, all)
   each(key, (w) => w.show(e.list))
+  each(key, (w) => w.unsent(unsentOf(e)))
 }
+
+const unsentOf = ({ list, base }: Entry): ReadonlySet<string> =>
+  new Set(base ? list.filter((d) => !base.some((b) => same(b, d))).map((d) => d.id) : [])
 
 // Only the drawings go to disk. Keep the complete document for the next
 // conditional write so other clients' fields round-trip even on older phones.
 const RETRY_MS = 5000
+/** Sent sooner than this, a drawing never says that it waits. */
+const WAIT_MS = 1000
 const current = new Map<string, UserStateEntry | undefined>()
 let busy = new Set<string>()
 
@@ -110,7 +118,11 @@ onServer('ready', () => {
   busy = new Set()
   current.clear()
   const all = symbols()
-  for (const key of watchers.keys()) each(key, (w) => w.show(all[key]?.list ?? []))
+  for (const key of watchers.keys())
+    each(key, (w) => {
+      w.show(all[key]?.list ?? [])
+      w.unsent(unsentOf(all[key] ?? { list: [] }))
+    })
   for (const key of new Set([...watchers.keys(), ...Object.keys(all).filter((k) => all[k].base)])) void sync(key)
 })
 onServer('userState', (e) => {
@@ -155,17 +167,28 @@ export function bindDrawings(engine: ChartEngine, symbol: string, refused: (why:
     show(symbols()[key]?.list ?? [])
     refused(why)
   }
-  const watcher: Watcher = { show, refused }
+  let waits: ReturnType<typeof setTimeout> | undefined
+  const unsent = (ids: ReadonlySet<string>) => {
+    clearTimeout(waits)
+    if (ids.size) waits = setTimeout(() => engine.setWaiting(ids), WAIT_MS)
+    else engine.setWaiting(ids)
+  }
+  const watcher: Watcher = { show, unsent, refused }
   let set = watchers.get(key)
   if (!set) watchers.set(key, (set = new Set()))
   set.add(watcher)
   engine.setDrawings([])
-  show(symbols()[key]?.list ?? [])
+  const entry = symbols()[key]
+  if (entry) {
+    show(entry.list)
+    unsent(unsentOf(entry))
+  }
   void sync(key)
   return {
     save,
     stop() {
       save()
+      clearTimeout(waits)
       set.delete(watcher)
       if (!set.size && watchers.get(key) === set) watchers.delete(key)
     }

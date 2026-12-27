@@ -66,6 +66,14 @@ describe('undo and redo of drawings', () => {
     chart.redo()
     expect(ids(chart)).toEqual([])
   })
+  it('removes only the ones named, as one step', () => {
+    const { chart } = makeChart()
+    for (const id of ['a', 'b', 'c']) chart.addDrawing(line(id, 100))
+    chart.clearDrawings(['a', 'c', 'gone'])
+    expect(ids(chart)).toEqual(['b'])
+    chart.undo()
+    expect(ids(chart)).toEqual(['a', 'b', 'c'])
+  })
   it('a new edit ends redo; an edit that changed nothing is no step', () => {
     const { chart } = makeChart()
     chart.addDrawing(line('a', 100))

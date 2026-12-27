@@ -1,19 +1,40 @@
-import { ChartEngine, type Bar, type Drawing } from '@tasty-desk/charts'
+import { ChartEngine, type Bar, type ChartCallbacks, type Drawing } from '@tasty-desk/charts'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ChartPanel } from '../app/ChartPanel'
+import type { RowItem } from '../app/GlassRow'
+import { removeAlerts } from '../lib/alerts'
+import { barTakes, firstTake } from '../lib/barTakes'
+import { chartHere } from '../lib/chartHere'
+import { draftLines, moveDraftLine } from '../lib/draftLines'
 import { setInterval } from '../lib/intervals'
 import { ui } from '../lib/state'
-import { mount, type El } from './hooks'
+import { elements, mount, type El } from './hooks'
 
 const world = vi.hoisted(() => ({
   engines: [] as unknown[],
   cached: undefined as unknown,
   candles: (_: unknown[], _snapshot: boolean) => {},
-  save: vi.fn()
+  asked: [] as (string | undefined)[],
+  save: vi.fn(),
+  alert: vi.fn(),
+  copy: vi.fn(),
+  changePrice: vi.fn(),
+  openTrade: vi.fn(),
+  setAlert: vi.fn(),
+  conn: { state: 'ready', features: ['alerts'], device: { permissions: ['orders.modify'] } } as Record<string, unknown>,
+  working: [] as unknown[]
 }))
 vi.mock('react', async (real) => ({ ...(await real<object>()), ...(await import('./hooks')).hooks }))
-vi.mock('one', () => ({ One: { Storage: {} }, useIsFocused: () => true }))
-vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' }, Scroll: 'div', Canvas: 'canvas', Drawing: {} }))
+vi.mock('one', () => ({ One: { Storage: {}, Clipboard: { setString: world.copy } }, useIsFocused: () => true, useReducedMotion: () => false }))
+vi.mock('one/ios', () => ({ iOS: { presentAlert: world.alert, Image: 'i' } }))
+vi.mock('one/ui', () => ({
+  Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' },
+  Menu: { Root: 'menu', Trigger: 'button', Popup: 'div', Item: 'button', ItemIcon: 'i', SubmenuRoot: 'menu', SubmenuTrigger: 'button' },
+  Glass: 'div',
+  Scroll: 'div',
+  Canvas: 'canvas',
+  Drawing: {}
+}))
 vi.mock('one/gestures', () => ({ Gestures: {}, useGesture: () => null }))
 vi.mock('@tasty-desk/charts/skia', () => ({
   chartGesturePlan: () => null,
@@ -29,16 +50,18 @@ vi.mock('@tasty-desk/charts/skia', () => ({
 }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
 vi.mock('../lib/store', async (real) => ({ ...(await real<object>()), useStore: (s: { get(): unknown }, select = (x: unknown) => x) => select(s.get()) }))
-vi.mock('../lib/conn', () => ({ conn: { get: () => ({ state: 'ready', device: { permissions: [] } }) } }))
+vi.mock('../lib/conn', () => ({ conn: { get: () => world.conn, subscribe: () => () => {} } }))
+vi.mock('../lib/alerts', () => ({ alertsLocked: () => null, alertsOn: () => [], useAlerts: () => [], setAlert: world.setAlert, moveAlert: vi.fn(), removeAlerts: vi.fn(async () => {}) }))
 vi.mock('../lib/cache', () => ({ cachedBars: () => world.cached, rememberBars: () => {} }))
 vi.mock('../lib/drawings', () => ({ bindDrawings: () => ({ save: world.save, stop() {} }) }))
-vi.mock('../lib/haptics', () => ({ haptic: { select() {}, tap() {}, error() {}, success() {} } }))
+vi.mock('../lib/haptics', () => ({ haptic: { select() {}, tap() {}, warn() {}, error() {}, success() {} } }))
 vi.mock('../lib/quotes', () => ({}))
 vi.mock('../lib/orderSheet', () => ({ orderSheet: { get: () => null } }))
-vi.mock('../lib/orderEntry', () => ({ changePrice() {}, openPosition() {} }))
+vi.mock('../lib/orderEntry', () => ({ changePrice: world.changePrice, openTrade: world.openTrade, openPosition() {}, cancelOrder() {} }))
+vi.mock('../lib/draftLines', async () => ({ draftLines: (await import('../lib/store')).createStore<unknown[]>([]), moveDraftLine: vi.fn() }))
 vi.mock('../lib/settling', () => ({ useSettling: () => undefined, SETTLING_WORDS: {} }))
-vi.mock('../lib/useOrders', () => ({ useOrders: () => ({ working: [] }) }))
-vi.mock('../lib/subs', () => ({ useTicks: () => new Map(), useQuoteSubs() {}, useCandles: (_s: string, _p: string, _t: number, on: typeof world.candles) => void (world.candles = on) }))
+vi.mock('../lib/useOrders', () => ({ useOrders: () => ({ working: world.working }) }))
+vi.mock('../lib/subs', () => ({ useTicks: () => new Map(), useQuoteSubs() {}, useCandles: (s: string | undefined, _p: string, _t: number, on: typeof world.candles) => void (world.asked.push(s), (world.candles = on)) }))
 vi.mock('../lib/textScale', () => ({ barText: () => 1, pt: (n: number) => n, useTextScale: () => 1 }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 400, h: 300 }) }))
 vi.mock('../app/theme', () => ({ useDark: () => true }))
@@ -71,7 +94,8 @@ let last = 0
 beforeEach(() => {
   world.engines.length = 0
   world.cached = undefined
-  world.save.mockClear()
+  vi.clearAllMocks()
+  barTakes.set({})
   choose(`S${++last}`)
 })
 
@@ -169,36 +193,171 @@ it('a chart that opens before the last one of the symbol has gone takes its plac
 })
 
 const line = (id: string): Drawing => ({ id, type: 'hline', points: [{ time: START, price: 100 }] })
-const tools = (e: El) => e.props.title === 'Drawing tools'
-const text = (x: unknown): string => (Array.isArray(x) ? x.map(text).join('') : typeof x === 'object' && x && 'props' in x ? text((x as El).props.children) : typeof x === 'string' || typeof x === 'number' ? String(x) : '')
+const byId = (id: string) => (e: El) => e.props['data-testid'] === id
+/** What a glass row over the chart offers. */
+const offers = (panel: ReturnType<typeof open>): RowItem[] => panel.find((e) => (e.type as { name?: string }).name === 'GlassRow')?.props.items ?? []
+/** What the bar shows in place of its own controls, as its elements. */
+const inBar = () => {
+  const e = firstTake(barTakes.get()) as El
+  return elements((e.type as (p: unknown) => unknown)(e.props))
+}
+const reports = () => (engine() as unknown as { opts: ChartCallbacks }).opts
+const held = (panel: ReturnType<typeof open>, price: number) => {
+  // as the engine reports a finger that held the bars and was lifted
+  reports().onHold!({ x: 100, y: 100, price, time: START })
+  panel.render()
+}
 
-it('removing every drawing asks first, names how many, and removes those only', () => {
+it('removing every drawing asks first, names how many, and removes those only', async () => {
   const panel = open()
-  const row = () => panel.find(tools)!.props.options.find((o: { id: string }) => o.id === '__clear')
+  chartHere.get()!.draw()
+  panel.render()
+  const clear = () => inBar().find(byId('draw-clear'))
   // nothing to remove
-  expect(row()).toBeUndefined()
+  expect(clear()).toBeUndefined()
   engine().setDrawings([line('a'), line('b')])
+  engine().addDrawing(line('d'))
+  world.save.mockClear()
   panel.render()
-  expect(row()).toMatchObject({ danger: true })
-  panel.find(tools)!.props.onPick('__clear')
-  expect(engine().getDrawings()).toHaveLength(2)
-  expect(world.save).not.toHaveBeenCalled()
-  panel.render()
-  const ask = panel.find((e) => (e.type as { name?: string }).name === 'ClearSheet')!
-  const sheet = mount(ask.type as (p: unknown) => unknown, ask.props)
-  sheet.render()
-  expect(sheet.shown.map((e) => text(e))).toContain(`Remove all 2 drawings on ${ui.get().symbol.symbol}?`)
-  const press = (id: string) => sheet.find((e) => e.props['data-testid'] === id)!.props.onClick()
+  expect(clear()!.props.destructive).toBe(true)
   // the tap that opened it, made twice
-  press('drawings-clear-confirm')
-  expect(engine().getDrawings()).toHaveLength(2)
-  // one drawn on the Mac meanwhile was not asked about
-  engine().addDrawing(line('c'))
-  vi.useFakeTimers({ now: Date.now() + 1000 })
-  press('drawings-clear-confirm')
+  world.alert.mockResolvedValueOnce(['remove'])
+  clear()!.props.onClick()
+  expect(world.alert.mock.calls[0]![0].title).toBe(`Remove all 3 drawings on ${ui.get().symbol.symbol}?`)
+  await Promise.resolve()
+  expect(engine().getDrawings()).toHaveLength(3)
+  // kept
+  vi.useFakeTimers()
+  const answer = async (id: string) => {
+    let say!: (a: [string]) => void
+    world.alert.mockReturnValueOnce(new Promise((ok) => (say = ok)))
+    clear()!.props.onClick()
+    // one drawn on the Mac meanwhile was not asked about
+    if (id === 'remove') engine().addDrawing(line('c'))
+    vi.advanceTimersByTime(1000)
+    say([id])
+    await vi.runAllTimersAsync()
+  }
+  await answer('keep')
+  expect(engine().getDrawings()).toHaveLength(3)
+  world.save.mockClear()
+  await answer('remove')
   vi.useRealTimers()
   expect(engine().getDrawings().map((d) => d.id)).toEqual(['c'])
   expect(world.save).toHaveBeenCalled()
+})
+
+it('a price held offers an order below or above the last one, an alert, a line and the price', () => {
+  const panel = open()
+  world.candles(bars(0, 100), true)
   panel.render()
-  expect(panel.find((e) => (e.type as { name?: string }).name === 'ClearSheet')).toBeUndefined()
+  held(panel, 90)
+  expect(offers(panel).map((i) => i.label)).toEqual(['Buy limit', 'Alert', 'Line', 'Copy'])
+  offers(panel)[0]!.onClick()
+  // the ticket is opened, and nothing else happens
+  expect(world.openTrade).toHaveBeenCalledWith(ui.get().symbol, { side: 'buy', price: 90 })
+  expect(world.changePrice).not.toHaveBeenCalled()
+  held(panel, 110)
+  expect(offers(panel)[0]!.label).toBe('Sell limit')
+  offers(panel)[2]!.onClick()
+  expect(engine().getDrawings()).toMatchObject([{ type: 'hline', points: [{ time: START, price: 110 }] }])
+  offers(panel)[3]!.onClick()
+  expect(world.copy).toHaveBeenCalledWith('110.00')
+})
+
+it('offline and read-only offer no order', () => {
+  const panel = open()
+  world.candles(bars(0, 100), true)
+  for (const c of [{ state: 'offline' }, { status: { readOnly: true } }]) {
+    const was = world.conn
+    world.conn = { ...was, ...c }
+    panel.render()
+    held(panel, 90)
+    expect(offers(panel).map((i) => i.id)).not.toContain('order')
+    world.conn = was
+  }
+})
+
+it('an alert set where the finger held is said in the bar and can be taken back', async () => {
+  world.setAlert.mockResolvedValue({ id: 'n1', price: 90 })
+  const panel = open()
+  world.candles(bars(0, 100), true)
+  panel.render()
+  held(panel, 90)
+  offers(panel).find((i) => i.id === 'alert')!.onClick()
+  await Promise.resolve()
+  await Promise.resolve()
+  panel.render()
+  expect(world.setAlert).toHaveBeenCalledWith(ui.get().symbol, 90)
+  expect(inBar().map((e) => e.props.children)).toContain('Alert set at 90.00')
+  inBar().find(byId('alert-undo'))!.props.onClick()
+  expect(removeAlerts).toHaveBeenCalledWith(['n1'])
+  panel.render()
+  expect(firstTake(barTakes.get())).toBeUndefined()
+})
+
+it('a draft line dragged moves the price in the ticket, and never opens a change', () => {
+  draftLines.set([{ id: 'stop', price: 95, label: 'Stop -$390', draggable: true }])
+  const panel = open()
+  world.candles(bars(0, 100), true)
+  reports().onOrderDragPreview!('draft:stop', 94)
+  expect(moveDraftLine).toHaveBeenLastCalledWith('stop', 94)
+  reports().onOrderDrag!('draft:stop', 93, ['draft:stop'])
+  expect(moveDraftLine).toHaveBeenLastCalledWith('stop', 93)
+  expect(world.changePrice).not.toHaveBeenCalled()
+  panel.unmount()
+  draftLines.set([])
+})
+
+it('a working order dragged fills in a change at that price, and the chart sends nothing', () => {
+  const symbol = ui.get().symbol.symbol
+  world.working = [
+    {
+      id: 'w1', accountNumber: 'A', underlying: symbol, status: 'Live', orderType: 'Limit', timeInForce: 'GTC', price: 90, editable: true, cancellable: true,
+      legs: [{ symbol, instrumentType: 'Equity', action: 'Buy to Open', quantity: 100, remainingQuantity: 100, fills: [] }]
+    }
+  ]
+  open()
+  world.candles(bars(0, 100), true)
+  reports().onOrderDragPreview!('w1', 89)
+  expect(world.changePrice).not.toHaveBeenCalled()
+  reports().onOrderDrag!('w1', 88, ['w1'])
+  expect(world.changePrice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'w1', price: 90 }), 88)
+  expect(world.openTrade).not.toHaveBeenCalled()
+  world.working = []
+})
+
+it('says when there are no bars, and when the server says nothing, and asks again', () => {
+  vi.useFakeTimers()
+  const panel = open()
+  expect(panel.find(byId('chart-none'))).toBeUndefined()
+  vi.advanceTimersByTime(12_000)
+  panel.render()
+  expect(panel.find(byId('chart-again'))).toBeDefined()
+  world.asked.length = 0
+  panel.find(byId('chart-again'))!.props.onClick()
+  for (let i = 0; i < 3; i++) panel.render()
+  // let go of once and asked for again
+  expect(world.asked).toEqual([undefined, ui.get().symbol.symbol, ui.get().symbol.symbol])
+  world.candles([], true)
+  panel.render()
+  expect(elements(panel.find(byId('chart-none'))).map((e) => e.props.children)).toContain('No data for this interval')
+  world.candles(bars(0, 10), true)
+  panel.render()
+  expect(panel.find(byId('chart-none'))).toBeUndefined()
+  vi.useRealTimers()
+})
+
+it('the chart before stays drawn, pale, until the next one has bars', () => {
+  const panel = open()
+  world.candles(bars(0, 100), true)
+  panel.render()
+  const pale = () => panel.find(byId('chart-plot'))!.props.className.includes('plotWaits')
+  expect(pale()).toBe(false)
+  setInterval(ui.get().symbol.symbol, '1h')
+  panel.render()
+  expect(pale()).toBe(true)
+  world.candles(bars(0, 100), true)
+  panel.render()
+  expect(pale()).toBe(false)
 })

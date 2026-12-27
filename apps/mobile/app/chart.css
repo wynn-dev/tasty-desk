@@ -1,9 +1,248 @@
-/* The chart's own parts and the quote's details. */
-.stats {
-  display: grid;
-  grid-template-columns: repeat(4, auto);
-  border-bottom: 1px solid var(--line);
+/* The chart's own parts, its tools in the bar, and the indicators' sheet. */
+.plot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  touch-action: none;
+  opacity: 1;
+  transition: opacity 0.15s ease-out;
 }
+/* the chart before it, until there are bars for this one */
+.plotWaits {
+  opacity: 0.32;
+}
+.plotSays {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  font-size: calc(15px * var(--fs));
+  color: var(--muted);
+  text-align: center;
+  pointer-events: box-none;
+}
+/* over the end of the plot: why something was refused, and the bar's words while there is no bar */
+.plotFoot {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: box-none;
+}
+.plotBar {
+  width: 322px;
+  max-width: 100%;
+  height: 52px;
+  display: flex;
+  flex-direction: row;
+}
+
+/* what can be done with a held price, an alert, an indicator */
+@keyframes glassIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.glassRow {
+  position: absolute;
+  animation: glassIn 0.16s ease-out;
+}
+.glassParts {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: row;
+  border-radius: 24px;
+  overflow: hidden;
+}
+.glassPart {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: calc(11.5px * var(--tb, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* the bar while drawing */
+.drawRow {
+  padding: 0 5px;
+  height: 100%;
+}
+.drawTool {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background-color: transparent;
+}
+.drawTool:disabled {
+  opacity: 0.38;
+}
+.drawDisc {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 17px;
+}
+.drawDiscOn {
+  background-color: var(--accent-fill);
+}
+.drawRow .drawWord {
+  height: 100%;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: calc(15px * var(--fs, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+.saidTitle {
+  font-size: calc(15px * var(--fs, 1));
+  line-height: 1.2;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* the indicators */
+.indHead {
+  flex: none;
+  padding: 22px 18px 10px;
+}
+.indChips {
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px 8px;
+}
+.indChip {
+  height: calc(36px * var(--fs));
+  padding: 0 13px 0 11px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: calc(18px * var(--fs));
+  background-color: var(--accent-dim);
+  color: var(--text);
+  font-size: calc(15px * var(--fs));
+  font-weight: 600;
+  white-space: nowrap;
+}
+.indChipOpen {
+  background-color: var(--accent-fill);
+  color: var(--accent-ink);
+}
+.indDash {
+  width: 13px;
+  height: 3px;
+  border-radius: 1.5px;
+}
+.indSetting {
+  color: var(--muted);
+  font-size: calc(13px * var(--fs));
+  font-weight: 500;
+}
+.indChipOpen .indSetting {
+  color: var(--accent-ink);
+}
+.indAll {
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  padding: 0 12px;
+}
+.indChoice {
+  box-sizing: border-box;
+  width: 50%;
+  min-height: 40px;
+  padding: 4px 10px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: calc(16px * var(--fs));
+  text-align: left;
+}
+.indChoice.accent {
+  color: var(--accent);
+  font-weight: 600;
+}
+.indSettings {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 18px 0;
+}
+.indRow {
+  min-height: 52px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  font-size: calc(16px * var(--fs));
+}
+.indActs {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+}
+
+/* for VoiceOver: over the plot, unseen */
+.chartAssist {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+}
+.assistWords {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+}
+.assistAct {
+  flex: 1;
+  max-height: 44px;
+  width: 150px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+}
+
+/* a value under its name */
 .stat {
   box-sizing: border-box;
   padding: 5px 10px;
@@ -11,9 +250,6 @@
   flex-direction: column;
   gap: 1px;
   border-top: 1px solid var(--line);
-}
-.statsRow {
-  grid-template-columns: repeat(8, auto);
 }
 .stat-v {
   white-space: nowrap;

@@ -13,12 +13,14 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 ## What it does
 
 - **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline, the rows on screen first. Search suggests symbols as you type. Swipe a row left to remove it, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). EDIT also makes, renames and deletes lists. While the server is away the lists can't be changed, and the screen says so. VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
-- **Chart.** The Tasty Desk chart engine on Skia:
-  - pinch, pan, and long-press for the crosshair; full screen;
-  - intervals 1m to 1M, seven series types, 18 indicators;
-  - 17 drawing tools with touch handles, notes you can write and edit, synced per symbol with the desktop. Each edit is kept on the phone until the server has it. Indicators, series type and scale stay local to the phone;
-  - position and working-order lines; drag an order line to change its price, confirmed with Face ID or Touch ID;
-  - quote stats underneath, where the panel is tall enough. In a low or narrow panel the plot keeps its room and the rest gives way (`lib/chartFit.ts`).
+- **Chart.** The Tasty Desk chart engine on Skia, under the system's bars and out to every edge, with volume behind the candles:
+  - pinch, pan and double tap for full screen; intervals 1m to 1M, seven series types;
+  - hold the chart for a price, and let go for what to do with it: a limit order on that side of the market (it opens the ticket, filled in), an alert, a line, or a copy of the price. Two fingers held still measure between two bars;
+  - what you hold, its stop and its target carry their words on their lines, and keep a tag at the edge while their price is out of view. Tap a line for its handle, then drag it: that fills in a change, which is reviewed and confirmed with Face ID or Touch ID. While the ticket is open over the chart, the lines of the order being written move its prices;
+  - price alerts: drag one to move it, tap it to remove it. The server watches them;
+  - 18 indicators, set in a low sheet with the chart in view. Tap a name in the legend to hide, change or remove it. Two study panes at a time share the bottom of the plot;
+  - 17 drawing tools with touch handles, the one used last at hand in the bar, and notes. Drawings are synced per symbol with the desktop. Each edit is kept on the phone until the server has it, and is marked while it waits. Indicators, series type and scale stay local to the phone;
+  - until a new symbol or interval has bars, the chart before it stays, pale. With VoiceOver the chart is read in words, with a button for each order, alert and drawing.
 - **Option chain.** It opens at the money: for every symbol and expiration, and again when a cached price turns live. Once your finger has moved it, it stays where you left it, and staging or clearing a leg never moves the strikes.
   - Only a tap acts: a finger that moved, or one that stops a list still coasting, stages nothing. The watchlist follows the same rule.
   - The header scrolls sideways: IV rank and percentile, HV 30, IV − HV, earnings, ex-dividend, liquidity, and the put/call volume and open interest ratios of the chosen expiration.
@@ -245,7 +247,6 @@ It needs a Mac with Xcode 27, Node, pnpm and One CLI 3.18. Each upload needs a h
 ## Not done yet
 
 - **Self-signed certificate pinning.** Needs a Swift URLSession WebSocket module; see the security model above.
-- **Price alerts on the chart.** The engine draws them, but the server has no alerts API yet.
 - **Live QR scanning on a device is untested.** The simulator has no camera; VisionKit's scanner is guarded off there. The deep-link path (scan with the Camera app, which opens `tastydesk://pair`) was tested.
 - **Hardware numbers.** Startup and CPU were measured on a 60 Hz simulator. Testing 120 Hz gesture pacing still needs a phone (docs/PERFORMANCE.md).
 - **Second open() in a test.** The iOS runner allows one `open()` per test, so later fixture changes go through a hidden control in test builds (`FixtureControl` in `app/App.tsx`).

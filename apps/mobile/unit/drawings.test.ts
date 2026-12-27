@@ -270,3 +270,25 @@ it('creates a chart the desktop can open when the phone draws first', async () =
     v: 1, seriesType: 'candles', priceMode: 'normal', showVolume: true, indicators: [], panes: [3], drawings: [line('first')]
   })
 })
+
+it('a drawing the server does not have after a second says that it waits, until it has it', async () => {
+  seed([line('old')])
+  const c = openChart()
+  const waits = vi.spyOn(c.engine, 'setWaiting')
+  const last = () => [...(waits.mock.lastCall?.[0] ?? [])]
+  await settle()
+  // sent at once: nothing to say
+  c.engine.addDrawing(line('quick'))
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(waits.mock.calls.every(([ids]) => !ids.size)).toBe(true)
+  world.online = false
+  c.engine.addDrawing(line('new'))
+  await vi.advanceTimersByTimeAsync(900)
+  expect(last()).toEqual([])
+  await vi.advanceTimersByTimeAsync(200)
+  expect(last()).toEqual(['new'])
+  world.online = true
+  emit('ready')
+  await settle()
+  expect(last()).toEqual([])
+})

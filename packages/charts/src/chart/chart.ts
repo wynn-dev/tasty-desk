@@ -681,9 +681,9 @@ export class ChartEngine {
     this.remove((d) => d.id === id)
   }
 
-  /** Remove every drawing, as one edit. */
-  clearDrawings(): void {
-    this.remove(() => true)
+  /** Remove every drawing, or only these, as one edit. */
+  clearDrawings(ids?: readonly string[]): void {
+    this.remove((d) => !ids || ids.includes(d.id))
   }
 
   private remove(which: (d: Drawing) => boolean): void {

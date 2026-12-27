@@ -2,12 +2,14 @@
 // goes on and can still be moved, or a panel beside it where the window is wide
 // enough. The same ticket: what was typed stays through a fold.
 import * as UI from 'one/ui'
-import { useCallback, useState } from 'react'
-import { chooseLayout, clearIn, panesIn } from '../lib/layout'
+import { useCallback, useEffect, useState } from 'react'
+import { useKeyboardHeight } from '../lib/keyboard'
+import { chooseLayout, clearIn, panesIn, sheetFills } from '../lib/layout'
 import { closeTicket, ticketOpen } from '../lib/nav'
 import { ticketPhase } from '../lib/orders'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
+import { EDGE, ticketCovers, ticketHeights } from '../lib/ticketSheet'
 import { Glyph } from './Glyph'
 import { barInsets } from './Page'
 import { windowShape } from './reserve'
@@ -27,25 +29,31 @@ export function TicketPlace() {
   return beside ? open ? <TicketPanel /> : null : <TicketSheet open={open} />
 }
 
-/** Most of the window, and it takes all of it instead. */
-const MOST = 0.85
 /** Smaller differences are not worth a sheet that moves. */
 const STEP = 8
 
-/** Not modal: the chart behind it takes every touch the sheet does not. It opens as tall as what matters most, and can be pulled up for the rest. */
+/** Not modal: the chart behind it takes every touch the sheet does not. It opens as tall as what matters most, and can be pulled up for the rest (lib/ticketSheet.ts). */
 function TicketSheet({ open }: { open: boolean }) {
   const shape = useStore(windowShape)
+  const keys = useKeyboardHeight()
   const sending = useStore(ticketPhase, (p) => p.kind === 'sending')
   const [needs, setNeeds] = useState(300)
   const onNeeds = useCallback((h: number) => setNeeds((was) => (Math.abs(h - was) < STEP ? was : h)), [])
-  const small = !shape || needs <= shape.height * MOST
+  const { stops, height } = shape ? ticketHeights(shape, needs, keys) : { stops: [needs], height: needs }
+  // the keyboard is over the chart, not in place of it: the chart stays as it is
+  const covers = open && shape && !keys ? stops[0] + shape.insets.bottom + EDGE : open ? undefined : 0
+  useEffect(() => {
+    if (covers !== undefined) ticketCovers.set(covers)
+  }, [covers])
+  useEffect(() => () => ticketCovers.set(0), [])
   // iOS takes this from its own options: an order on its way is not flicked off the screen
   const held = { nativeSheet: { interactiveDismissDisabled: sending } } as object
+  const fills = !!shape && sheetFills(shape)
   return (
-    <UI.Sheet.Root open={open} modal={false} snapPoints={small ? [needs, 1] : [1]} defaultSnapPoint={small ? needs : 1} onOpenChange={(o) => !o && closeTicket()}>
+    <UI.Sheet.Root open={open} modal={false} snapPoints={stops} defaultSnapPoint={stops[0]} onOpenChange={(o) => !o && closeTicket()}>
       <UI.Sheet.Viewport {...held}>
         <UI.Sheet.Popup>
-          <SheetBody tall open={open} testID="ticket-sheet" style={{ flex: 1, minHeight: 0, backgroundColor: 'transparent', '--below': '0px' }}>
+          <SheetBody tall open={open} testID="ticket-sheet" style={{ flex: 'none', height: keys ? height : `calc(${height}px + env(safe-area-inset-bottom, 0px))`, backgroundColor: 'transparent', '--below': fills ? '0px' : `${keys}px` }}>
             <Ticket open={open} onNeeds={onNeeds} />
           </SheetBody>
         </UI.Sheet.Popup>

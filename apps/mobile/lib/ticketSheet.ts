@@ -1,0 +1,32 @@
+// How tall the ticket's sheet is. iOS lays its content out for the tallest
+// height it can be pulled to, and only shows less of it: so all that matters
+// most stands at its top, and the keyboard's own height is one of its own.
+import { sheetFills, sheetRoom } from './layout'
+import type { LayoutInput } from './layout'
+import { createStore } from './store'
+
+/** iOS keeps this much between a sheet and the window's edge. */
+export const EDGE = 8
+/** Smaller differences are not worth a second height. */
+const STEP = 24
+
+export interface TicketHeights {
+  /** where it rests, the lowest first */
+  stops: number[]
+  /** what its content is laid out in */
+  height: number
+}
+
+/** `needs`: all that matters most, name and Review with it. It is never pulled up into a clock or housing; with the keyboard up it is as tall as that leaves room for. */
+export function ticketHeights(w: LayoutInput, needs: number, keyboard: number): TicketHeights {
+  if (sheetFills(w)) return { stops: [w.height], height: w.height - keyboard }
+  const room = sheetRoom(w)
+  if (keyboard) {
+    const height = Math.min(needs, Math.floor(w.height - keyboard - Math.max(EDGE, w.hinge ? 0 : w.insets.top)))
+    return { stops: [height], height }
+  }
+  return { stops: needs + STEP < room ? [needs, room] : [room], height: room }
+}
+
+/** How much of the window's height the sheet covers where it opens; 0 while there is none. A chart keeps its prices above it. */
+export const ticketCovers = createStore(0)

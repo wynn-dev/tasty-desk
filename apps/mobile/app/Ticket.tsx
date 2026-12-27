@@ -31,7 +31,8 @@ import { Glyph } from './Glyph'
 import { IntentOutcome } from './IntentView'
 import { useSize } from './size'
 import { MarketPrices, TicketForm, type Typing } from './TicketForm'
-import { EditButton, reviewHead, sentTitle, TicketReview, TicketSent, Why } from './TicketReview'
+import { EditButton, reviewHead, sentTitle, TicketReview, TicketSent } from './TicketReview'
+import { Why } from './TicketParts'
 import { useVisible } from './visible'
 
 interface Props {
@@ -40,7 +41,7 @@ interface Props {
   open?: boolean
   /** its own button to close it, where there is no sheet to pull down */
   close?: ReactNode
-  /** how much height all that matters most takes, the keyboard down */
+  /** in a sheet: how much height all that matters most takes. What is below it shows once the sheet is pulled up */
   onNeeds?: (height: number) => void
 }
 
@@ -62,6 +63,8 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
   // the number pad has no Done key: Review and a way to close the pad stay above it
   const keys = useKeyboardHeight()
   const covered = keys ? `max(0px, calc(${keys}px - var(--below, 0px)))` : 'var(--foot, env(safe-area-inset-bottom, 0px))'
+  // iOS shows only the top of a sheet that is not pulled up: Review follows the fields there, and is held in view beside a chart or above the keyboard
+  const held = !onNeeds || keys > 0
   const [typing, setTyping] = useState<Typing>()
   // and the field being typed in scrolls clear of them
   const field = useRef<HTMLElement | null>(null)
@@ -83,11 +86,17 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
   const [headH, partH, footH] = [useSize(head).h, useSize(part).h, useSize(foot).h]
   const needs = headH + partH + (view === 'form' ? footH : 0)
   useEffect(() => {
-    if (headH && partH && !keys && open) onNeeds?.(needs)
-  }, [needs, headH, partH, keys, open, onNeeds])
+    if (headH && partH && open) onNeeds?.(needs)
+  }, [needs, headH, partH, open, onNeeds])
 
+  const bottom = (
+    <div ref={foot} className="tkBottom">
+      {keys && typing === 'limit' && (d.orderType === 'Limit' || d.orderType === 'Stop Limit') ? <MarketPrices draft={d} testID="ticket-keys" /> : null}
+      <ReviewButton draft={d} gate={gate} keys={keys > 0} />
+    </div>
+  )
   return (
-    <div className="tk" data-testid={testID}>
+    <div className={onNeeds ? 'tk tkGlass' : 'tk'} data-testid={testID}>
       <div ref={head} className="tkHead">
         <Head draft={d} phase={phase} env={c.status?.env} />
         {close}
@@ -102,19 +111,14 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds }: Props
         }}
       >
         {view === 'form' ? (
-          <TicketForm draft={d} first={part} onTyping={setTyping} after={<NotSent phase={phase} />} />
+          <TicketForm draft={d} first={part} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : bottom} />
         ) : phase.kind === 'sent' ? (
           <TicketSent phase={phase} part={part} />
         ) : phase.kind !== 'editing' ? (
           <TicketReview phase={phase} draft={d} gate={gate} part={part} />
         ) : null}
       </div>
-      {view === 'form' ? (
-        <div ref={foot} className="tkBottom">
-          {keys && typing === 'limit' && (d.orderType === 'Limit' || d.orderType === 'Stop Limit') ? <MarketPrices draft={d} testID="ticket-keys" /> : null}
-          <ReviewButton draft={d} gate={gate} keys={keys > 0} />
-        </div>
-      ) : null}
+      {view === 'form' && held ? bottom : null}
       <div style={{ height: covered, flex: 'none' }} />
     </div>
   )

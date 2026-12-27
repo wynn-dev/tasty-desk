@@ -6,7 +6,6 @@ import type { OrderIntent } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useEffect, useState, type RefObject } from 'react'
 import { everyOrder, positionQty } from '../lib/data'
-import { money } from '../lib/format'
 import type { Gate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
@@ -17,9 +16,8 @@ import { startFollowed } from '../lib/staging'
 import { useStore } from '../lib/store'
 import { buildOrder, describeChanged, envLabel, plainWords, type TicketDraft } from '../lib/ticket'
 import type { Phase, Sent } from '../lib/ticketMachine'
-import { Glyph } from './Glyph'
 import { IntentOutcome, SendButton, Summary } from './IntentView'
-import { Row } from './TicketForm'
+import { Alert, Figures, Row, Why } from './TicketParts'
 
 type InReview = Extract<Phase, { kind: 'reviewing' | 'reviewed' | 'sending' | 'failed' }>
 
@@ -81,7 +79,6 @@ export function TicketReview({ phase: p, draft, gate, part }: { phase: InReview;
 /** What the server stored, in rows; in its own lines where those cannot be told apart (lib/reviewWords.ts). */
 function Stored({ intent: i }: { intent: OrderIntent }) {
   const w = reviewWords(i)
-  const r = i.dryRun
   return (
     <div className="tkRows">
       <div data-testid="review-summary">
@@ -100,14 +97,7 @@ function Stored({ intent: i }: { intent: OrderIntent }) {
           <Summary intent={i} />
         )}
       </div>
-      {r ? (
-        <>
-          <Row k="Buying power" v={money(r.buyingPowerChange)} testID="review-bp-effect" />
-          <Row k="New buying power" v={money(r.newBuyingPower)} testID="review-new-bp" />
-          <Row k="Fees" v={money(r.fees)} testID="review-fees" />
-          {r.marginChange !== undefined ? <Row k="Margin" v={money(r.marginChange)} testID="review-margin" /> : null}
-        </>
-      ) : null}
+      <Figures intent={i} />
       <Row k="Account" v={w?.account ?? `${tail(i.accountNumber)}, ${envLabel(i.env).toLowerCase()}`} />
     </div>
   )
@@ -136,25 +126,6 @@ function Refused({ messages, account }: { messages: string[]; account?: string }
       ))}
       <span className="tkNote">{`Not sent${account ? `, account ${tail(account)}` : ''}`}</span>
     </div>
-  )
-}
-
-function Alert({ text, testID }: { text: string; testID?: string }) {
-  return (
-    <div className="tkAlert">
-      <Glyph name="exclamationmark.triangle.fill" size={14} tone="accent" />
-      <span className="accent grow" data-testid={testID}>
-        {plainWords(text)}
-      </span>
-    </div>
-  )
-}
-
-export function Why({ text }: { text: string }) {
-  return (
-    <span className="tkWhy" data-testid="trade-disabled-reason">
-      {text}
-    </span>
   )
 }
 

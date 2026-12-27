@@ -4,10 +4,11 @@
 // every other line it wrote is kept as a note. Undefined where they do not match
 // one by one: then the server's lines themselves are shown.
 import { closingAction, exactPrice, isBuy, orderTerms } from '@tasty-desk/core/orders'
+import { namedLeg } from '@tasty-desk/core/orderStatus'
 import { nameOf } from '@tasty-desk/core/symbols'
-import type { LegAction, OrderIntent, OrderLeg, OrderRequest } from '@tasty-desk/core/types'
+import type { LegAction, Order, OrderIntent, OrderLeg, OrderRequest } from '@tasty-desk/core/types'
 import { tail } from './orderFlow'
-import { partsOf, plainWords, priceText, spreadOf } from './ticket'
+import { leftOf, orderWords, partsOf, plainWords, priceText, spreadOf } from './ticket'
 
 export interface ReviewRow {
   label: string
@@ -141,4 +142,71 @@ export function reviewWords(i: OrderIntent): ReviewWords | undefined {
 /** The order being reviewed, as its review will call it: the same words, so that nothing moves when that comes. */
 export function askedWords(o: OrderRequest): Pick<ReviewWords, 'title' | 'terms'> {
   return { title: titleOf(o.legs), terms: termsOf(o) }
+}
+
+// ------------------------------------------------------------------ a change
+
+export interface ChangeWords {
+  /** "Sell to close 100 JPM" */
+  title: string
+  /** the order as the server has it, "Stop 95.00, until cancelled" */
+  now: string
+  becomes: string
+  notes: string[]
+  account: string
+}
+
+const TERMS = /^(Limit|Market|Stop|Stop Limit)(?: (\$[\d.,]+)(?: (debit|credit))?)?(?:, trigger (\$[\d.,]+))?, ([A-Za-z ]+?)(?: until (\S+))?$/
+const amount = (s: string | undefined) => (s === undefined ? undefined : Number(s.replace(/[$,]/g, '')))
+
+/** The server's line of an order's terms, read back. Undefined unless it is exactly the line these terms have. */
+function termsIn(line: string): OrderRequest | undefined {
+  const [, orderType, price, effect, stop, tif, date] = TERMS.exec(line) ?? []
+  if (!orderType) return undefined
+  const o = {
+    orderType,
+    price: amount(price),
+    priceEffect: effect && effect.charAt(0).toUpperCase() + effect.slice(1),
+    stopTrigger: amount(stop),
+    timeInForce: tif,
+    gtcDate: date,
+    legs: []
+  } as unknown as OrderRequest
+  return orderTerms(o) === line ? o : undefined
+}
+
+/** A reviewed change laid out: the order, what the server has it at, and what it becomes. Undefined where the server's lines are not exactly those. */
+export function changeWords(i: OrderIntent): ChangeWords | undefined {
+  if (i.operation !== 'replace' || !i.request) return undefined
+  const { order } = partsOf(i)
+  const [head, ...lines] = i.summary
+  const [, id, was] = /^Change order #(\S+) \([^,]+, (.+)\) to:$/.exec(head ?? '') ?? []
+  const account = lines.pop()
+  if (id !== i.targetOrderId || !account?.startsWith(`Account ${i.accountNumber}`) || account.split(' · ').length !== 2) return undefined
+  const legs = lines.flatMap((l, at) => {
+    const [, action, quantity, symbol, type] = /^((?:Buy|Sell)(?: to (?:Open|Close))?) ([\d.]+) (.+) \((Equity|Equity Option|Future|Future Option|Cryptocurrency)\)$/.exec(l) ?? []
+    return action ? [{ at, leg: { action, quantity: Number(quantity), symbol, instrumentType: type } as OrderRequest['legs'][number] }] : []
+  })
+  const now = was && termsIn(was)
+  const at = lines.indexOf(orderTerms(order))
+  if (!legs.length || !now || at < 0) return undefined
+  const natural = legs.length === 1 ? (isBuy(legs[0].leg.action) ? 'Debit' : 'Credit') : undefined
+  const words = (o: OrderRequest) => `${priceTerms(o, natural)}, ${durationWords(o.timeInForce, o.gtcDate)}`
+  return {
+    title: titleOf(legs.map((l) => l.leg)),
+    now: words(now),
+    becomes: words(order),
+    notes: lines.filter((_, n) => n !== at && !legs.some((l) => l.at === n)).map((l) => plainWords(l)),
+    account: accountWords(i, account)
+  }
+}
+
+/** A working order before its change is reviewed, in the same words: its name and its terms. */
+export function orderHead(o: Order): { title: string; terms: string } {
+  const [l, ...others] = o.legs
+  if (!l || !namedLeg(l) || others.length || o.missingLegs?.length) return { title: orderWords(o), terms: orderTerms(o) }
+  return {
+    title: titleOf([{ ...l, quantity: leftOf(o, l) }]),
+    terms: `${priceTerms(o as OrderRequest, isBuy(l.action) ? 'Debit' : 'Credit')}, ${durationWords(o.timeInForce, o.gtcDate)}`
+  }
 }

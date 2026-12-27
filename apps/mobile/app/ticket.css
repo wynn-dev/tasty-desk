@@ -43,6 +43,13 @@
   --edge-l: max(20px, var(--left, 0px));
   --edge-r: max(20px, var(--right, 0px));
 }
+/* the system's glass, with enough of the app's own ground to read on */
+.tkGlass {
+  background-color: rgba(22, 22, 23, 0.84);
+}
+.td-light .tkGlass {
+  background-color: rgba(242, 242, 241, 0.86);
+}
 .ticketPanel .tk {
   --edge-l: 16px;
   --edge-r: 16px;
@@ -54,8 +61,7 @@
   flex-wrap: wrap;
   align-items: center;
   column-gap: 8px;
-  /* beside the clock and the housing, where the sheet reaches them */
-  min-height: max(58px, calc(var(--deep, 0px) + 10px));
+  min-height: 58px;
   padding: 14px var(--edge-r) 6px var(--edge-l);
 }
 .ticketPanel .tkHead {
@@ -143,6 +149,9 @@
 .tkSide {
   flex: 1;
   align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border: 0;
   border-radius: calc(20px * var(--fs));
   background-color: transparent;

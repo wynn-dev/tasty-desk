@@ -30,6 +30,7 @@ import { tickAt, ticks } from '../lib/ticks'
 import { Seg } from './bits'
 import { Glyph } from './Glyph'
 import { PriceBox } from './PriceBox'
+import { Row } from './TicketParts'
 import { TicketRisk } from './TicketRisk'
 
 export type Edit = (fn: (x: TicketDraft) => TicketDraft) => void
@@ -50,8 +51,8 @@ const DURATIONS: { id: TimeInForce; label: string }[] = [
   { id: 'GTD', label: 'Until a date' }
 ]
 
-/** `first`: measured, so that the sheet is as tall as what matters most. `after`: what is said above Review. */
-export function TicketForm({ draft: d, first, onTyping, after }: { draft: TicketDraft; first: RefObject<HTMLDivElement | null>; onTyping: (f: Typing) => void; after?: ReactNode }) {
+/** `first`: measured, so that the sheet is as tall as what matters most. `after`: what is said above Review. `foot`: Review, where it follows the fields. */
+export function TicketForm({ draft: d, first, onTyping, after, foot }: { draft: TicketDraft; first: RefObject<HTMLDivElement | null>; onTyping: (f: Typing) => void; after?: ReactNode; foot?: ReactNode }) {
   return (
     <>
       <div ref={first} className="tkPart">
@@ -59,6 +60,7 @@ export function TicketForm({ draft: d, first, onTyping, after }: { draft: Ticket
         <DurationRow draft={d} />
         {after}
       </div>
+      {foot}
       {d.legs.length ? <More draft={d} /> : null}
     </>
   )
@@ -162,6 +164,7 @@ function Size({ draft: d, off, onTyping, unit }: { draft: TicketDraft; off?: boo
       <div className="tkCount">
         <input
           className="tkCountIn"
+          style={{ textAlign: 'center' }}
           data-testid="ticket-qty"
           aria-label={off ? 'Quantity' : `Quantity, ${unitName(d, 2)}`}
           inputMode="numeric"
@@ -509,17 +512,6 @@ function More({ draft: d }: { draft: TicketDraft }) {
       >
         Start over
       </button>
-    </div>
-  )
-}
-
-export function Row({ k, v, cls = '', testID }: { k: string; v: ReactNode; cls?: string; testID?: string }) {
-  return (
-    <div className="tkLine">
-      <span className="muted">{k}</span>
-      <span className={`tkLineV ${cls}`} data-testid={testID}>
-        {v}
-      </span>
     </div>
   )
 }

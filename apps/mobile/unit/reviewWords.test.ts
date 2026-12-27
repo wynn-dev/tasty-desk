@@ -1,8 +1,8 @@
 import { describeOrder } from '../../server/src/orders/engine'
-import { exactPrice, toApiBracket, toApiSingle } from '@tasty-desk/core/orders'
-import type { BracketRequest, OrderRequest } from '@tasty-desk/core/types'
+import { exactPrice, orderTerms, toApiBracket, toApiSingle } from '@tasty-desk/core/orders'
+import type { BracketRequest, Order, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
-import { reviewWords } from '../lib/reviewWords'
+import { changeWords, orderHead, reviewWords } from '../lib/reviewWords'
 import { intentOf } from './intents'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
@@ -97,5 +97,52 @@ describe('the server’s own lines are shown instead', () => {
     const i = bracketed(both)
     const orders = (i.request!.orders as { legs: { quantity: string }[] }[]).map((o, n) => (n ? o : { ...o, legs: [{ ...o.legs[0], quantity: '50' }] }))
     expect(reviewWords({ ...i, request: { ...i.request, orders } })).toBeUndefined()
+  })
+})
+
+describe('a reviewed change, laid out', () => {
+  const change = (was: OrderRequest, x: Partial<OrderRequest>, lines: string[] = []) => {
+    const next = { ...was, ...x }
+    const { legs: _, ...body } = toApiSingle(next) as Record<string, unknown>
+    return intentOf({ operation: 'replace', targetOrderId: '31', request: body, summary: [`Change order #31 (Live, ${orderTerms(was)}) to:`, ...describeOrder(next), ...lines, account] })
+  }
+
+  it('says what the server has it at, and what it becomes', () => {
+    expect(changeWords(change(shares('Buy to Open'), { price: 1185.2 }, ['Adds 100 to long 2 NVDA']))).toEqual({
+      title: 'Buy 100 NVDA',
+      now: 'Limit 185.90, good for the day',
+      becomes: 'Limit 1185.20, good for the day',
+      notes: ['Adds 100 to long 2 NVDA'],
+      account: '…0001 (Main), simulator'
+    })
+  })
+
+  it.each([
+    [{ orderType: 'Stop', price: undefined, priceEffect: undefined, stopTrigger: 1190, timeInForce: 'GTC' }, { stopTrigger: 1189.5 }, 'Stop 1190.00, until cancelled', 'Stop 1189.50, until cancelled'],
+    [{ orderType: 'Stop Limit', stopTrigger: 95, price: 94.75, timeInForce: 'GTC Ext' }, { price: 94.5 }, 'Stop limit 94.75, starts at 95.00, until cancelled, extended hours', 'Stop limit 94.50, starts at 95.00, until cancelled, extended hours'],
+    [{ timeInForce: 'GTD', gtcDate: '2027-01-05' }, { price: 180 }, 'Limit 185.90, until Jan 5, 2027', 'Limit 180.00, until Jan 5, 2027']
+  ] as [Partial<OrderRequest>, Partial<OrderRequest>, string, string][])('%o', (x, to, now, becomes) => {
+    expect(changeWords(change({ ...shares('Sell to Close'), ...x }, to))).toMatchObject({ title: 'Sell to close 100 NVDA', now, becomes })
+  })
+
+  it('shows the lines of the server as they are, once one is not what was expected', () => {
+    const ok = change(shares('Buy to Open'), { price: 185.2 })
+    const [head, leg, terms, last] = ok.summary
+    for (const summary of [
+      [head.replace('#31', '#32'), leg, terms, last],
+      [head.replace('Limit $185.90', 'Limit about 185.90'), leg, terms, last],
+      [head.replace('Limit $185.90', 'Trailing Stop'), leg, terms, last],
+      [head, leg, terms.replace('185.20', '185.30'), last],
+      [head, terms, last],
+      [head, leg, terms, last.replace('SIM0001', 'SIM0002')],
+      [leg, terms, last]
+    ])
+      expect(changeWords({ ...ok, summary })).toBeUndefined()
+    expect(changeWords({ ...ok, operation: 'place' })).toBeUndefined()
+  })
+
+  it('names the order the same before it is reviewed, by what is left of it', () => {
+    const o = { ...shares('Buy to Open'), id: '31', status: 'Live', legs: [{ ...shares('Buy to Open').legs[0], remainingQuantity: 40 }] } as unknown as Order
+    expect(orderHead(o)).toEqual({ title: 'Buy 40 NVDA', terms: 'Limit 185.90, good for the day' })
   })
 })

@@ -35,7 +35,7 @@ async function sent(app: App, bracket = false) {
   await pickSymbol(app, 'JPM')
   await app.getByTestId('bar-trade').tap()
   await until(app, exists(app, 'ticket-sl'), 'a ticket with exits')
-  await until(app, async () => /\d/.test(await app.getByTestId('ticket-limit').text()), 'its price')
+  await until(app, async () => /\d/.test(await app.getByTestId('ticket-market').text()), 'its price')
   if (!bracket) await type(app, 'ticket-limit', '100')
   else {
     await type(app, 'ticket-tp', '400')

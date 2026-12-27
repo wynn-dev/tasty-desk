@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, pickInMenu, refixture, scrollTicket, shows, type, until } from './support/app'
+import { exists, fixture, refixture, scrollTicket, shows, type, until } from './support/app'
 import { pickSymbol } from './support/pick'
 import { confirm } from './support/press'
 import { testServer } from './support/server'
@@ -63,7 +63,7 @@ test(
     await app.getByTestId('bar-trade').tap()
     await until(app, exists(app, 'ticket-sl'), 'a ticket with exits')
     // the first quote brings its price
-    await until(app, async () => /\d/.test(await app.getByTestId('ticket-limit').text()), 'its price')
+    await until(app, async () => /\d/.test(await app.getByTestId('ticket-market').text()), 'its price')
     await type(app, 'ticket-tp', '400')
     await type(app, 'ticket-sl', '200')
 
@@ -88,7 +88,7 @@ test(
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
     await until(app, exists(app, 'ticket-limit'), 'an order to start with')
-    await pickInMenu(app, 'Order type, Limit', 'Stop limit')
+    await app.getByTestId('ticket-type-switch-stop-limit').tap()
     await until(app, exists(app, 'ticket-stop'), 'stop field')
 
     const failReview = async () => {
@@ -115,7 +115,7 @@ test(
   'ticket: read-only disables sending and says why; review still works',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'portfolio', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'auto', tab: 'portfolio', pair: s.pairLink() })
     await until(app, exists(app, 'page-portfolio'), 'app')
     const before = s.audit(50).filter((a) => a.action === 'orders.submit').length
     await app.getByRole('button', { name: 'Settings' }).tap()

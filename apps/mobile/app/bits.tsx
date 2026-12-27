@@ -23,6 +23,7 @@ export function Seg<T extends string>({
           key={o.id}
           type="button"
           role="radio"
+          data-testid={testID && `${testID}-${o.id.toLowerCase().replaceAll(' ', '-')}`}
           aria-checked={o.id === value}
           className={o.id === value ? 'segB segOn' : 'segB'}
           onClick={() => {

@@ -66,3 +66,54 @@
 .pfTick { top: 1px; width: 2px; margin-left: -1px; height: 12px; background-color: var(--muted); }
 .pfDot { top: 2px; width: 10px; margin-left: -5px; height: 10px; border-radius: 5px; }
 .pfPlaceholder { background-color: var(--quiet); border-radius: 5px; }
+
+.pfBlock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  padding: 3px 12px;
+  margin: 0 6px;
+  border-radius: 20px;
+}
+.pfOpen { background-color: var(--accent-dim); }
+.pfMore { padding: 5px 0 9px; gap: 10px; }
+.pfLabel, .pfOrderPrice, .pfHistory {
+  background-color: transparent;
+  border: 0;
+  text-align: left;
+  min-height: 48px;
+  padding: 2px 0;
+  gap: 3px;
+  font-size: calc(13px * var(--fs));
+}
+.pfLabel { flex: 1 1 165px; gap: 11px; }
+.pfOrderPrice { align-items: flex-end; justify-content: center; margin-left: auto; max-width: 100%; }
+.pfHistory { color: var(--muted); gap: 8px; }
+.pfRing, .pfBlankRing { flex: none; width: 26px; height: 26px; }
+.pfRing { position: relative; }
+.pfBlankRing { border-radius: 13px; box-sizing: border-box; border: 2px solid var(--line-strong); }
+.pfSection {
+  font-size: calc(17px * var(--fs));
+  font-weight: 600;
+  padding: 19px 18px 6px;
+}
+.pfAction {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  font-size: calc(15px * var(--fs));
+  font-weight: 600;
+  flex: 1 0 auto;
+  max-width: 100%;
+  border: 0;
+  border-radius: 32px;
+  padding: 7px 12px;
+  min-height: 44px;
+  background-color: var(--quiet);
+}
+.pfAction:disabled { color: var(--muted); }
+.pfBlock .pfPosition { padding: 4px 0; min-height: 47px; }
+.pfPrimary { background-color: var(--accent-fill); color: var(--accent-ink); }
+.pfPrimary:disabled { background-color: var(--quiet); color: var(--muted); }
+.pfSize { color: var(--text); opacity: 0.78; }

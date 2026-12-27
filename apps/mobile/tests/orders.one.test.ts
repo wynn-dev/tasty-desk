@@ -175,11 +175,13 @@ test(
   'positions: a tapped option opens its chain, and the ticket is ready for exactly it',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'account', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'positions', pair: s.pairLink() })
     await until(app, exists(app, 'held-NVDA-0'), 'the option that is held')
     await app.getByTestId('held-NVDA-0').tap()
+    await until(app, exists(app, 'held-NVDA-0-options'), 'position opened')
+    await app.getByTestId('held-NVDA-0-options').tap()
     await until(app, exists(app, 'chain-multi'), 'its chain')
-    await app.getByTestId('tab-trade').tap()
+    await app.getByTestId('bar-trade').tap()
     await until(app, exists(app, 'ticket-buy-symbol'), 'ticket')
     const name = /NVDA \d\d\/\d\d\/\d\d [\d.]+P/.exec(await app.getByTestId('ticket-buy-symbol').text())?.[0]
     console.log('the ticket offers:', name)
@@ -197,14 +199,16 @@ test(
   { targets: ['ios'] }
 )
 
-// "/ES" itself has no quotes or candles: its heading opens the contract that is held.
+// "/ES" itself has no quotes or candles: Chart opens the contract that is held.
 test(
-  'positions: the heading of a future opens the contract that is held',
+  'positions: Chart on a future opens the contract that is held',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'account', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'positions', pair: s.pairLink() })
     await until(app, exists(app, 'held-/ES-0'), 'the future that is held')
-    await app.getByTestId('held-/ES').tap()
+    await app.getByTestId('held-/ES-0').tap()
+    await until(app, exists(app, 'held-/ES-0-chart'), 'future opened')
+    await app.getByTestId('held-/ES-0-chart').tap()
     // the header names what every screen now follows, and its price
     const strip = () => app.getByTestId('symbol-strip').text()
     await until(app, async () => /^\/ESH7\D+\d+\.\d\d/.test(await strip()), 'the contract, with its price')

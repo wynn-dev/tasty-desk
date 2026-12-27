@@ -1,11 +1,13 @@
 import { isOption, nameOf } from '@tasty-desk/core/symbols'
-import { filledNothing, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
-import { orderListNotice } from '@tasty-desk/core/orderWords'
+import { filledNothing, isUnconfirmed, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { leftOf, orderListNotice, doubtText } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
 import type { Order, Position } from '@tasty-desk/core/types'
 import { iOS } from 'one/ios'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { alertsToShow, removeAlerts, seenAlert, useAlerts, useAlertsLocked } from '../lib/alerts'
+import { orderToShow } from '../lib/nav'
 import { brackets, lostOf } from '../lib/brackets'
 import { call, conn } from '../lib/conn'
 import { account, accountLive, instrumentOf } from '../lib/data'
@@ -14,11 +16,11 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { alarms, cancelOf, intents, isOpen, replacementOf, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { changePrice, cancelOrder, cancelBracket } from '../lib/orderEntry'
+import { changePrice, cancelOrder, cancelBracket, openPosition, positionOffer } from '../lib/orderEntry'
 import { SETTLING_WORDS, useSettling } from '../lib/settling'
 import { sent, sentTo } from '../lib/sent'
 import { openContract } from '../lib/openContract'
-import { bracketMates } from '../lib/orders'
+import { bracketMates, selectAccount, ticketPhase } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, totals, viewOf, type PositionView } from '../lib/pnl'
 import { portfolioKey, portfolioPlace } from '../lib/portfolio'
@@ -27,10 +29,10 @@ import { useQuoteBook } from '../lib/quotes'
 import { selectSymbol, ui, type PortfolioPart } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
+import { bracketWords, orderWords, plainWords, rowWords, tifWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
-import { Empty } from './bits'
+import { orderStream, orderDistance } from '../lib/orderDistance'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
 import { TallSheet } from './SheetBody'
@@ -89,7 +91,7 @@ function AccountHead({ positions, loading }: { positions: PositionView[]; loadin
         <TallSheet open title={(who?.nickname || 'Account') + ' ' + suffix} share={0.76} onClose={() => setDetails(false)} testID="account-details">
           <div className="col" style={{ padding: '6px 18px 22px' }}>
             {who ? <span className="muted">{[who.accountType, who.marginOrCash, who.authorityLevel].filter(Boolean).join(', ')}</span> : null}
-            {figures.map(([k, v]) => <div key={k} className="row pfDetail"><span className="muted">{k}</span><span className={live ? '' : 'muted'}>{value(money(v))}</span></div>)}
+            {figures.map(([k, v]) => <div key={k} className="row pfDetail"><span className="muted" style={{ flex: 'none', maxWidth: '100%' }}>{k}</span><span className={live ? '' : 'muted'}>{value(money(v))}</span></div>)}
             <div className="row pfDetail"><span className="muted">Day P/L</span><span className={tone(day, old)}>{value(pnl(day))}</span></div>
             <div className="row pfDetail"><span className="muted">Open P/L</span><span className={tone(open, old)}>{value(pnl(open))}</span></div>
             {b?.updatedAt ? <span className="muted">{new Date(b.updatedAt).toLocaleString()}</span> : null}
@@ -108,7 +110,7 @@ function PendingSize({ symbol }: { symbol: string }) {
     const spin = setTimeout(() => setShow(true), 300)
     return () => clearTimeout(spin)
   }, [])
-  return state === 'late' ? <span className="muted">{SETTLING_WORDS.late}</span> : <span aria-label="Size unconfirmed" style={{ width: 18 }}>{show ? <UI.Spinner size="regular" /> : null}</span>
+  return state === 'late' ? <span className="muted">{SETTLING_WORDS.late}</span> : <span aria-label="Size unconfirmed" style={{ width: 18 }}>{show ? <UI.Spinner size="regular" color="#9a9a9e" /> : null}</span>
 }
 
 function Track({ row, exits }: { row: PositionView; exits: Exit[] }) {
@@ -133,6 +135,7 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
   const a = useStore(account)
   const live = useStore(accountLive)
   const c = useStore(conn)
+  const [expanded, setExpanded] = useState<string>()
   const followed = sentTo(useStore(brackets), c.pairing?.serverId, c.status?.env)
   const { working } = useOrders()
   const known = useStore(intents)
@@ -153,22 +156,26 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
             {g.rows.map((v, n) => {
               const { p, mark, stale, open, day } = v
               const name = nameOf(p.symbol, p.instrumentType)
-              const { exits, warning } = exitsOf(p, working, followed, (o) => !!maybeReplacedBy(o))
+              const { exits, warning } = exitsOf(p, working, followed, (o) => !!maybeReplacedBy(o) || !!orderListNotice(c.status, p.accountNumber))
               const avg = value(px(p.averageOpenPrice))
               const now = value(px(mark))
               const exitText = (kind: Exit['kind']) => exits.filter((e) => e.kind === kind).map((e) => kind + ' ' + (e.price === undefined ? 'unknown' : exactPx(e.price)) + ' ' + e.state)
               const label = [name, sizeOf(p), p.stale && 'Size unconfirmed', warning, ...exitText('Stop'), 'average ' + avg, 'now ' + now, ...exitText('Target'), 'open ' + profit(open), 'day ' + profit(day), 'delta ' + greek(v.delta), isOption(p.instrumentType) && 'theta ' + greek(v.theta)].filter(Boolean).join(', ')
               const testID = 'held-' + g.underlying + '-' + n
               return (
-                <button key={p.key} type="button" className={live ? 'pfPosition' : 'pfPosition muted'} aria-label={label} data-testid={testID} onClick={() => openPosition(p)}>
+                <div key={p.key} className={expanded === p.key ? 'pfBlock pfOpen' : 'pfBlock'}>
+                <button type="button" className={live ? 'pfPosition' : 'pfPosition muted'} aria-label={label} aria-expanded={expanded === p.key} data-testid={testID} onClick={() => {
+                  haptic.select()
+                  setExpanded(expanded === p.key ? undefined : p.key)
+                }}>
                   <div className="row pfWrap" style={{ columnGap: 8 }}>
                     <span className="pfMain">{name}</span>
-                    <span className="muted">{sizeOf(p)}</span>
+                    <span className={p.stale || !live ? 'muted' : 'pfSize'}>{sizeOf(p)}</span>
                     {p.stale ? <PendingSize symbol={p.symbol} /> : null}
                     {warning ? <span className={live && warning === 'Stop lost' ? 'down' : 'muted'}>{warning}</span> : null}
                     <span className="grow" />
                     {width >= 440 ? <span className="muted">Δ {greek(v.delta)}{isOption(p.instrumentType) ? '   θ ' + greek(v.theta) : ''}</span> : null}
-                    <span className={'pfMain ' + tone(open, stale)}>{profit(open)}</span>
+                    <span className={'pfMain ' + tone(open, stale)} style={{ marginLeft: 'auto' }}>{profit(open)}</span>
                   </div>
                   <div className="row pfWrap" style={{ columnGap: 6 }}>
                     <span className="muted pfPrice">{avg}</span>
@@ -177,6 +184,8 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
                     <span className={'pfDay ' + tone(day, stale)}>{profit(day)}</span>
                   </div>
                 </button>
+                {expanded === p.key ? <PositionDetail row={v} working={working} exits={exits} id={testID} /> : null}
+                </div>
               )
             })}
           </div>
@@ -185,10 +194,49 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
     </div>
   )
 }
-function openPosition(p: Position) {
-  if (openContract(p, (input) => call('symbols.resolve', { input }))) haptic.select()
-  else if (p.streamerSymbol) selectSymbol(instrumentOf({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol }))
+function PositionDetail({ row, working, exits, id }: { row: PositionView; working: readonly Order[]; exits: Exit[]; id: string }) {
+  const { p } = row
+  const offered = positionOffer(p, working)
+  const c = useStore(conn)
+  const live = useStore(accountLive)
+  const gate = tradeGate(c)
+  const known = useStore(intents)
+  const instrument = p.streamerSymbol ? instrumentOf({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol }) : undefined
+  function options() {
+    if (openContract(p, (input) => call('symbols.resolve', { input }))) return
+    if (instrument) ui.set((s) => ({ ...s, symbol: instrument, contract: undefined, tab: 'options', chainMode: 'chain' }))
+  }
+  return (
+    <div className="col pfMore">
+      <div className={row.stale ? 'row pfWrap muted' : 'row pfWrap'} style={{ columnGap: 18 }}>
+        <Figure label="Value">{dollars(row.value)}</Figure>
+        <Figure label="Delta">{greek(row.delta)}</Figure>
+        {isOption(p.instrumentType) ? <Figure label="Theta">{greek(row.theta)}</Figure> : null}
+      </div>
+      {offered.kind === 'orders' ? offered.orders.map((o) => {
+        const exit = exits.find((e) => e.order.id === o.id)
+        return (
+          <div className="row pfWrap" style={{ gap: 8 }} key={o.id}>
+            <div className="col" style={{ flex: '1 1 124px' }}>
+              <span>{exit ? exit.kind : legs(o)} {value(priceOf(o, known))}</span>
+              <span className="muted">{exit ? (p.quantity < 0 ? 'Buy ' : 'Sell ') + (o.legs[0].quantity ? leftOf(o, o.legs[0]) : '?') + ', ' + exit.state.toLowerCase() : orderStatusText(o)}</span>
+            </div>
+            <OrderActions order={o} compact />
+          </div>
+        )
+      }) : null}
+      {c.tradeKey === 'setup' ? <span className="muted">Turn on the trade key</span> : null}
+      <div className="row pfWrap" style={{ gap: 7 }}>
+        {offered.kind !== 'orders' ? (
+          <button type="button" className="pfAction pfPrimary" disabled={!live || !gate.canTrade || offered.kind === 'updating'} data-testid={id + '-trade'} onClick={() => openPosition(p, working)}>Trade</button>
+        ) : null}
+        <button type="button" className="pfAction" disabled={!instrument} data-testid={id + '-chart'} onClick={() => instrument && selectSymbol(instrument, 'chart')}>Chart</button>
+        <button type="button" className="pfAction" disabled={!instrument && !isOption(p.instrumentType)} data-testid={id + '-options'} onClick={options}>Options</button>
+      </div>
+    </div>
+  )
 }
+
 /** What this phone sent this server, and has not heard the result of since it was opened. */
 function useUnanswered() {
   const sends = useStore(sent)
@@ -206,24 +254,25 @@ function Unresolved() {
   const waiting = useUnanswered()
   return (
     <>
-      {alarmList.map((a) => (
-        <div key={`${a.time}:${a.message}`} className={`banner ${a.level === 'critical' ? 'bannerErr' : 'bannerWarn'}`} data-testid="alarm">
-          <span className="grow">
-            {a.accountNumber ? `${tail(a.accountNumber)} · ` : ''}
-            {plainWords(a.message)}
-          </span>
-          <button type="button" className="iconBtn" aria-label="Dismiss" onClick={() => alarms.set((l) => l.filter((x) => x !== a))}>
-            ✕
-          </button>
-        </div>
-      ))}
       {list
         .filter((i) => isOpen(i, deviceId))
+        .sort((a, b) => Number(b.outcome === 'unknown' && !b.gone) - Number(a.outcome === 'unknown' && !a.gone))
         .map((i) => (
           <IntentNotice key={i.id} intent={i} testID={`intent-${i.id}`} />
         ))}
       {waiting.map((a) => (
         <UnansweredNotice key={a.id} sent={a} />
+      ))}
+      {alarmList.map((a) => (
+        <div key={`${a.time}:${a.message}`} className={`banner ${a.level === 'critical' ? 'bannerErr' : 'bannerWarn'}`} data-testid="alarm">
+          <span className="grow">
+            {a.accountNumber ? `${tail(a.accountNumber)}, ` : ''}
+            {plainWords(a.message)}
+          </span>
+          <button type="button" className="iconBtn" aria-label="Dismiss" onClick={() => alarms.set((l) => l.filter((x) => x !== a))}>
+            Dismiss
+          </button>
+        </div>
       ))}
     </>
   )
@@ -242,127 +291,213 @@ function LostState({ order }: { order: Order }) {
   const env = useStore(conn, (c) => c.status?.env)
   return lostOf(sentTo(list, serverId, env), order).map((words) => (
     <span key={words} className="down" style={{ fontSize: pt(11), fontWeight: 600 }} data-testid={`lost-${order.id}`}>
-      {words}
+      {value(words)}
     </span>
   ))
 }
 
-/** The buttons of an opened order: side by side, under each other when the text needs the room. */
-const ACTION = { flex: '1 0 auto', minHeight: 44 } as const
+function OrderActions({ order: o, compact = false }: { order: Order; compact?: boolean }) {
+  const gate = tradeGate(useStore(conn))
+  const can = orderActions(o, gate.canModify)
+  return (
+    <div className="row pfWrap" style={{ gap: 7 }}>
+      <button type="button" className="pfAction" disabled={!can.change} onClick={() => changePrice(o)} data-testid={'change-' + o.id}>
+        {compact ? 'Change' : 'Change price'}
+      </button>
+      <button type="button" className="pfAction down" disabled={!can.cancel} onClick={() => cancelOrder(o)} data-testid={'cancel-order-' + o.id}>
+        {compact ? 'Cancel' : 'Cancel order'}
+      </button>
+      {!compact && can.bracket ? (
+        <button type="button" className="pfAction down" disabled={can.bracket === 'off'} onClick={() => cancelBracket(o)} data-testid={'cancel-bracket-' + o.id}>Cancel bracket</button>
+      ) : null}
+    </div>
+  )
+}
+
+const legs = (o: Order) => orderWords(o).replace(/\b(BUY|SELL)( OPEN| CLOSE)? (?=\d|\?)/g, (_, side, action) =>
+  (side === 'BUY' ? 'Buy' : 'Sell') + (action ? action.toLowerCase() : '') + ' ')
+
+const headline = (o: Order) => o.legs.length === 1 && !o.missingLegs?.length ? legs(o).replace(/^(Buy|Sell) (open|close) /, '$1 ') : legs(o)
+
+function Ring({ progress }: { progress?: number }) {
+  return (
+    <div className="pfRing" aria-hidden="true">
+      {progress !== undefined ? (
+        <iOS.Gauge value={progress} label="" style={{ width: 56, height: 56, position: 'absolute', top: -15, left: -15 }}
+          swiftStyle={{ gaugeStyle: 'accessoryCircularCapacity', tint: '#e8a93a', scaleEffectWithSAndAnchor: { s: 0.46, anchor: 'center' } }} />
+      ) : <div className="pfBlankRing" />}
+    </div>
+  )
+}
+
+function OrderFacts({ order: o, working }: { order: Order; working: readonly Order[] }) {
+  return (
+    <div className="col" style={{ gap: 5 }}>
+      <span>{'Order #' + o.id + ', account ' + tail(o.accountNumber)}</span>
+      {o.replacesOrderId ? <span>{'Changed from ' + o.replacesOrderId}</span> : null}
+      {o.complexOrderId ? <span>{value(bracketWords(o, bracketMates(o, working)))}</span> : null}
+    </div>
+  )
+}
+
+function PriceAlerts() {
+  const list = useAlerts()
+  const locked = useAlertsLocked()
+  const [failed, setFailed] = useState<string>()
+  const [removing, setRemoving] = useState<string>()
+  const alerts = alertsToShow(list)
+  if (!alerts.length && !failed) return null
+  async function remove(id: string) {
+    setFailed(undefined)
+    setRemoving(id)
+    try {
+      await removeAlerts([id])
+      seenAlert(id)
+    } catch (e) {
+      setFailed((e as Error).message)
+    } finally {
+      setRemoving(undefined)
+    }
+  }
+  return (
+    <>
+      <span className="pfSection">Alerts</span>
+      {failed ? <span className="down" style={{ padding: '4px 18px' }}>{failed}</span> : null}
+      {alerts.map((a) => (
+        <div key={a.id} className="row pfWrap" style={{ padding: '3px 18px', gap: 8 }} data-testid={'alert-' + a.id}>
+          <button type="button" className="row pfLabel" onClick={() => {
+            seenAlert(a.id)
+            selectSymbol(instrumentOf(a), 'chart')
+          }}>
+            <iOS.Image systemName={a.reached ? 'bell.fill' : 'bell'} swiftStyle={{ width: 26, height: 26, foregroundStyle: locked ? '#888888' : '#e8a93a' }} />
+            <div className="col grow">
+              <span className={locked ? 'pfMain muted' : 'pfMain'}>{nameOf(a.symbol, a.instrumentType)} {exactPx(a.price)}</span>
+              <span className="muted">{a.reached ? 'Reached ' + new Date(a.reached.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : a.side === 'above' ? 'Waiting for a rise' : 'Waiting for a fall'}</span>
+            </div>
+          </button>
+          <button type="button" className="iconBtn" aria-label={'Remove alert for ' + nameOf(a.symbol, a.instrumentType) + ' at ' + exactPx(a.price)} disabled={!!locked || !!removing} onClick={() => void remove(a.id)}>Remove</button>
+        </div>
+      ))}
+    </>
+  )
+}
 
 export function Orders({ testID = 'orders' }: { testID?: string }) {
   const a = useStore(account)
   const c = useStore(conn)
   const gate = tradeGate(c)
   const warning = orderListNotice(c.status, a?.accountNumber)
-  /** the working order opened in place, by a tap */
+  const live = useStore(accountLive)
+  const stale = c.state !== 'ready' || !!warning || !live
   const [opened, setOpened] = useState<string>()
+  const requested = useStore(orderToShow)
+  const focus = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!requested || requested.account !== a?.accountNumber) return
+    if (!a.orders.some((o) => o.id === requested.id)) {
+      if (live) orderToShow.set(null)
+      return
+    }
+    if (opened !== requested.id) {
+      setOpened(requested.id)
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      focus.current?.scrollIntoView({ block: 'nearest' })
+      if (orderToShow.get() === requested) orderToShow.set(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [a, live, opened, requested])
   const known = useStore(intents)
   const orders = a?.orders ?? []
-  const { working, done: over } = useOrders()
+  const { working, done } = useOrders()
   const { maybeReplacedText } = replacements({ orders, intents: known })
-  const done = over.slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
+  const streams = working.map((o) => orderStream(o, a?.positions ?? NONE))
+  useQuoteSubs(streams)
+  const book = useQuoteBook()
+  const toggle = (id: string) => {
+    haptic.select()
+    setOpened(opened === id ? undefined : id)
+  }
   return (
     <div className="col" data-testid={testID}>
-      {warning ? <div className="banner bannerWarn">{warning}</div> : null}
       <Unresolved />
-      {gate.modifyReason && working.length ? <div className="banner bannerWarn">{gate.modifyReason}</div> : null}
-      <span className="lbl" style={{ padding: '10px 12px 4px' }}>
-        Working · {working.length}
-      </span>
-      {!working.length ? <Empty>No working orders.</Empty> : null}
-      {working.map((o) => {
-        const mates = bracketMates(o, working)
+      {warning ? <div className="banner bannerWarn">{warning}</div> : null}
+      {gate.modifyReason && working.length && c.tradeKey === 'ready' && !c.status?.readOnly && c.state === 'ready' ? <div className="banner bannerWarn">{gate.modifyReason}</div> : null}
+      {!working.length ? <iOS.ContentUnavailableView title="No working orders" systemImage="tray" actions={[]} style={{ height: 154 }} /> : null}
+      {working.map((o, n) => {
         const price = priceOf(o, known)
         const open = opened === o.id
         const can = orderActions(o, gate.canModify)
+        const stream = streams[n]
+        const distance = !stale && stream && c.status?.marketData === 'connected' && book.fresh(stream) ? orderDistance(o, book.quote(stream)) : undefined
+        const state = maybeReplacedText(o)
+        const facts = value(rowWords(o, state))
+        const type = o.orderType || 'Type unknown'
+        const action = o.legs.length === 1 ? o.legs[0].action : undefined
+        const effect = action?.endsWith(' to Close') ? 'To close' : action?.endsWith(' to Open') ? 'To open' : ''
+        const terms = [type, effect.toLowerCase(), tifWords(o) === 'DAY' ? 'day' : tifWords(o), state || (o.status !== 'Live' || isUnconfirmed(o) ? orderStatusText(o) : '')].filter(Boolean).join(', ')
         const row = (
-          <div className="tr" style={{ minHeight: 48, gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end' }} data-testid={`order-${o.id}`}>
-            <div className="col" style={{ flex: `1 1 ${pt(130)}`, gap: 1 }}>
-              <button
-                type="button"
-                className="col"
-                style={{ gap: 1, padding: '6px 0', textAlign: 'left', justifyContent: 'center', minHeight: 47, border: 0, backgroundColor: 'transparent', color: 'inherit' }}
-                aria-expanded={open}
-                data-testid={`open-${o.id}`}
-                onClick={() => {
-                  haptic.select()
-                  setOpened(open ? undefined : o.id)
-                }}
-              >
-                <span style={{ fontSize: pt(12.5), fontWeight: 600 }}>{orderWords(o)}</span>
-                <span className="faint" style={{ fontSize: pt(10.5) }}>
-                  {rowWords(o, maybeReplacedText(o))}
-                </span>
-                {o.complexOrderId ? (
-                  <span className="faint" style={{ fontSize: pt(10.5) }}>
-                    {bracketWords(o, mates)}
-                  </span>
-                ) : null}
+          <div ref={open ? focus : undefined} className={open ? 'pfBlock pfOpen' : 'pfBlock'} data-testid={'order-' + o.id}>
+            <div className="row pfWrap" style={{ columnGap: 8 }}>
+              <button type="button" className="row pfLabel" aria-expanded={open} aria-label={orderWords(o) + ', ' + facts + ', ' + price + (distance ? ', ' + distance.text : '')}
+                data-testid={'open-' + o.id} onClick={() => toggle(o.id)}>
+                <Ring progress={distance?.progress} />
+                <div className="col grow" style={{ gap: 3 }}>
+                  <span className={stale ? 'pfMain muted' : 'pfMain'}>{headline(o)}</span>
+                  <span className="muted">{value(terms)}</span>
+                </div>
               </button>
-              <LostState order={o} />
-              <CancelState order={o} />
+              <button type="button" className="col pfOrderPrice" disabled={!can.change} onClick={() => changePrice(o)} aria-label={priceName(o, price)} data-testid={'price-' + o.id}>
+                <span className={stale ? 'pfMain muted' : 'pfMain'}>{value(price)}</span>
+                <span className="muted">{distance?.text ?? '–'}</span>
+              </button>
             </div>
-            <button type="button" className="chip" style={{ margin: '6px 0', whiteSpace: 'normal', maxWidth: '100%' }} disabled={!can.change} onClick={() => changePrice(o)} aria-label={priceName(o, price)} data-testid={`price-${o.id}`}>
-              {price}
-            </button>
+            <LostState order={o} />
+            <CancelState order={o} />
             {open ? (
-              <div className="row" style={{ flex: '1 0 100%', gap: 8, flexWrap: 'wrap', paddingBottom: 10 }}>
-                <button type="button" className="btn" style={ACTION} disabled={!can.change} onClick={() => changePrice(o)} data-testid={`change-${o.id}`}>
-                  Change price
-                </button>
-                <button type="button" className="btn btnDanger" style={ACTION} disabled={!can.cancel} onClick={() => cancelOrder(o)} data-testid={`cancel-order-${o.id}`}>
-                  Cancel order
-                </button>
-                {can.bracket ? (
-                  <button type="button" className="btn btnDanger" style={ACTION} disabled={can.bracket === 'off'} onClick={() => cancelBracket(o)} data-testid={`cancel-bracket-${o.id}`}>
-                    Cancel bracket
-                  </button>
-                ) : null}
+              <div className="col pfMore">
+                <OrderFacts order={o} working={working} />
+                <span className="muted">{value([state ?? orderStatusText(o), doubtText(o)].filter(Boolean).join(', '))}</span>
+                {gate.modifyReason ? <span className="muted">{c.tradeKey === 'setup' ? 'Turn on the trade key' : gate.modifyReason}</span> : null}
+                <OrderActions order={o} />
               </div>
             ) : null}
           </div>
         )
-        return gate.canModify && (o.cancellable || o.complexOrderId) ? (
+        return can.change || can.cancel || can.bracket === 'on' ? (
           <UI.Swipeable.Root key={o.id}>
             {row}
-            <UI.Swipeable.Actions edge="trailing">
-              {o.complexOrderId ? (
-                <UI.Swipeable.Action destructive onAction={() => cancelBracket(o)}>
-                  Cancel bracket
-                </UI.Swipeable.Action>
-              ) : null}
-              {o.cancellable ? (
-                <UI.Swipeable.Action destructive onAction={() => cancelOrder(o)}>
-                  Cancel
-                </UI.Swipeable.Action>
-              ) : null}
+            <UI.Swipeable.Actions edge="trailing" fullSwipe={false}>
+              {can.cancel ? <UI.Swipeable.Action destructive onAction={() => cancelOrder(o)}>Cancel</UI.Swipeable.Action> : null}
+              {can.change ? <UI.Swipeable.Action color="#8f5e07" onAction={() => changePrice(o)}>Change price</UI.Swipeable.Action> : null}
+              {can.bracket === 'on' ? <UI.Swipeable.Action destructive onAction={() => cancelBracket(o)}>Cancel bracket</UI.Swipeable.Action> : null}
             </UI.Swipeable.Actions>
           </UI.Swipeable.Root>
-        ) : (
-          <div key={o.id}>{row}</div>
-        )
+        ) : <div key={o.id}>{row}</div>
       })}
-      <span className="lbl" style={{ padding: '14px 12px 4px' }}>
-        Filled and closed today
-      </span>
-      {!done.length ? <Empty>Nothing yet.</Empty> : null}
-      {done.map(({ o, replacement }) => (
-        // flex none: with a minHeight of its own, a row would shrink to it under its text once the list is longer than the screen
-        <div key={o.id} className="tr" style={{ flex: 'none', minHeight: 42, gap: 10 }} data-testid={`done-${o.id}`}>
-          <div className="col" style={{ flex: 1, gap: 1, paddingTop: 5, paddingBottom: 5 }}>
-            <span style={{ fontSize: pt(12.5) }}>{orderWords(o)}</span>
-            <span className="faint" style={{ fontSize: pt(10.5) }}>
-              #{o.id} · {!o.orderType && 'TYPE UNKNOWN · '}{doneStatus(o, replacement?.text)}
-            </span>
+      <PriceAlerts />
+      <span className="pfSection">Filled and closed today</span>
+      {!done.length ? <span className="muted" style={{ padding: '7px 18px' }}>Nothing yet</span> : null}
+      {done.map((o) => {
+        const replacement = replacementOf(o, { orders, intents: known })
+        const price = value(donePrice(o, known))
+        const open = opened === o.id
+        return (
+          <div key={o.id} ref={open ? focus : undefined} className={open ? 'pfBlock pfOpen' : 'pfBlock'} data-testid={'done-' + o.id}>
+            <button type="button" className="row pfHistory pfWrap" aria-expanded={open} onClick={() => toggle(o.id)}>
+              <div className="col" style={{ flex: '1 1 152px', gap: 3 }}>
+                <span style={{ fontSize: pt(15), fontWeight: 500 }}>{legs(o)}</span>
+                <span>#{o.id}, {!o.orderType && 'Type unknown, '}{value(doneStatus(o, replacement?.text))}</span>
+              </div>
+              <span style={{ fontSize: pt(15) }}>{replacement ? (filledNothing(o) ? 'Was ' : 'Fill ') + price : price}</span>
+            </button>
             <LostState order={o} />
             <CancelState order={o} />
+            {open ? <div className="col pfMore"><OrderFacts order={o} working={working} /></div> : null}
           </div>
-          <span className={orderStatus(o) === 'Filled' && !isUnconfirmed(o) ? 'strong' : 'muted'} style={{ flex: 'none', maxWidth: '50%', fontSize: pt(12) }}>
-            {replacement ? `${filledNothing(o) ? 'Was' : 'Fill'} ${donePrice(o, known)}` : donePrice(o, known)}
-          </span>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -372,6 +507,7 @@ type Place = ReturnType<typeof portfolioPlace>
 function List({ place, part, children }: { place: Place; part: PortfolioPart; children: ReactNode }) {
   const scroller = useRef<{ scrollTo(o: { x: number; y: number; animated: boolean }): void } | null>(null)
   const restoring = useRef(true)
+  const request = useStore(orderToShow)
   const offset = useRef(place.place[part])
   useEffect(() => () => place.scroll(part, offset.current), [place, part])
   return (
@@ -379,7 +515,7 @@ function List({ place, part, children }: { place: Place; part: PortfolioPart; ch
       ref={scroller as never}
       style={{ flex: 1 }}
       onContentLayout={() => {
-        if (restoring.current && offset.current > 0) scroller.current?.scrollTo({ x: 0, y: offset.current, animated: false })
+        if (!request && restoring.current && offset.current > 0) scroller.current?.scrollTo({ x: 0, y: offset.current, animated: false })
       }}
       onScroll={(e) => {
         if (e.phase === 'drag-start' || e.phase === 'scroll-to-top') restoring.current = false
@@ -410,6 +546,20 @@ function Portfolio({ id }: { id?: string }) {
   const loading = !a || a.loaded === false && !a.balances && !a.positions.length && !a.orders.length
   const positions = usePositions()
   const choice = useStore(ui, (s) => s.portfolio)
+  const requested = useStore(orderToShow)
+  const sending = useStore(ticketPhase, (p) => p.kind === 'sending')
+  useEffect(() => {
+    if (!requested || !a || sending) return
+    if (requested.account !== a.accountNumber) {
+      if (a.accounts.some((x) => x.accountNumber === requested.account)) selectAccount(requested.account)
+      else orderToShow.set(null)
+      return
+    }
+    if (part !== 'orders') {
+      place.select('orders')
+      setPart('orders')
+    }
+  }, [a, requested, part, place, sending])
   const previous = useRef(choice)
   useEffect(() => {
     if (previous.current !== choice) {
@@ -428,6 +578,7 @@ function Portfolio({ id }: { id?: string }) {
           onSelectionChange={(next) => {
             if (next !== 'positions' && next !== 'orders') return
             haptic.select()
+            orderToShow.set(null)
             place.select(next)
             setPart(next)
             ui.set((s) => ({ ...s, portfolio: next }))
@@ -445,7 +596,7 @@ function Portfolio({ id }: { id?: string }) {
       {!small ? header : null}
       <List key={part} part={part} place={place}>
         {small ? header : null}
-        {loading ? [0, 1, 2].map((n) => <div key={n} className="pfPosition"><div className="pfPlaceholder" style={{ height: pt(20), width: '52%' }} /><div className="pfPlaceholder" style={{ height: pt(14) }} /></div>) :
+        {loading ? [0, 1, 2].map((n) => <div key={n} className="pfPosition" style={{ padding: 18 }}><div className="pfPlaceholder" style={{ height: pt(20), width: '52%' }} /><div className="pfPlaceholder" style={{ height: pt(14) }} /></div>) :
           part === 'positions' ? <Positions positions={positions} width={w / scale} /> : <Orders />}
       </List>
     </div>

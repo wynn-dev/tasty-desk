@@ -16,21 +16,22 @@ const permissions = vi.hoisted(() => ({ now: ['modify'], readOnly: false }))
 
 // Render the screen with a paired device, synchronous snapshots and plain swipe controls.
 vi.mock('one', () => ({ One: {} }))
-vi.mock('one/ios', () => ({ iOS: { ContentUnavailableView: () => null } }))
+vi.mock('one/ios', () => ({ iOS: { ContentUnavailableView: () => null, Gauge: () => null } }))
 vi.mock('one/ui', () => ({
   Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' },
   Scroll: ({ children }: { children: ReactNode }) => children,
-  Swipeable: { Root: 'section', Actions: 'aside', Action: ({ children }: { children: string }) => createElement('button', {}, children) }
+  Swipeable: { Root: 'section', Actions: ({ children }: { children: ReactNode }) => createElement('aside', {}, children), Action: ({ children }: { children: string }) => createElement('button', {}, children) }
 }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, stored: (key: string) => key }))
 vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { id: 'dev_1', permissions: permissions.now }, tradeKey: 'ready', status: { hasCredentials: true, api: 'connected', readOnly: permissions.readOnly } }) } }))
 vi.mock('../lib/store', async (real) => ({ ...await real(), useStore: (store: { get(): unknown }, select = (x: unknown) => x) => select(store.get()) }))
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet: () => {} }))
+vi.mock('../lib/alerts', () => ({ useAlerts: () => [], alertsToShow: () => [], useAlertsLocked: () => null }))
 vi.mock('../lib/orderEntry', () => ({}))
 vi.mock('../lib/orders', () => ({ bracketMates: () => [], changePhase: { get: () => ({ kind: 'editing' }) } }))
 vi.mock('../lib/openContract', () => ({}))
-vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
-vi.mock('../lib/subs', () => ({ useTicks: () => undefined }))
+vi.mock('../lib/quotes', () => ({ useQuoteBook: () => ({ fresh: () => false }), useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
+vi.mock('../lib/subs', () => ({ useTicks: () => undefined, useQuoteSubs: () => {} }))
 vi.mock('../app/SheetBody', () => ({ SheetBody: ({ children }: { children: ReactNode }) => children, SheetTitle: 'h2' }))
 vi.mock('../app/visible', () => ({ SaysOutcome: () => null, useVisible: () => true }))
 vi.mock('../app/PriceBox', () => ({ PriceBox: () => null }))
@@ -53,7 +54,7 @@ it.each(reports)('$status order with $field $how leaves both rows intact', ({ wo
   expect(row).toContain(working ? '5 AMD' : '10 AMD')
   expect(row).not.toMatch(/undefined|null|NaN|\[object|MKT/)
   expect(row.includes('>Cancel<')).toBe(working && field !== 'cancellable')
-  if (field === 'order-type') expect(row).toContain('TYPE UNKNOWN')
+  if (field === 'order-type') expect(row).toContain('Type unknown')
   if (!working) expect(row).toContain('94.75')
   else {
     if (field === 'time-in-force') expect(row).toContain('TIF UNKNOWN')

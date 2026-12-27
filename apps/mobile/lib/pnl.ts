@@ -6,6 +6,7 @@ import type { AccountSnapshot, Instrument, Position, Quote } from '@tasty-desk/c
 export interface PositionView {
   p: Position
   stale: boolean
+  value?: number
   mark?: number
   open?: number
   day?: number
@@ -14,8 +15,8 @@ export interface PositionView {
 }
 
 export function viewOf(p: Position, q: Quote | undefined, fresh: boolean): PositionView {
-  const { mark, open, day } = positionPnl(p, q)
-  return { p, mark, open, day, stale: !fresh || !!p.stale, ...positionGreeks(p, q) }
+  const { mark, open, day, value } = positionPnl(p, q)
+  return { p, mark, open, day, value, stale: !fresh || !!p.stale, ...positionGreeks(p, q) }
 }
 
 /** Count every priced position. An incomplete subtotal is stale, and no price at all is a dash. `closed`: the account's, for its whole day. */

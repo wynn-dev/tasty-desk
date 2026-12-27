@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import type { Order, Position } from '@tasty-desk/core/types'
 import type { SentBracket } from '../lib/brackets'
 import { portfolioKey, portfolioPlace } from '../lib/portfolio'
+import { orderDistance, orderStream } from '../lib/orderDistance'
 import { exitsOf, trackOf } from '../lib/positionTrack'
 
 vi.mock('../lib/persist', () => {
@@ -60,4 +61,17 @@ it('restores both scroll positions and the segment for each account, server and 
     expect(portfolioPlace(other).place).toEqual({ part: 'positions', positions: 0, orders: 0 })
   }
   expect(portfolioPlace(key).place).toEqual({ part: 'orders', positions: 285, orders: 147 })
+})
+
+it('compares a stop limit with the trigger, never with a missing trigger, a spread or another contract', () => {
+  const quote = { bid: 99, ask: 101 }
+  expect(orderDistance({ ...stop, orderType: 'Stop Limit', price: 89 }, quote)).toMatchObject({ text: '10% away' })
+  expect(orderDistance({ ...stop, orderType: 'Stop Limit', stopTrigger: undefined, price: 89 }, quote)).toBeUndefined()
+  expect(orderDistance({ ...target, price: 100 }, quote)?.progress).toBe(1)
+  expect(orderDistance(target)).toBeUndefined()
+  expect(orderStream(stop, [])).toBe('ABC')
+  expect(orderStream({ ...stop, missingLegs: [{ symbol: 'DEF', instrumentType: 'Equity', action: 'Buy to Close', quantity: 1 }] }, [])).toBeUndefined()
+  const future = { ...stop, legs: [{ ...stop.legs[0], instrumentType: 'Future' as const }] }
+  expect(orderStream(future, [{ ...p, streamerSymbol: 'ABC' }])).toBeUndefined()
+  expect(orderStream(future, [{ ...p, instrumentType: 'Future', streamerSymbol: '/ABC:X' }])).toBe('/ABC:X')
 })

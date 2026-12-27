@@ -1,5 +1,6 @@
 // Display only. The position and each exit keep their own reported size.
 import { isUnconfirmed, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { orderRole } from '@tasty-desk/core/orders'
 import type { Order, Position } from '@tasty-desk/core/types'
 import type { SentBracket } from './brackets'
 
@@ -14,12 +15,13 @@ export interface Exit {
  * waiting for its parent must never look like a working stop. */
 export function exitsOf(p: Position, working: readonly Order[], followed: SentBracket[], uncertain: (o: Order) => boolean) {
   const exits: Exit[] = []
-  const action = p.quantity < 0 ? 'Buy to Close' : 'Sell to Close'
+  const side = p.quantity < 0 ? 'Buy' : 'Sell'
   for (const order of working) {
     if (order.accountNumber !== p.accountNumber || wholeOrder(order).legs.length !== 1) continue
     const leg = order.legs[0]
-    if (leg?.symbol !== p.symbol || leg.instrumentType !== p.instrumentType || leg.action !== action) continue
-    const kind = order.orderType === 'Limit' ? 'Target' : order.orderType === 'Stop' || order.orderType === 'Stop Limit' ? 'Stop' : undefined
+    if (leg?.symbol !== p.symbol || leg.instrumentType !== p.instrumentType || !(leg.action === side + ' to Close' || (p.instrumentType === 'Future' && leg.action === side))) continue
+    const role = orderRole(order)
+    const kind = role === 'take profit' ? 'Target' : role === 'stop loss' ? 'Stop' : undefined
     if (!kind) continue
     const state = isUnconfirmed(order) || uncertain(order) ? 'Unconfirmed' : order.status === 'Live' ? 'Working' : order.status ?? 'Unknown'
     exits.push({ kind, order, state, price: kind === 'Stop' ? order.stopTrigger : order.price })
@@ -28,7 +30,9 @@ export function exitsOf(p: Position, working: readonly Order[], followed: SentBr
     if (b.accountNumber !== p.accountNumber) return []
     const entry = b.record?.request?.['trigger-order'] as { legs?: { symbol?: string; 'instrument-type'?: string; action?: string }[] } | undefined
     const leg = entry?.legs?.[0]
-    return leg?.symbol === p.symbol && leg['instrument-type'] === p.instrumentType && leg.action === (p.quantity < 0 ? 'Sell to Open' : 'Buy to Open') ? b.lost : []
+    const entrySide = p.quantity < 0 ? 'Sell' : 'Buy'
+    if (leg?.symbol !== p.symbol || leg['instrument-type'] !== p.instrumentType) return []
+    return leg.action === entrySide + ' to Open' || (p.instrumentType === 'Future' && leg.action === entrySide) ? b.lost : []
   })
   const stop = lost.find((l) => l.exit === 'stop loss')
   const target = lost.find((l) => l.exit === 'take profit')

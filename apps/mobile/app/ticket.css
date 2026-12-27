@@ -189,7 +189,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
+  height: 44px;
   padding: 0 18px;
   border: 0;
   border-radius: 22px;

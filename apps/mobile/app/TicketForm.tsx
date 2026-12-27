@@ -96,6 +96,7 @@ const LARGE = 1.3
 /** What is held of it, and one tap that fills in the order for all of it. As high whatever it says. */
 function HeldRow() {
   const held = useHeld()
+  const size = useTextScale()
   if (!held) return null
   return (
     <div className="tkHeld">
@@ -103,7 +104,9 @@ function HeldRow() {
         {held.words}
       </span>
       {held.close ? (
+        // made anew for another text size, so that its words can't keep the place they had in the old one
         <button
+          key={size}
           type="button"
           className="tkHeldClose"
           data-testid="ticket-close-held"

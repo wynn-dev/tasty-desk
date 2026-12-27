@@ -136,9 +136,14 @@
   flex: none;
   display: flex;
   flex-direction: row;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  padding: 0 18px 8px;
+  height: calc(36px * var(--fs));
+  padding: 0 18px;
+}
+.indNone {
+  color: var(--muted);
+  font-size: calc(15px * var(--fs));
 }
 .indChip {
   height: calc(36px * var(--fs));
@@ -194,9 +199,14 @@
   font-size: calc(16px * var(--fs));
   text-align: left;
 }
+/* nothing of it is wider or bolder when it is on: its name would take another line, and the list would move */
 .indChoice.accent {
   color: var(--accent);
-  font-weight: 600;
+}
+.indTick {
+  flex: none;
+  width: 22px;
+  display: flex;
 }
 .indSettings {
   flex: none;

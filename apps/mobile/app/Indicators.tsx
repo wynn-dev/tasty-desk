@@ -1,15 +1,17 @@
 // The indicators, in a low sheet that is not modal: the chart above goes on,
 // can still be moved, and shows each one at once. Those on the chart are chips
-// on top; a chip opens its settings. The sheet can be pulled up for the rest.
+// on top, in one row that scrolls, so that the list under it never moves; a chip
+// opens its settings. The sheet can be pulled up for the rest.
 import type { ChartEngine, IndicatorConfig, ParamSpec } from '@tasty-desk/charts'
 import { getIndicator } from '@tasty-desk/charts'
 import * as UI from 'one/ui'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react'
 import { lowSheet } from '../lib/chartFit'
 import { INDICATORS, indicatorColor, indicatorName, indicatorSetting, settingOf } from '../lib/indicatorWords'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
 import { useStore } from '../lib/store'
+import { useTextScale } from '../lib/textScale'
 import { EDGE, ticketHeights } from '../lib/ticketSheet'
 import { windowShape } from './reserve'
 import { SettingMenu } from './SettingMenu'
@@ -54,21 +56,47 @@ export function All({ engine, at }: { engine: ChartEngine; at?: string }) {
     change()
     setShown(shownBy(engine))
   }
+  const text = useTextScale()
+  const page = useRef<HTMLDivElement>(null)
+  const chips = useRef<HTMLDivElement>(null)
+  const row = useRef<ComponentRef<typeof UI.Scroll>>(null)
+  const was = useRef<{ count: number; volumeOn: boolean } | undefined>(undefined)
+  // the row goes along to the chip just added, or the one whose settings it opened with
+  useEffect(() => {
+    const before = was.current
+    was.current = { count: on.length, volumeOn }
+    const at = !before ? on.findIndex((i) => i.id === chosen) : on.length > before.count ? on.length - 1 : volumeOn && !before.volumeOn ? -1 : undefined
+    if (at === undefined || (!before && at < 0)) return
+    // after it is laid out: a scroll view goes no further than the content it has
+    const r = requestAnimationFrame(() => {
+      const chip = chips.current?.children[at + (volumeOn ? 1 : 0)]?.getBoundingClientRect()
+      if (!chip || !page.current || !chips.current) return
+      const all = chips.current.getBoundingClientRect()
+      const width = page.current.getBoundingClientRect().width
+      const x = chip.left - all.left - (width - chip.width) / 2
+      row.current?.scrollTo({ x: Math.max(0, Math.min(x, all.width - width)), y: 0, animated: !!before })
+    })
+    return () => cancelAnimationFrame(r)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [on.length, volumeOn])
   const one = on.find((i) => i.id === chosen)
   const volume = () => act(() => engine.setShowVolume(!engine.showVolume))
   return (
-    <div className="col scroll grow">
+    <div ref={page} className="col scroll grow">
       <div className="indHead">
         <UI.Sheet.Title style={{ margin: 0, padding: 0, display: 'flex' }}>
           <span className="quoteName">Indicators</span>
         </UI.Sheet.Title>
       </div>
-      <div className="indChips">
-        {on.map((i) => (
-          <Chip key={i.id} color={indicatorColor(i, engine.theme)} name={indicatorName(i.type)} setting={indicatorSetting(i)} open={i === one} hidden={i.hidden} testID={`ind-chip-${i.type}`} onClick={() => act(() => setChosen(i === one ? undefined : i.id))} />
-        ))}
-        {volumeOn ? <Chip color={engine.theme.text} name="Volume" setting="" testID="ind-chip-volume" onClick={volume} /> : null}
-      </div>
+      <UI.Scroll axis="x" ref={row} style={{ flex: 'none', height: Math.round(36 * text) + 8 }}>
+        <div ref={chips} className="indChips" data-testid="ind-chips">
+          {on.length || volumeOn ? null : <span className="indNone">None on the chart</span>}
+          {volumeOn ? <Chip color={engine.theme.text} name="Volume" setting="" testID="ind-chip-volume" onClick={volume} /> : null}
+          {on.map((i) => (
+            <Chip key={i.id} color={indicatorColor(i, engine.theme)} name={indicatorName(i.type)} setting={indicatorSetting(i)} open={i === one} hidden={i.hidden} testID={`ind-chip-${i.type}`} onClick={() => act(() => setChosen(i === one ? undefined : i.id))} />
+          ))}
+        </div>
+      </UI.Scroll>
       {one ? (
         <Settings key={one.id} engine={engine} ind={one} act={act} close={() => setChosen(undefined)} />
       ) : (
@@ -101,7 +129,7 @@ const Chip = ({ color, name, setting, open, hidden, testID, onClick }: { color: 
 const Choice = ({ name, on, testID, onClick }: { name: string; on: boolean; testID: string; onClick: () => void }) => (
   <button type="button" className={on ? 'indChoice accent' : 'indChoice'} aria-pressed={on} data-testid={testID} onClick={onClick}>
     <span>{name}</span>
-    {on ? <Sign name="checkmark" size={14} tone="accent" /> : null}
+    <span className="indTick">{on ? <Sign name="checkmark" size={14} tone="accent" /> : null}</span>
   </button>
 )
 

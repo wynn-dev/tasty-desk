@@ -50,6 +50,12 @@ export function typePrice(d: TicketDraft, field: PriceField, text: string, value
   }
 }
 
+/** `typePrice` for an exit. One field alone turns the bracket on; with neither price left it is a plain order again. */
+export function typeExit(d: TicketDraft, exit: 'takeProfit' | 'stopLoss', text: string, value: number | undefined): TicketDraft {
+  const next = typePrice(d, exit, text, value)
+  return next.bracket?.takeProfit === undefined && next.bracket?.stopLoss === undefined ? { ...next, bracket: undefined } : next
+}
+
 export const TIFS: { id: TimeInForce; label: string }[] = [
   { id: 'Day', label: 'DAY' },
   { id: 'GTC', label: 'GTC' },

@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { asChanged, bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { asChanged, bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeExit, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { px } from '../lib/format'
 import { intentOf } from './intents'
 
@@ -25,6 +25,29 @@ function expectEveryPart(i: OrderIntent, words: string) {
     if (!exit) expect(words).toContain(typeLabel(o['order-type']))
   }
 }
+
+describe('an exit typed beside the entry', () => {
+  const plain = draftWith(AAPL, { quantity: 10, limit: 280 })
+  it('makes a bracket of the order, and an empty one a plain order again', () => {
+    const one = typeExit(plain, 'takeProfit', '290', 290)
+    expect(buildBracket(one, flat)).toMatchObject({ takeProfit: 290, stopLoss: undefined, exitTif: 'GTC' })
+    const both = typeExit(one, 'stopLoss', '270', 270)
+    expect(both.bracket).toEqual({ takeProfit: 290, stopLoss: 270 })
+    const none = typeExit(typeExit(both, 'takeProfit', '', undefined), 'stopLoss', '', undefined)
+    expect(none.bracket).toBeUndefined()
+    expect(validateDraft(none, flat)).toEqual([])
+    expect(buildOrder(none, flat)).toEqual(buildOrder(plain, flat))
+  })
+
+  it('never lets an exit that could not be read go, nor the order without it', () => {
+    const bad = typeExit(plain, 'stopLoss', '27,5', NaN)
+    expect(bad.bracket).toEqual({ stopLoss: NaN })
+    expect(bad.refused).toMatchObject({ stopLoss: '27,5' })
+    expect(validateDraft(bad, flat)).not.toEqual([])
+    const other = typeExit(typeExit(bad, 'takeProfit', '290', 290), 'takeProfit', '', undefined)
+    expect(other.bracket).toEqual({ takeProfit: undefined, stopLoss: NaN })
+  })
+})
 
 describe('ticket', () => {
   it('spells out the exact order on the send button', () => {

@@ -2,16 +2,14 @@
 // move by then. The picked one is scrolled into view. Holding one shows all
 // there is about it. Text too large for a strip folds it into one menu.
 import { easternDateOf, type ExpirationView } from '@tasty-desk/core/options'
-import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { expirationLine, moveText, twinName } from '../../lib/chain'
 import { ivPct } from '../../lib/format'
 import { haptic } from '../../lib/haptics'
 import { dateWords } from '../../lib/legWords'
 import { barText, useTextScale } from '../../lib/textScale'
 import type { ScrollHandle } from '../grid/openAt'
-import { useDark } from '../theme'
 
 const PAD = 10
 
@@ -36,7 +34,6 @@ function Chips({ views, selected, width, onSelect }: StripProps) {
   const on = useRef<HTMLElement | null>(null)
   const listed = views.some((v) => v.key === selected)
   const shown = useRef('')
-  const [held, setHeld] = useState<{ view: ExpirationView; at: HTMLElement } | null>(null)
   useEffect(() => {
     if (!listed || !width) return
     const id = `${selected}|${width}|${k}`
@@ -56,76 +53,62 @@ function Chips({ views, selected, width, onSelect }: StripProps) {
 
   const high = Math.round(46 * k)
   return (
-    <>
-      <UI.Scroll axis="x" ref={scroller as never} style={{ flex: 'none', height: high }}>
-        <div ref={row} className="row bar" style={{ gap: 2, padding: `0 ${PAD}px`, height: high, boxSizing: 'border-box' }} data-testid="chain-expirations">
-          {views.map((v) => (
-            <Chip key={v.key} v={v} today={today} twin={twinName(v, views)} on={v.key === selected} take={v.key === selected ? on : undefined} onSelect={onSelect} onHold={(at) => setHeld({ view: v, at })} />
-          ))}
-        </div>
-      </UI.Scroll>
-      <UI.Popover.Root open={!!held} anchor={held?.at} onOpenChange={(open) => !open && setHeld(null)}>
-        <UI.Popover.Popup side="bottom">{held ? <About v={held.view} today={today} /> : null}</UI.Popover.Popup>
-      </UI.Popover.Root>
-    </>
+    <UI.Scroll axis="x" ref={scroller as never} style={{ flex: 'none', height: high }}>
+      <div ref={row} className="row bar" style={{ gap: 2, padding: `0 ${PAD}px`, height: high, boxSizing: 'border-box' }} data-testid="chain-expirations">
+        {views.map((v) => (
+          <Chip key={v.key} v={v} today={today} twin={twinName(v, views)} on={v.key === selected} take={v.key === selected ? on : undefined} onSelect={onSelect} />
+        ))}
+      </div>
+    </UI.Scroll>
   )
 }
 
-function Chip({ v, today, twin, on, take, onSelect, onHold }: { v: ExpirationView; today: string; twin?: string; on: boolean; take?: { current: HTMLElement | null }; onSelect: (key: string) => void; onHold: (at: HTMLElement) => void }) {
-  const box = useRef<HTMLButtonElement | null>(null)
-  const hold = useRef(onHold)
-  hold.current = onHold
-  // the finger that held it lifts on it: that is no tap
-  const held = useRef(false)
-  const gesture = useGesture(
-    useMemo(
-      () =>
-        Gestures.longPress({
-          minDurationMs: 400,
-          onStart: () => {
-            held.current = true
-            haptic.tap()
-            if (box.current) hold.current(box.current)
-          }
-        }),
-      []
-    )
-  )
+function Chip({ v, today, twin, on, take, onSelect }: { v: ExpirationView; today: string; twin?: string; on: boolean; take?: { current: HTMLElement | null }; onSelect: (key: string) => void }) {
   const date = dateWords(v.date, today)
   const events = [v.earnings && 'earnings', v.dividend && 'ex-dividend'].filter(Boolean).join(' and ')
+  const pick = () => {
+    if (!on) haptic.select()
+    onSelect(v.key)
+  }
   return (
-    <button
-      ref={(el: HTMLButtonElement | null) => {
-        box.current = el
-        if (take) take.current = el
-        return gesture(el)
-      }}
-      type="button"
-      className={on ? 'exp expOn' : 'exp'}
-      aria-pressed={on}
-      aria-label={[date, twin, expirationLine(v), events && `before it ${events}`].filter(Boolean).join(', ')}
-      data-testid={`exp-${v.date}`}
-      onPointerDown={() => (held.current = false)}
-      onClick={() => {
-        if (held.current) return void (held.current = false)
-        if (!on) haptic.select()
-        onSelect(v.key)
-      }}
-    >
-      <span className="row" style={{ gap: 4 }}>
-        <span className="expDate">{date}</span>
-        {twin ? <span className="expTwin">{twin}</span> : null}
-        {v.earnings ? <span className="expMark">E</span> : null}
-        {v.dividend ? <span className="expMark">D</span> : null}
-      </span>
-      <span className="expLine">{expirationLine(v)}</span>
-    </button>
+    <UI.ContextMenu.Root>
+      <UI.ContextMenu.Trigger>
+        <button
+          ref={take as never}
+          type="button"
+          className={on ? 'exp expOn' : 'exp'}
+          aria-pressed={on}
+          aria-label={[date, twin, expirationLine(v), events && `before it ${events}`].filter(Boolean).join(', ')}
+          data-testid={`exp-${v.date}`}
+          onClick={pick}
+        >
+          <span className="row" style={{ gap: 4 }}>
+            <span className="expDate">{date}</span>
+            {twin ? <span className="expTwin">{twin}</span> : null}
+            {v.earnings ? <span className="expMark">E</span> : null}
+            {v.dividend ? <span className="expMark">D</span> : null}
+          </span>
+          <span className="expLine">{expirationLine(v)}</span>
+        </button>
+      </UI.ContextMenu.Trigger>
+      <UI.ContextMenu.Popup>
+        <UI.ContextMenu.Group>
+          <UI.ContextMenu.GroupLabel>{[KINDS[v.kind], date].filter(Boolean).join(', ')}</UI.ContextMenu.GroupLabel>
+          {factsOf(v, today).map(([name, value]) => (
+            <UI.ContextMenu.Item key={name} onClick={pick}>
+              {name}
+              <UI.ContextMenu.ItemSubtitle>{value}</UI.ContextMenu.ItemSubtitle>
+            </UI.ContextMenu.Item>
+          ))}
+        </UI.ContextMenu.Group>
+      </UI.ContextMenu.Popup>
+    </UI.ContextMenu.Root>
   )
 }
 
 /** Everything known of one expiration. */
-function About({ v, today }: { v: ExpirationView; today: string }) {
-  const facts: [string, string | undefined][] = [
+function factsOf(v: ExpirationView, today: string) {
+  const facts: [name: string, value: string | undefined][] = [
     ['Expires in', `${v.dte} ${v.dte === 1 ? 'day' : 'days'}`],
     ['Settles', v.settlement && (v.settlement === 'AM' ? 'In the morning' : 'In the afternoon')],
     ['Contracts', v.root],
@@ -134,19 +117,7 @@ function About({ v, today }: { v: ExpirationView; today: string }) {
     ['Earnings', v.earnings && dateWords(v.earnings.date, today)],
     ['Ex-dividend', v.dividend && dateWords(v.dividend.date, today)]
   ]
-  return (
-    <div className={useDark() ? 'td bare expAbout' : 'td td-light bare expAbout'} data-testid="exp-about">
-      <span className="expTitle">{[KINDS[v.kind], dateWords(v.date, today)].filter(Boolean).join(', ')}</span>
-      {facts.map(([k, value]) =>
-        value ? (
-          <div key={k} className="row" style={{ justifyContent: 'space-between', gap: 24 }}>
-            <span className="muted">{k}</span>
-            <span>{value}</span>
-          </div>
-        ) : null
-      )}
-    </div>
-  )
+  return facts.filter((f): f is [string, string] => !!f[1])
 }
 
 function ExpirationMenu({ views, selected, onSelect }: StripProps) {

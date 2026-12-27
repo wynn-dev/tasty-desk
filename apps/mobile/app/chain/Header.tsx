@@ -30,7 +30,7 @@ export const riskShown = createStore(false)
 
 /** Points across: the switch, and what two buttons take at the end of the bar where they stand in it. */
 const SWITCH = 124
-const BUTTONS = 116
+const BUTTONS = 128
 const EDGE = 24
 
 export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { und: Instrument; chain?: OptionChain; exp?: ChainExpiration }) {
@@ -80,6 +80,8 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
         // beside a rail it stands over the expirations: Chain has it there
         title: rail ? '' : 'Options',
         headerSubtitle: undefined,
+        // a tab's first screen: a link that opened it leaves nothing to go back to
+        headerBackVisible: false,
         headerTitle: rail ? undefined : () => <OptionsTitle inst={und} room={room} />,
         unstable_headerRightItems: () => [
           {
@@ -145,7 +147,7 @@ export function OptionsTitle({ inst, room }: { inst: Instrument; room: number })
   const name = nameOf(inst.symbol, inst.instrumentType)
   const oneLine = (ems(name) * 21 + slotWidth(last, 17) + slotWidth(percent, 14) + 24) * text <= room - SWITCH - 8
   return (
-    <div className={dark ? 'td bare optHead' : 'td td-light bare optHead'} style={{ width: room }} data-testid="options-title">
+    <div className={dark ? 'td bare bar optHead' : 'td td-light bare bar optHead'} style={{ width: room }} data-testid="options-title">
       <div className={oneLine ? 'optQuote' : 'optQuote optTwo'}>
         <span className="optName">{name}</span>
         <span className="optPrice">

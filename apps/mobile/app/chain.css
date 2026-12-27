@@ -40,9 +40,11 @@
 }
 .optTwo .optName {
   font-size: calc(17px * var(--fs, 1));
+  line-height: 1.1;
 }
 .optTwo .optPrice {
   gap: 5px;
+  line-height: 1.1;
   font-size: calc(13px * var(--fs, 1));
 }
 .optTwo .optMove {
@@ -195,19 +197,14 @@
   font-size: calc(12px * var(--fs));
   color: var(--muted);
 }
-.expAbout {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 230px;
-  padding: 14px 16px;
-  font-size: calc(14px * var(--fs, 1));
+.facts {
+  padding: 4px 14px 20px;
 }
-.expTitle {
-  font-size: calc(16px * var(--fs, 1));
-  font-weight: 700;
-  color: var(--text-strong);
-  padding-bottom: 2px;
+.fact {
+  min-height: calc(36px * var(--fs, 1));
+  justify-content: space-between;
+  gap: 24px;
+  font-size: calc(15px * var(--fs, 1));
 }
 .stats {
   flex: none;
@@ -219,7 +216,7 @@
   background-color: transparent;
   overflow: hidden;
 }
-.stat {
+.optStat {
   flex: none;
   display: flex;
   flex-direction: column;
@@ -276,6 +273,8 @@
 }
 .volShow {
   flex: none;
+  display: flex;
+  align-items: center;
   height: 100%;
   padding: 0 10px;
   border: 0;

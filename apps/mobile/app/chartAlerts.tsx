@@ -82,10 +82,11 @@ function SaidInBar({ title, more, undo }: Said) {
   return (
     <div className="barRow" style={{ padding: '0 6px 0 14px', gap: 10 }} role="status" data-testid="alert-set">
       <Sign name="checkmark" size={16} tone="accent" />
-      <span className="barLines grow">
+      <span className="barLines">
         <span className="saidTitle">{title}</span>
         {more ? <span className="barPrice muted">{more}</span> : null}
       </span>
+      <span className="grow" />
       {undo ? (
         <button type="button" className="barInterval" style={{ padding: '0 14px' }} data-testid="alert-undo" onClick={undo}>
           Undo

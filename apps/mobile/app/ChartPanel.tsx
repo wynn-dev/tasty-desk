@@ -13,7 +13,7 @@ import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assistive } from '../lib/assistive'
 import { barTakes, firstTake } from '../lib/barTakes'
-import { legendFits } from '../lib/chartFit'
+import { legendFits, overSheet } from '../lib/chartFit'
 import { chartHere, type ChartControls } from '../lib/chartHere'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
@@ -25,12 +25,14 @@ import { haptic } from '../lib/haptics'
 import { TEST_HOOKS } from '../lib/hooks'
 import { useInterval } from '../lib/intervals'
 import type { Insets } from '../lib/layout'
+import { ticketOpen } from '../lib/nav'
 import { cancelOrder, changePrice, openTrade } from '../lib/orderEntry'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { noCanvas } from '../lib/testing'
 import { barText, useTextScale } from '../lib/textScale'
+import { ticketCovers } from '../lib/ticketSheet'
 import { ChartAssist } from './ChartAssist'
 import { lastClose, useChartAlerts } from './chartAlerts'
 import { useBars } from './chartBars'
@@ -38,12 +40,12 @@ import { useDrawing } from './chartDrawing'
 import { useChartOrders } from './chartOrders'
 import { chartTheme } from './chartTheme'
 import { GlassRow, type RowItem } from './GlassRow'
-import { Indicators } from './Indicators'
+import { Indicators, useIndicatorsCover } from './Indicators'
 import { NoticeStrip } from './NoticeStrip'
 import { useSize } from './size'
 import { useDark } from './theme'
 
-/** Orders on this server go nowhere: its tag in the legend. Live has none. */
+/** Orders on this server go nowhere: its tag in the legend while there is no bar to say it. Live has none. */
 const simulated = (env: ShownEnv | undefined) => (env === 'mock' || env === 'sandbox' ? envLabel(env) : undefined)
 
 const toggleFull = () => {
@@ -75,7 +77,6 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const shown = useIsFocused()
   const dark = useDark()
   const full = useStore(ui, (s) => s.chartFullscreen)
-  const clear = useMemo(() => ({ ...covered, top: topOf(covered, full) }), [covered, full])
   const c = useStore(conn)
   const online = c.state === 'ready'
   const tags = barText(useTextScale())
@@ -88,6 +89,9 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const [touched, setTouched] = useState<Touched | null>(null)
   const host = useRef<HTMLDivElement | null>(null)
   const size = useSize(host)
+  const ticket = useStore(ticketOpen)
+  const covers = Math.max(useStore(ticketCovers), useIndicatorsCover(!!sheet))
+  const clear = useMemo(() => overSheet({ ...covered, top: topOf(covered, full) }, size.h, covers), [covered, full, size.h, covers])
   // what the engine reports
   const on = useRef<ChartCallbacks>({})
   const surface = useMemo(() => {
@@ -97,7 +101,6 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       session: symbol.instrumentType === 'Future' ? CME_SESSION : US_EQUITY_SESSION,
       theme: chartTheme(dark, online),
       look: 'phone',
-      legendTag: simulated(c.status?.env),
       insets: clear,
       volumeOverlay: true,
       showVolume: true,
@@ -152,7 +155,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   useEffect(() => engine.setTitled(full), [engine, full])
   useEffect(() => engine.setMotion(motion), [engine, motion])
   useEffect(() => engine.setTagScale(Math.max(1, tags)), [engine, tags])
-  const tag = simulated(c.status?.env)
+  const tag = full ? simulated(c.status?.env) : undefined
   useEffect(() => engine.setLegendTag(tag), [engine, tag])
   useEffect(() => {
     if (size.h) engine.setLegend(legendFits(size.w - clear.left - clear.right, size.h - clear.top - clear.bottom) ? 'always' : 'crosshair')
@@ -164,6 +167,11 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
     asIs()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, engine, symbol.symbol])
+
+  // one sheet at a time, over the chart it is about
+  useEffect(() => {
+    if (ticket || !shown) setSheet(null)
+  }, [ticket, shown])
 
   const orders = useChartOrders(engine, symbol)
   const alerts = useChartAlerts(engine, symbol, shown, refuse)
@@ -231,7 +239,11 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
         if (kind === 'position') orders.tappedPosition(ids[0]!)
         else if (kind === 'order') orders.tappedOrder(ids, again)
         else if (kind === 'more') setSheet({})
-        else if (kind === 'indicator' || kind === 'alert') setTouched({ kind, ids, x, y })
+        else if (kind === 'indicator' || kind === 'alert') {
+          // the line that was in hand lets go
+          if (kind === 'indicator') engine.selectLine(null)
+          setTouched({ kind, ids, x, y })
+        }
       }
     }
   })
@@ -253,8 +265,11 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       },
       loading,
       drawing: drawing.on,
-      openIndicators: () => setSheet({}),
-      draw: drawing.toggle
+      openIndicators: () => setSheet((s) => (s ? null : {})),
+      draw() {
+        setSheet(null)
+        drawing.toggle()
+      }
     }
     chartHere.set(mine)
     return () => chartHere.set((c) => (c === mine ? null : c))

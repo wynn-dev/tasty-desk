@@ -39,7 +39,7 @@ import { getIndicator, type IndicatorConfig, IndicatorInstance, type OutputStyle
 import type { Params } from '../indicators/types.ts'
 import { crispLine, DASHED, DOTTED, type Painter, SOLID } from '../render/painter.ts'
 import { darkTheme, type ChartTheme } from '../render/theme.ts'
-import { boxAt, type LegendItem, paintClock, paintLegend, paintLines, paintMeasure, paintPrices, PHONE, type PhoneBox, type PhoneLine, type PhonePlace, settle } from './phoneLook.ts'
+import { boxAt, LEGEND_FOOT, type LegendItem, paintClock, paintLegend, paintLines, paintMeasure, paintPrices, PHONE, type PhoneBox, type PhoneLine, type PhonePlace, settle } from './phoneLook.ts'
 import {
   drawArea,
   drawBaseline,
@@ -81,6 +81,8 @@ const MIN_AXIS_W = 58
 const TAG_H = 18
 const LEGEND_TOP = 6
 const LEGEND_ROW = 15
+/** The name of a level: its middle from the line, and half its ground. */
+const LEVEL = { off: 9, half: 8 }
 const MIN_PANE_H = 40
 
 export class Pane {
@@ -523,7 +525,7 @@ export class ChartEngine {
   setLegend(mode: 'always' | 'crosshair'): void {
     if (this.legend === mode) return
     this.legend = mode
-    this.invalidate(LAYER_OVERLAY)
+    this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 
   setMagnet(m: MagnetMode): void {
@@ -1361,6 +1363,28 @@ export class ChartEngine {
     }
   }
 
+  /** A name stands over its line, or under it where another's is; there is none in the legend. */
+  private paintLevels(p: Painter, right: number): void {
+    const { scale, top, bottom } = this.mainPane
+    const levels = this.levels.map((l) => ({ ...l, y: scale.toY(l.price) })).filter((l) => l.y >= top && l.y <= bottom)
+    for (const l of levels) this.hLine(p, l.y, l.color, l.dash ?? SOLID, 0, right)
+    const from = this.legend === 'always' ? top + LEGEND_FOOT : top
+    const x = this.insets.left + 8
+    const names: number[] = []
+    p.setFont(10, 500)
+    for (const l of levels) {
+      const y = [l.y - LEVEL.off, l.y + LEVEL.off].find((at) => at - LEVEL.half >= from && at + LEVEL.half <= bottom && names.every((n) => Math.abs(n - at) >= 2 * LEVEL.half))
+      if (y === undefined) continue
+      names.push(y)
+      p.setAlpha(0.85)
+      p.setFillColor(this.theme.background)
+      p.fillRect(x - 3, y - LEVEL.half, p.measureText(l.text) + 6, 2 * LEVEL.half)
+      p.setAlpha(1)
+      p.setFillColor(l.color)
+      p.fillText(l.text, x, y, 'left', 'middle')
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Painting: background
 
@@ -1588,14 +1612,7 @@ export class ChartEngine {
       if (d.id === active) continue
       renderDrawing(p, d, this.coords, t, { selected: d.id === this.selectedId, hovered: d.id === this.hoverId })
     }
-    for (const l of this.levels) {
-      const y = ms.toY(l.price)
-      if (y < mp.top || y > mp.bottom) continue
-      this.hLine(p, y, l.color, l.dash ?? SOLID, 0, right)
-      p.setFont(10, 500)
-      p.setFillColor(l.color)
-      p.fillText(l.text, this.insets.left + 8, y - 7, 'left', 'middle')
-    }
+    this.paintLevels(p, right)
     if (this.showLastPrice && n > 0) {
       const last = this.series.close[n - 1]!
       const up = n < 2 || last >= this.series.close[n - 2]!

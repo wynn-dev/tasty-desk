@@ -32,6 +32,8 @@ const PAD = 6
 const GAP = 4
 const LEGEND_ROW = 16
 const LEGEND_ROWS = 2
+/** How far down from the top of the plot it can reach. */
+export const LEGEND_FOOT = LEGEND_ROWS * LEGEND_ROW
 /** Tags at one edge for lines out of view; more of them are counted. */
 const EDGE_TAGS = 3
 

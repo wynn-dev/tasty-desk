@@ -1,37 +1,48 @@
-// The indicators, in a low sheet so the chart above shows each one at once.
-// Those on the chart are chips on top; a chip opens its settings.
+// The indicators, in a low sheet that is not modal: the chart above goes on,
+// can still be moved, and shows each one at once. Those on the chart are chips
+// on top; a chip opens its settings. The sheet can be pulled up for the rest.
 import type { ChartEngine, IndicatorConfig, ParamSpec } from '@tasty-desk/charts'
 import { getIndicator } from '@tasty-desk/charts'
 import * as UI from 'one/ui'
 import { useEffect, useState, type ReactNode } from 'react'
+import { lowSheet } from '../lib/chartFit'
 import { INDICATORS, indicatorColor, indicatorName, indicatorSetting, settingOf } from '../lib/indicatorWords'
 import { haptic } from '../lib/haptics'
-import { useTextScale } from '../lib/textScale'
+import { useKeyboardHeight } from '../lib/keyboard'
+import { useStore } from '../lib/store'
+import { EDGE, ticketHeights } from '../lib/ticketSheet'
+import { windowShape } from './reserve'
 import { SettingMenu } from './SettingMenu'
 import { SettingSwitch } from './SettingSwitch'
 import { SheetBody } from './SheetBody'
 import { Sign } from './Sign'
-
-const HEIGHT = 430
 
 const SOURCES = ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'] as const
 const SOURCE: Record<string, string> = { open: 'Open', high: 'High', low: 'Low', close: 'Close', hl2: 'High and low', hlc3: 'High, low and close', ohlc4: 'All four prices' }
 
 /** `at`: the one whose settings it opens with. */
 export function Indicators({ open, engine, at, onClose }: { open: boolean; engine: ChartEngine; at?: string; onClose: () => void }) {
-  // grown text needs more than the low sheet has
-  const snaps = useTextScale() > 1.1 ? [HEIGHT, 1] : [HEIGHT]
+  const shape = useStore(windowShape)
+  const keys = useKeyboardHeight()
+  const low = lowSheet(shape?.height ?? 0)
+  const { stops, height } = shape ? ticketHeights(shape, low, keys) : { stops: [low], height: low }
   return (
-    <UI.Sheet.Root open={open} snapPoints={snaps} defaultSnapPoint={HEIGHT} onOpenChange={(o) => !o && onClose()}>
+    <UI.Sheet.Root open={open} modal={false} snapPoints={stops} defaultSnapPoint={stops[0]} onOpenChange={(o) => !o && onClose()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody tall open={open} testID="indicators" style={{ flex: 1, minHeight: 0 }}>
+          <SheetBody tall open={open} testID="indicators" style={{ flex: 'none', height: keys ? height : `calc(${height}px + env(safe-area-inset-bottom, 0px))`, backgroundColor: 'transparent' }}>
             {open ? <All key={at} engine={engine} at={at} /> : null}
           </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>
   )
+}
+
+/** How much of the window's height it covers where it opens. */
+export function useIndicatorsCover(open: boolean): number {
+  const shape = useStore(windowShape)
+  return open && shape ? lowSheet(shape.height) + shape.insets.bottom + EDGE : 0
 }
 
 export function All({ engine, at }: { engine: ChartEngine; at?: string }) {

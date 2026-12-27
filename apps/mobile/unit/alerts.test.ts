@@ -32,16 +32,21 @@ it('sets, moves and removes an alert on the server, and says once what was reach
     await expect(setAlert(SPY, a.from.price * 0)).rejects.toThrow('That is not a price.')
     await removeAlerts([a.id])
     await poll(() => alerts.get()).toEqual([])
-    // one that the simulator's next trades cross
-    const near = await setAlert(SPY, Number((a.from.price + 0.01).toFixed(2)))
-    await poll(() => reachedAlerts.get().map((x) => x.id)).toEqual([near.id])
-    expect(reachedWords(near)).toBe(`SPY reached ${near.price.toFixed(2)}`)
+    // the simulator's next trades cross one of these, whichever way they go
+    const near = await Promise.all([0.01, -0.01].map((d) => setAlert(SPY, Number((a.from.price + d).toFixed(2)))))
+    await poll(() => reachedAlerts.get().length).toBeGreaterThan(0)
+    await removeAlerts(alerts.get().filter((x) => !x.reached).map((x) => x.id))
+    await poll(() => alerts.get().length > 0 && alerts.get().every((x) => x.reached)).toBe(true)
+    const said = reachedAlerts.get().map((x) => x.id)
+    expect(near.map((x) => x.id)).toEqual(expect.arrayContaining(said))
+    expect(reachedWords(near[0]!)).toBe(`SPY reached ${near[0]!.price.toFixed(2)}`)
+    const kept = alerts.get().map((x) => x.id)
     // read again after a reconnect: not said again
     getClient()!.close()
     getClient()!.connect()
     await poll(() => conn.get().state).toBe('ready')
-    await poll(() => alerts.get().length).toBe(1)
-    expect(reachedAlerts.get()).toHaveLength(1)
+    await poll(() => alerts.get().map((x) => x.id)).toEqual(kept)
+    expect(reachedAlerts.get().map((x) => x.id)).toEqual(said)
   } finally {
     getClient()?.close()
     await server.stop()

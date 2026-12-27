@@ -361,3 +361,30 @@ it('the chart before stays drawn, pale, until the next one has bars', () => {
   panel.render()
   expect(pale()).toBe(false)
 })
+
+it('an indicator tapped lets go of the line in hand, and the simulator is named where there is no bar to say it', () => {
+  world.conn = { ...world.conn, status: { env: 'mock' } }
+  const panel = open()
+  world.candles(bars(0, 100), true)
+  const tag = () => (engine() as unknown as { opts: { legendTag?: string } }).opts.legendTag
+  expect(tag()).toBeUndefined()
+  ui.set((s) => ({ ...s, chartFullscreen: true }))
+  panel.render()
+  expect(tag()).toBe('SIM')
+  ui.set((s) => ({ ...s, chartFullscreen: false }))
+  const { onTap } = reports()
+  const select = vi.spyOn(engine(), 'selectLine')
+  onTap!({ kind: 'alert', ids: ['a'], x: 10, y: 10, again: false })
+  expect(select).not.toHaveBeenCalled()
+  onTap!({ kind: 'indicator', ids: [engine().getIndicators()[0]!.id], x: 10, y: 10, again: false })
+  expect(select).toHaveBeenCalledWith(null)
+  panel.render()
+  expect(offers(panel).map((i) => i.label)).toEqual(['Hide', 'Settings', 'Remove'])
+  // the button in the navigation bar opens the indicators and closes them
+  const sheet = () => panel.find((e) => (e.type as { name?: string }).name === 'Indicators')!.props.open
+  for (const to of [true, false]) {
+    chartHere.get()!.openIndicators()
+    panel.render()
+    expect(sheet()).toBe(to)
+  }
+})

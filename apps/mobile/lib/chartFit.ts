@@ -1,7 +1,19 @@
-// What fits on the plot at its size.
+// What fits on the plot at its size, and beside a sheet over it.
+import type { Insets } from './layout'
 
 /** below this the plot stops being readable */
 const PLOT = 200
 
 /** The legend stays off a plot it would cover: only the crosshair shows it there. */
 export const legendFits = (width: number, height: number) => height >= PLOT && width >= 260
+
+/** Of the window's height: as low as it can be and still show what matters, for the chart above it goes on. */
+const LOW = { most: 430, share: 0.52 }
+/** How tall the indicators' sheet opens. */
+export const lowSheet = (window: number) => Math.min(LOW.most, Math.round(window * LOW.share))
+
+/** Under this there is no chart worth keeping clear of a sheet: it covers it, as one that fills the window does. */
+const LEAST = 120
+/** Where the prices end while a sheet covers `covers` of the window's height: above it. A pane that ends at none of the bars (`bottom` 0) is not at the window's foot, where sheets stand. */
+export const overSheet = (clear: Insets, height: number, covers: number): Insets =>
+  clear.bottom && covers > clear.bottom && height - clear.top - covers >= LEAST ? { ...clear, bottom: covers } : clear

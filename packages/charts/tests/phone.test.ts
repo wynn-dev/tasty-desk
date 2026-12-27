@@ -214,6 +214,23 @@ describe('the phone look', () => {
     expect(bands).toEqual([[y(1), y(-1)], [y(-3), chart.mainPane.bottom]])
   })
 
+  it('a level has its name on a ground of the panel, under its line where another is, and none in the legend', () => {
+    const { chart, p, at, paint } = phone()
+    chart.setLevels([{ price: at(0), text: 'One', color: 'mark' }, { price: at(0.01), text: 'Two', color: 'mark' }, { price: at(0), text: 'Three', color: 'mark' }])
+    const { left } = paint()
+    expect(left).toEqual(expect.arrayContaining(['One', 'Two']))
+    expect(left).not.toContain('Three')
+    const line = chart.mainScale.toY(at(0))
+    const grounds = p.main.ops.flatMap((o) => (o.op === 'fillRect' && o.color === chart.theme.background ? [[o.y, o.y + o.h]] : []))
+    expect(grounds[0]![1]).toBeLessThan(line)
+    expect(grounds[1]![0]).toBeGreaterThan(chart.mainScale.toY(at(0.01)))
+    // beside the legend's second line
+    chart.setLevels([{ price: chart.mainScale.fromY(14 + 30), text: 'One', color: 'mark' }])
+    expect(paint().left).not.toContain('One')
+    chart.setLegend('crosshair')
+    expect(paint().left).toContain('One')
+  })
+
   const hold = (chart: ChartEngine, x: number, y: number, to = y) => {
     chart.handleGesture({ type: 'long-press', x, y })
     if (to !== y) chart.handleGesture({ type: 'pointer-move', x, y: to, pointer: 'touch', time: (clock += 20) })

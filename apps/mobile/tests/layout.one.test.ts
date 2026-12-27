@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, layoutMode, refixture, scrollTicket, type, until } from './support/app'
+import { exists, fixture, layoutMode, refixture, shows, type, until } from './support/app'
 import { testServer } from './support/server'
 
 // The iPhone Duo poses (window shapes measured on the simulator) pick the
@@ -17,8 +17,10 @@ test(
     expect(await layoutMode(app)).toBe('compact')
     await until(app, exists(app, 'ticket-limit'), 'the ticket with an order')
     // a price of its own, so that the order after folding is this one
-    await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1.23')
+    // with the number pad up the sheet stands over the field the fixtures are typed into
+    await app.getByTestId('ticket-keys-close').tap()
+    await app.clock.advance(1000)
 
     await refixture(app, { pose: 'flat' })
     await until(app, async () => (await layoutMode(app)) === 'desk-3', 'desk')
@@ -30,7 +32,9 @@ test(
     await refixture(app, { pose: 'iphone' })
     await until(app, async () => (await layoutMode(app)) === 'compact', 'iPhone 18 Pro')
     // the staged order and the open ticket survived every pose change
-    await until(app, async () => (await app.getByTestId('ticket-limit').text()).includes('1.23'), 'staged order after folding')
+    // (the runner reads a field by its label, so the price is read in the review)
+    await app.getByTestId('ticket-review').tap()
+    await until(app, shows(app, 'Limit 1.23, good for the day'), 'staged order after folding')
     await refixture(app, { pose: 'auto' })
   },
   { targets: ['ios'] }
@@ -55,7 +59,7 @@ test(
     const devices = JSON.parse(s.cli(['devices', 'list', '--json'])) as { id: string; createdAt: string }[]
     const me = devices.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
     s.cli(['devices', 'revoke', me.id])
-    await until(app, exists(app, 'refused-banner'), 'connection closed')
+    await until(app, shows(app, 'This iPhone was removed from the server'), 'connection closed')
     await until(app, exists(app, 'day-pl-stale'), 'the cached total is dimmed')
     const cached = await future()
     expect(cached.includes('$')).toBe(true)

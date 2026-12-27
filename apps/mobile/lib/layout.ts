@@ -216,6 +216,17 @@ export function panesIn(w: PaneWindow, tab: Tab, { ticket, full, sizes, insets }
   return { ...(tab === 'options' ? { chart: left, own: right } : { own: left, chart: right }), sash: { across: false, at: first } }
 }
 
+/** The glass bar above the tabs: no safe area counts it. `rail`: the tabs stand at the right, as on the Duo, and it is alone down there. */
+const GLASS = { height: 48, gap: 12, rail: 60, railBottom: 24, full: 16 }
+
+/** What the system covers of a window: its safe area, and the glass bar unless the chart is `full` screen. */
+export function underBars(safe: Insets, full: boolean): Insets {
+  // times end over the home indicator, which is thinner than its safe area
+  if (full) return { ...safe, bottom: Math.min(safe.bottom, GLASS.full) }
+  const under = safe.right >= GLASS.rail ? GLASS.railBottom : safe.bottom
+  return { ...safe, bottom: under + GLASS.height + GLASS.gap }
+}
+
 /** What of a pane the system's bars, and a panel over it, cover. */
 export function clearIn(pane: Rect, w: Pick<LayoutInput, 'width' | 'height'>, insets: Insets, panel?: Rect): Insets {
   const right = Math.min(w.width - insets.right, panel && panel.x > pane.x ? panel.x - TICKET.tabs : Infinity)

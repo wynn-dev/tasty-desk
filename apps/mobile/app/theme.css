@@ -248,10 +248,14 @@
 }
 /* the bar above the tabs: the capsule and its height are the system's */
 .symbolBar {
+  --fs: var(--tb, 1);
+}
+.barRow {
+  flex: 1;
+  position: relative;
+  display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
-  padding: 0 6px 0 18px;
 }
 .barSymbol {
   flex: 1;
@@ -261,18 +265,36 @@
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 24px;
   border: 0;
   background-color: transparent;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
 }
-.barSymbol .sym {
-  font-size: 16px;
+.barLines {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.barName {
+  font-size: calc(16px * var(--fs, 1));
+  line-height: 1.15;
   font-weight: 700;
+}
+.barPrice {
+  display: flex;
+  flex-direction: row;
+  gap: 5px;
+  font-size: calc(13px * var(--fs, 1));
+  line-height: 1.2;
+  font-weight: 500;
+}
+.barKey {
+  font-size: calc(11.5px * var(--fs, 1));
+  line-height: 1.3;
+  color: var(--muted);
 }
 .barInterval,
 .barTrade,
@@ -286,17 +308,15 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  font-size: 15px;
+  font-size: calc(15px * var(--fs, 1));
   font-weight: 600;
   white-space: nowrap;
 }
 .barInterval {
-  width: 46px;
   background-color: var(--quiet);
   color: var(--text);
 }
 .barTrade {
-  width: 72px;
   background-color: var(--accent-fill);
   color: var(--accent-ink);
 }

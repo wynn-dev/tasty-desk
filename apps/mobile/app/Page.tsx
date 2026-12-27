@@ -3,9 +3,10 @@
 import './styles'
 import { useIsFocused, useSafeAreaInsets } from 'one'
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react'
-import type { Insets } from '../lib/layout'
+import { underBars, type Insets } from '../lib/layout'
 import { createStore, useStore } from '../lib/store'
 import { layoutOverride } from '../lib/testing'
+import { ui } from '../lib/state'
 import { useDark } from './theme'
 import { ScreenShown } from './visible'
 
@@ -18,19 +19,24 @@ const Clear = createContext<Insets>(NONE)
 /** What the system's bars cover of the pane this stands in. Only content that runs beneath them needs it (Desk's `under`). */
 export const usePaneInsets = () => useContext(Clear)
 
-/** `insets`: what covers the page. */
+/** `insets`: what covers the page, the glass bar too. */
 export function Page({ children, testID }: { children: (insets: Insets) => ReactNode; testID?: string }) {
   const bars = useSafeAreaInsets()
   const forced = useStore(layoutOverride, (s) => s?.insets)
   const shown = useIsFocused()
+  const full = useStore(ui, (s) => s.chartFullscreen)
   const insets = useMemo<Insets>(
-    () => ({
-      top: Math.max(bars.top, forced?.top ?? 0),
-      right: Math.max(bars.right, forced?.right ?? 0),
-      bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
-      left: Math.max(bars.left, forced?.left ?? 0)
-    }),
-    [bars.top, bars.right, bars.bottom, bars.left, forced]
+    () =>
+      underBars(
+        {
+          top: Math.max(bars.top, forced?.top ?? 0),
+          right: Math.max(bars.right, forced?.right ?? 0),
+          bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
+          left: Math.max(bars.left, forced?.left ?? 0)
+        },
+        full
+      ),
+    [bars.top, bars.right, bars.bottom, bars.left, forced, full]
   )
   useLayoutEffect(() => {
     if (shown) barInsets.set(insets)

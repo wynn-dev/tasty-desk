@@ -29,3 +29,6 @@ export const closeTicket = () => ticketOpen.set(false)
 
 /** What the bar opens over any tab: another symbol to follow, or the followed one's quote. */
 export const barSheet = createStore<'find' | 'details' | null>(null)
+
+/** The order a notice named: Portfolio shows it, whichever account it is in, and sets this back to null. */
+export const orderToShow = createStore<{ account: string; id: string } | null>(null)

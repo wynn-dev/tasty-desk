@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PANES, chooseLayout, clearIn, dragPane, noticesMost, pageIn, panesIn, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type Insets, type LayoutInput, type Rect } from '../lib/layout'
+import { PANES, chooseLayout, clearIn, dragPane, noticesMost, pageIn, panesIn, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, underBars, type Insets, type LayoutInput, type Rect } from '../lib/layout'
 import { TABS } from '../lib/nav'
 import { DUO_POSES } from '../lib/testing'
 
@@ -189,5 +189,17 @@ describe('sheets', () => {
     expect(sheetSpace(iphoneSide, 402)).toEqual({ left: 62, right: 62, deep: 0, foot: 20 })
     expect(sheetWidth(iphoneSide)).toBe(750)
     expect(sheetWidth(iphone)).toBe(386)
+  })
+})
+
+describe('underBars', () => {
+  const duo = { top: 0, right: 84, bottom: 34, left: 0 }
+  const pro = { top: 62, right: 0, bottom: 83, left: 0 }
+  it('ends a pane above the glass bar, wherever the tabs stand', () => {
+    expect(underBars(duo, false)).toEqual({ ...duo, bottom: 84 })
+    expect(underBars(pro, false)).toEqual({ ...pro, bottom: 143 })
+  })
+  it('gives a full screen chart the height down to the home indicator', () => {
+    expect(underBars({ ...pro, bottom: 34 }, true)).toEqual({ ...pro, bottom: 16 })
   })
 })

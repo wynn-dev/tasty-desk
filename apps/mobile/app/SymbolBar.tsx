@@ -1,26 +1,41 @@
 // The bar above the tabs, on every one of them: the symbol all follow, its
 // price, the chart's interval and Trade. What is going on takes the place of
 // what cannot be used meanwhile (lib/barTakes.ts, lib/connWords.ts); the bar's
-// own height and place never change. The capsule is the system's.
-import { SERIES_TYPES } from '@tasty-desk/charts'
+// own height and place never change. The capsule is the system's. A finger can
+// drag it too (lib/barDrag.ts); each of those has a button as well.
+import type { SERIES_TYPES } from '@tasty-desk/charts'
+import { easternDateOf } from '@tasty-desk/core/options'
 import { nameOf } from '@tasty-desk/core/symbols'
+import type { Instrument } from '@tasty-desk/core/types'
 import { iOS } from 'one/ios'
+import { Gestures, useGesture, type GestureControl } from 'one/gestures'
 import * as UI from 'one/ui'
+import { useMemo, useRef, useState } from 'react'
+import { useMetrics } from '../lib/analytics'
+import { along, barDrag } from '../lib/barDrag'
 import { barTakes, firstTake } from '../lib/barTakes'
+import { dayMonth } from '../lib/chain'
 import { chartHere } from '../lib/chartHere'
 import { conn } from '../lib/conn'
 import { connWords, lastReady } from '../lib/connWords'
-import { dayChange, dir } from '../lib/format'
+import { instrumentOf, watchlists } from '../lib/data'
+import { compact, dayChange, dir, ivPct, px } from '../lib/format'
+import { ems } from '../lib/gridFit'
 import { haptic } from '../lib/haptics'
 import { INTERVALS, setInterval, useInterval } from '../lib/intervals'
 import { barSheet, openTicket } from '../lib/nav'
 import { useFresh, useQuote } from '../lib/quotes'
 import { quoteSlots, slotWidth } from '../lib/slots'
-import { ui } from '../lib/state'
+import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
+import { barText, pt, useTextScale } from '../lib/textScale'
+import { useSize } from './size'
 import './styles'
 import { useDark } from './theme'
+
+/** Points across, as in theme.css: the capsule's ends, the interval, Trade, and between any two. */
+const BAR = { left: 18, right: 6, interval: 46, trade: 72, gap: 8 }
 
 export function SymbolBar() {
   const take = useStore(barTakes, firstTake)
@@ -31,53 +46,148 @@ export function SymbolBar() {
   )
 }
 
+const neighbour = (n: number) => {
+  const s = ui.get()
+  const { lists } = watchlists.get()
+  const list = lists.find((l) => l.name === s.watchlist) ?? lists[0]
+  const it = along(list?.items ?? [], s.symbol.symbol, n)
+  return it && it.symbol !== s.symbol.symbol ? instrumentOf(it) : undefined
+}
+
 function Following() {
   const symbol = useStore(ui, (s) => s.symbol)
   const words = connWords(useStore(conn), useStore(lastReady))
+  const box = useRef<HTMLDivElement | null>(null)
+  const { w } = useSize(box)
+  /** the one a drag is at: followed once the finger lifts */
+  const [next, setNext] = useState<Instrument | undefined>()
+  const away = !!words.trouble && words.trouble !== 'No quotes'
+  const until = useRef(0)
+  until.current = w - BAR.right - (words.readOnly ? 0 : BAR.trade + BAR.gap) - (away ? 0 : BAR.interval)
+  const gesture = useGesture(
+    useMemo(() => {
+      const now: { control?: GestureControl; next?: Instrument } = {}
+      const drag = barDrag(() => until.current, {
+        claim: () => now.control?.activate(),
+        step(n) {
+          haptic.select()
+          setNext((now.next = neighbour(n)))
+        },
+        pull() {
+          haptic.tap('soft')
+          barSheet.set('details')
+        },
+        done(kept) {
+          if (kept && now.next) selectSymbol(now.next)
+          now.next = undefined
+          setNext(undefined)
+        }
+      })
+      const pointers: NonNullable<Parameters<typeof Gestures.pan>[0]>['onPointers'] = (e, control) => {
+        now.control = control
+        const p = e.changed[0]
+        if (e.phase === 'down') drag.down(p.x, p.y)
+        else if (e.phase === 'move') drag.moved(p.x, p.y)
+        else {
+          drag.up(e.phase === 'up')
+          control.end()
+        }
+      }
+      return Gestures.pan({ manualActivation: true, cancelsWhenOutside: false, onPointers: pointers, onPointersBeforeStart: pointers })
+    }, [])
+  )
   return (
-    <>
-      <Quote trouble={words.trouble} busy={words.busy} />
-      <IntervalButton symbol={symbol.symbol} />
+    <div ref={(el: HTMLDivElement | null) => {
+      box.current = el
+      return gesture(el)
+    }} className="barRow" style={{ padding: `0 ${BAR.right}px 0 ${BAR.left}px`, gap: BAR.gap }}>
+      <Quote inst={next ?? symbol} trouble={next ? undefined : words.trouble} room={w} />
+      {away ? (
+        <span className="barQuiet" style={{ width: BAR.interval }} data-testid="conn-sign">
+          {words.busy ? <UI.Spinner size="regular" /> : <Sign name="wifi.slash" size={15} />}
+        </span>
+      ) : (
+        <IntervalButton symbol={symbol.symbol} />
+      )}
       {words.readOnly ? (
         <span className="barQuiet" data-testid="bar-read-only">
-          <Sign name="lock.fill" />
+          <Sign name="lock.fill" size={12} />
           Read only
         </span>
       ) : (
-        <button type="button" className="barTrade" disabled={!!words.trouble && words.trouble !== 'No quotes'} data-testid="bar-trade" onClick={openTicket}>
+        <button type="button" className="barTrade" style={{ width: BAR.trade }} disabled={away} data-testid="bar-trade" onClick={openTicket}>
           Trade
         </button>
       )}
-    </>
+    </div>
   )
 }
 
-const Sign = ({ name }: { name: 'lock.fill' | 'wifi.slash' }) => <iOS.Image systemName={name} swiftStyle={{ fontSize: 12, width: 18, height: 16, foregroundStyle: useDark() ? '#9a9a9e' : '#66666a' }} />
+const Sign = ({ name, size }: { name: 'lock.fill' | 'wifi.slash'; size: number }) => (
+  <iOS.Image systemName={name} swiftStyle={{ fontSize: size, width: size + 7, height: size + 4, foregroundStyle: useDark() ? '#9a9a9e' : '#66666a' }} />
+)
 
-/** The places keep their width while the numbers tick. */
-function Quote({ trouble, busy }: { trouble?: string; busy?: true }) {
-  const inst = useStore(ui, (s) => s.symbol)
+/** The symbol over its price, and more of the quote beside them where the bar is long. */
+function Quote({ inst, trouble, room }: { inst: Instrument; trouble?: string; room: number }) {
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   useQuoteSubs([inst.streamerSymbol])
+  const text = barText(useTextScale())
   const { last, percent } = quoteSlots(q)
+  const name = nameOf(inst.symbol, inst.instrumentType)
+  const left = Math.max(ems(name) * 16.5, slotWidth(last, 13) + 5 + slotWidth(percent, 13)) * text
+  const free = room - BAR.left - BAR.right - BAR.interval - BAR.trade - 2 * BAR.gap - left
   return (
-    <button type="button" className="barSymbol" onClick={() => barSheet.set('find')} aria-label="Change symbol" data-testid="symbol-strip">
-      <span className="sym">{nameOf(inst.symbol, inst.instrumentType)}</span>
-      <span className={fresh ? '' : 'stale'} style={{ minWidth: slotWidth(last, 13) }}>
-        {last.text}
+    <button type="button" className="barSymbol" onClick={() => barSheet.set('find')} aria-label={`${name}. Change symbol`} data-testid="symbol-strip">
+      <span className="barLines">
+        <span className="barName">
+          {name}
+          {trouble ? ` ${last.text}` : ''}
+        </span>
+        {trouble ? (
+          <span className="barPrice muted" data-testid="conn-label">
+            {trouble}
+          </span>
+        ) : (
+          <span className="barPrice">
+            <span className={fresh ? '' : 'stale'}>{last.text}</span>
+            <span className={fresh ? dir(dayChange(q)) : 'stale'}>{percent.text}</span>
+          </span>
+        )}
       </span>
-      {trouble ? (
-        <span className="row" style={{ gap: 5 }} data-testid="conn-label">
-          {busy ? <UI.Spinner size="regular" /> : <Sign name="wifi.slash" />}
-          {trouble}
-        </span>
-      ) : (
-        <span className={fresh ? dir(dayChange(q)) : 'stale'} style={{ minWidth: slotWidth(percent, 13) }}>
-          {percent.text}
-        </span>
-      )}
+      {!trouble && free > 60 ? <More inst={inst} room={free / text} /> : null}
     </button>
+  )
+}
+
+/** What fits of it, the last ones left out first. */
+function More({ inst, room }: { inst: Instrument; room: number }) {
+  const q = useQuote(inst.streamerSymbol)
+  const fresh = useFresh(inst.streamerSymbol)
+  const earnings = useMetrics(inst.symbol)?.earnings?.date?.slice(0, 10)
+  const cells: [string, string][] = [
+    ['Bid', px(q?.bid)],
+    ['Ask', px(q?.ask)],
+    ['Range', `${px(q?.low)} to ${px(q?.high)}`],
+    ['Volume', compact(q?.volume)],
+    ['Volatility', ivPct(q?.iv)],
+    ...(earnings && earnings >= easternDateOf(Date.now()) ? [['Next earnings', dayMonth(earnings)] as [string, string]] : [])
+  ]
+  let left = room
+  return (
+    <>
+      {cells
+        .filter(([k, v]) => {
+          left -= Math.max(ems(k) * 12, ems(v) * 13.5) + 24
+          return left >= 0
+        })
+        .map(([k, v]) => (
+          <span key={k} className="barLines">
+            <span className="barKey">{k}</span>
+            <span className={fresh ? 'barPrice' : 'barPrice stale'}>{v}</span>
+          </span>
+        ))}
+    </>
   )
 }
 
@@ -86,7 +196,7 @@ function IntervalButton({ symbol }: { symbol: string }) {
   const chart = useStore(chartHere)
   return (
     <UI.Menu.Root>
-      <UI.Menu.Trigger className="barInterval" aria-label={`Interval ${interval}`} data-testid="bar-interval">
+      <UI.Menu.Trigger className="barInterval" style={{ width: BAR.interval, fontSize: pt(15) }} aria-label={`Interval ${interval}`} data-testid="bar-interval">
         {interval}
       </UI.Menu.Trigger>
       <UI.Menu.Popup>

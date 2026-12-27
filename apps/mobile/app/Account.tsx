@@ -35,6 +35,7 @@ import { useOrders } from '../lib/useOrders'
 import { orderStream, orderDistance } from '../lib/orderDistance'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
+import { useRail } from './Page'
 import { TallSheet } from './SheetBody'
 import { windowShape } from './reserve'
 import { useSize } from './size'
@@ -65,6 +66,8 @@ function Figure({ label, children }: { label: string; children: ReactNode }) {
 
 function AccountHead({ positions, loading }: { positions: PositionView[]; loading: boolean }) {
   const [details, setDetails] = useState(false)
+  // Desk already leaves the top margin where the system puts the tabs on the side.
+  const top = useRail() ? 0 : 12
   const a = useStore(account)
   const live = useStore(accountLive)
   const { day, open, stale } = totals(positions, a?.closedToday)
@@ -74,10 +77,10 @@ function AccountHead({ positions, loading }: { positions: PositionView[]; loadin
   const suffix = a?.accountNumber ? tail(a.accountNumber) : ''
   const powers = [['Option power', b?.derivativeBp], ['Stock power', b?.equityBp], ['Cash', b?.cash]] as const
   const figures = [['Net\u00a0liquidation', b?.netLiq], ...powers, ['Day trading power', b?.dayTradingBp], ['Maintenance requirement', b?.maintenanceReq], ['Maintenance excess', b?.maintenanceExcess], ['Pending cash', b?.pendingCash]] as const
-  if (loading) return <div className="col pfHead" style={{ gap: 12 }}><div className="pfPlaceholder" style={{ height: pt(36), width: '70%' }} /><div className="pfPlaceholder" style={{ height: pt(34) }} /></div>
+  if (loading) return <div className="col pfHead" style={{ gap: 12, paddingTop: top }}><div className="pfPlaceholder" style={{ height: pt(36), width: '70%' }} /><div className="pfPlaceholder" style={{ height: pt(34) }} /></div>
   return (
     <>
-      <button type="button" className={live ? 'pfHead' : 'pfHead muted'} onClick={() => setDetails(true)} data-testid="account-line">
+      <button type="button" className={live ? 'pfHead' : 'pfHead muted'} style={{ paddingTop: top }} onClick={() => setDetails(true)} data-testid="account-line">
         <div className="row pfWrap" style={{ columnGap: 12 }}>
           <span className="pfTotal" aria-label={'Net liquidation ' + value(money(b?.netLiq))} data-testid="net-liq">{dollars(b?.netLiq)}</span>
           <div className="row pfWrap" style={{ gap: 6 }}>

@@ -37,6 +37,7 @@ vi.mock('../app/SheetBody', () => ({ SheetBody: ({ children }: { children: React
 vi.mock('../app/visible', () => ({ SaysOutcome: () => null, useVisible: () => true }))
 vi.mock('../app/PriceBox', () => ({ PriceBox: () => null }))
 vi.mock('../app/reserve', () => ({ windowShape: { get: () => null } }))
+vi.mock('../app/Page', () => ({ useRail: () => false }))
 vi.mock('../app/IntentNotice', () => ({ IntentNotice: ({ testID }: { testID: string }) => testID }))
 vi.mock('../app/IntentView', () => ({}))
 

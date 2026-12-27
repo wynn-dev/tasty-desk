@@ -220,6 +220,21 @@ it('a request that takes the place of another under the finger is not approved b
   expect(did.answered).toEqual([])
 })
 
+it('a request keeps every server line intact and shows all warnings before the mark', async () => {
+  const title = 'An agent wants to place an order'
+  const summary = ['BUY 1 SPY   261229C00690000', 'Limit $1.05 debit, Day', 'Account SIM0001 · SIMULATOR']
+  const lines = [...summary, 'Net premium about $105.00', 'Warning: MARKET CLOSED']
+  intents.set([intentOf({ summary, warnings: [{ code: 'closed', message: 'MARKET CLOSED' }, { code: 'extra', message: 'WARNING · EXTRA' }] })])
+  approvals.set([{ ...ask('a'), title, lines, intentId: 'i1' }, ask('b')])
+  await show(createElement(ApprovalSheet))
+  const words = screen!.root.findAll((x) => x.type === 'span').map((x) => x.props.children)
+  const expected = [title, ...lines, 'WARNING · EXTRA', 'Mark']
+  expect(words.filter((w) => expected.includes(w))).toEqual(expected)
+  expect(words).not.toContain('MARKET CLOSED')
+  expect(words).toContain('Fees')
+  expect(words).toContain('Buying power')
+})
+
 it('Approve counts from when its warnings are read, not from when the request came', async () => {
   await show(createElement(ApprovalSheet))
   await act(async () => approvals.set([{ ...ask('a'), intentId: 'i1' }]))

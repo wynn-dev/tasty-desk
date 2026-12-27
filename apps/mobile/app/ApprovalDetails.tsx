@@ -8,10 +8,9 @@ import { tail } from '../lib/orderFlow'
 import { useFresh, useQuote } from '../lib/quotes'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { pt } from '../lib/textScale'
-import { plainWords } from '../lib/ticket'
 import { approvalQuote, distance } from './approvalQuote'
-import { Warnings } from './IntentView'
+import { Glyph } from './Glyph'
+import { Row } from './TicketParts'
 
 // The server's spelling of the contract may differ from the live feed's.
 export function useApprovalMarket(intent?: OrderIntent) {
@@ -37,34 +36,51 @@ function Quote({ instrument, level, underlying }: ReturnType<typeof useApprovalM
   const fresh = useFresh(key)
   const last = fresh ? quoteMid(quote) : undefined
   const away = distance(last, level)
+  const value = last === undefined ? '–' : px(last, instrument?.tickSize)
+  return <Row k={underlying ? 'Underlying mark' : 'Mark'} v={away ? `${value}, ${away} vs order` : value} />
+}
+
+function Warning({ text }: { text: string }) {
   return (
-    <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-      <span className="muted">{underlying ? 'Underlying mark' : 'Mark'}</span>
-      <span>{last === undefined ? '–' : px(last, instrument?.tickSize)}{away ? `, ${away} vs order` : ''}</span>
+    <div className="tkAlert" style={{ backgroundColor: 'var(--accent-dim)', borderRadius: 12, padding: 12 }}>
+      <Glyph name="exclamationmark.triangle.fill" size={15} tone="accent" />
+      <span className="accent grow" style={{ fontWeight: 500 }}>{text}</span>
     </div>
   )
 }
 
-/** Keep all of the server's lines in order. Never infer the request from the symbol being charted. */
+/** Keep the server’s words whole. Only match complete warnings, never parse a line for its meaning. */
 export function ApprovalDetails({ a, intent, market }: { a: AgentApproval; intent?: OrderIntent; market: ReturnType<typeof useApprovalMarket> }) {
   const dry = intent?.dryRun
+  const warnings = intent?.warnings.map((w) => w.message) ?? []
+  const isWarning = (line: string) => warnings.some((w) => line === w || line === `Warning: ${w}`)
+  // Only the trailing warning block moves below the figures. An unfamiliar
+  // review still reads in the order the server wrote it.
+  const split = a.lines.findLastIndex((line) => !isWarning(line)) + 1
+  const lines = a.lines.slice(0, split)
+  const alerts = a.lines.slice(split)
+  const account = `Account ${a.accountNumber}`
+  const hasAccount = lines.includes(account) || lines.includes(`${account} · ${a.env}`)
+  for (const w of warnings) {
+    if (!a.lines.includes(w) && !a.lines.includes(`Warning: ${w}`)) alerts.push(w)
+  }
   return (
-    <div className="col" style={{ flex: 'none', gap: 7, fontSize: pt(15), fontWeight: 500, overflowWrap: 'anywhere' }}>
-      <span className="muted">{plainWords(a.title)}</span>
-      {a.lines.map((line, i) => (
-        <span key={i} style={i === 0 ? { fontSize: pt(23), fontWeight: 600 } : undefined} className={line.startsWith('Warning:') ? 'accent' : undefined}>
-          {plainWords(line).replaceAll(' · ', ', ')}
-        </span>
-      ))}
-      {a.accountNumber && !a.lines.some((l) => l.startsWith(`Account ${a.accountNumber}`)) ? <span>Account {tail(a.accountNumber)}</span> : null}
-      {dry ? (
-        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-          {!a.lines.some((l) => l.startsWith('Buying power effect ')) ? <span>Buying power {money(dry.buyingPowerChange)}</span> : null}
-          <span>Fees {money(dry.fees)}</span>
-        </div>
-      ) : null}
+    <div className="col" style={{ flex: 'none', gap: 10, overflowWrap: 'anywhere' }}>
+      <div className="col" style={{ gap: 3 }}>
+        {lines.map((line, i) => isWarning(line) ? <Warning key={i} text={line} /> : (
+          <span key={i} style={{ textWrap: 'balance' }} className={i === 0 ? 'tkTitle tkTitleBig' : i === 1 ? 'tkTitle' : intent?.summary.includes(line) ? 'tkNote' : 'tkSaid'}>
+            {line}
+          </span>
+        ))}
+      </div>
+      <div className="tkRows">
+        {a.accountNumber && !hasAccount ? <Row k="Account" v={tail(a.accountNumber)} /> : null}
+        {dry && !lines.includes(`Buying power effect ${money(dry.buyingPowerChange)}`) ? <Row k="Buying power" v={money(dry.buyingPowerChange)} /> : null}
+        {dry?.newBuyingPower !== undefined ? <Row k="New buying power" v={money(dry.newBuyingPower)} /> : null}
+        {dry ? <Row k="Fees" v={money(dry.fees)} /> : null}
+      </div>
+      {alerts.map((text, i) => <Warning key={i} text={text} />)}
       {intent && intent.operation !== 'cancel' ? <Quote {...market} /> : null}
-      {intent ? <Warnings intent={intent} shown={a.lines} /> : null}
     </div>
   )
 }

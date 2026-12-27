@@ -74,7 +74,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   const offline = connection.state !== 'ready'
   const readOnly = connection.status?.readOnly
   const shape = useStore(windowShape)
-  const height = Math.min(shape ? sheetRoom(shape) : 660, Math.round(408 * useTextScale()))
+  const height = Math.min(shape ? sheetRoom(shape) : 660, Math.round(486 * useTextScale()))
   // The request does not carry the review's warnings; the stored intent does.
   // Nothing is approved before they are on screen.
   const known = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
@@ -126,13 +126,15 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   // this to the native sheet, but its type does not list it.
   const hold = { interactiveDismissDisabled: !ready } as object
   const review = (
-    <div className="col scroll grow" style={{ padding: '26px 18px 22px', gap: 12 }}>
-      <div className="row" style={{ gap: 8, flexWrap: 'wrap', flex: 'none' }}>
-        <span className="accent strong" role="heading" style={{ fontSize: pt(15) }}>Desk agent asks</span>
+    <div className="tk scroll" style={{ padding: '24px var(--edge-r) 18px var(--edge-l)', gap: panel ? 20 : 10 }}>
+      <div className="row muted" style={{ gap: 6, flexWrap: 'wrap', flex: 'none', fontSize: pt(13) }}>
+        <span role="heading">{a.title}</span>
         <EnvTag env={ENVS[a.env] ?? 'unknown'} />
         <span className="grow" />
-        {more ? <span className="muted">1 of {more + 1}</span> : null}
-        <span className="muted" style={{ fontSize: pt(14) }}>{left}s left</span>
+        <div className="row" style={{ gap: 12 }}>
+          {more ? <span>1 of {more + 1}</span> : null}
+          <span>{left}s left</span>
+        </div>
       </div>
       {offline || readOnly ? <span className="accent">{offline ? 'Offline' : 'Read only'}</span> : null}
       {cannot ? <CannotApprove id={a.id} why={cannot} /> : null}

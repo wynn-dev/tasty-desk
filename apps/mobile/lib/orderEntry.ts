@@ -7,15 +7,18 @@
 //   openLegs()                               the ticket with the strikes picked so far
 //   openLegs(legs, { price, effect })        a new order of these legs
 //   openPosition(p)                          what a position offers: its working orders, or the ticket
-//   changePrice(order), changePrice(order, price)
+//   changePrice(order)                       types a new price
+//   changePrice(order, price)                its line was dragged there: the bar has Review
 //   cancelOrder(order), cancelBracket(order)
 //
 // An order that was being written is never lost to a new one: it waits behind
 // it, for Undo in the ticket (lib/staging.ts).
 import { isOption } from '@tasty-desk/core/symbols'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
+import { barTakes } from './barTakes'
 import { call } from './conn'
-import { openTicket } from './nav'
+import { dragOrder } from './draggedOrder'
+import { openTicket, ticketOpen } from './nav'
 import { openContract } from './openContract'
 import { openCancel, openChange } from './orderSheet'
 import type { NetPrice } from './pricing'
@@ -65,8 +68,17 @@ export function openLegs(legs?: TicketLeg[], price?: NetPrice) {
   openTicket()
 }
 
-/** Ask for a new price of a working order. A `price` it was dragged to is reviewed at once, by itself: nothing is sent. */
-export const changePrice = (order: Order, price?: number) => openChange(order, price)
+/** Something of its own stands where the bar is, or the bar is not there. */
+const barTaken = () => ui.get().chartFullscreen || ticketOpen.get() || !!barTakes.get().drawing
+/**
+ * Ask for a new price of a working order. A `price` its line was dragged to waits
+ * in the bar for Review (lib/draggedOrder.ts); with no bar to see, it is reviewed
+ * at once, by itself. Nothing is sent either way.
+ */
+export function changePrice(order: Order, price?: number) {
+  if (price === undefined || barTaken()) openChange(order, price)
+  else dragOrder(order, price)
+}
 /** The list of what a cancel of this order ends, for confirming. */
 export const cancelOrder = (o: Order) => openCancel({ accountNumber: o.accountNumber, orderId: o.id })
 /** The same for all that still works of its bracket. */

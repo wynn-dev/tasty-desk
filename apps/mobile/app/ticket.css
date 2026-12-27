@@ -594,3 +594,13 @@
   background-color: var(--panel-3);
   color: var(--text-strong);
 }
+
+/* a dragged order, in the bar: a long name ends in dots, its prices never */
+.tkDragged {
+  flex: 1;
+  min-width: 0;
+}
+.tkDragged .barName {
+  max-width: 100%;
+  white-space: nowrap;
+}

@@ -114,9 +114,10 @@ describe('what a tab shows, and where', () => {
       }
   })
 
-  it('full screen is the chart alone, on whichever tab', () => {
+  it('full screen is the chart alone, on whichever tab; half open the other side keeps what it shows', () => {
     for (const p of [flat, upright, ipad]) for (const tab of tabs) expect(at(p, tab, { full: true })).toEqual({ chart: { x: 0, y: 0, width: p.width, height: p.height } })
-    expect(at(book, 'lists', { full: true })).toEqual({ chart: book.segments[0] })
+    for (const p of [book, tabletop])
+      for (const tab of tabs) for (const ticket of [false, true]) expect(at(p, tab, { full: true, ticket })).toEqual(at(p, tab, { ticket }))
   })
 
   it('every pane stays usable, wherever its edge was dragged', () => {

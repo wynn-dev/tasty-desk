@@ -33,6 +33,7 @@ import { useQuoteSubs } from '../lib/subs'
 import { barText, pt, useTextScale } from '../lib/textScale'
 import { envLabel } from '../lib/ticket'
 import { EnvTag } from './bits'
+import { Busy } from './Busy'
 import { useSize } from './size'
 import './styles'
 import { useDark } from './theme'
@@ -111,7 +112,7 @@ function Following() {
       <Quote inst={next ?? symbol} words={next ? {} : words} room={rest - end} />
       {away ? (
         <span className="barQuiet" style={{ width: BAR.interval }} data-testid="conn-sign">
-          {words.busy ? <UI.Spinner size="regular" /> : <Sign name="wifi.slash" size={15} />}
+          {words.busy ? <Busy /> : <Sign name="wifi.slash" size={15} />}
         </span>
       ) : (
         <IntervalButton symbol={symbol.symbol} />
@@ -226,8 +227,9 @@ function IntervalButton({ symbol }: { symbol: string }) {
   return (
     <UI.Menu.Root>
       <UI.Menu.Trigger className="barInterval" style={{ width: BAR.interval, fontSize: pt(15) }} aria-label={`Interval ${interval}`} data-testid="bar-interval">
-        {waiting ? <UI.Spinner size="regular" /> : interval}
+        {waiting ? <Busy /> : interval}
       </UI.Menu.Trigger>
+      {/* eleven lines is all that fits over the bar on a Duo */}
       <UI.Menu.Popup>
         <UI.Menu.RadioGroup
           value={interval}
@@ -244,7 +246,7 @@ function IntervalButton({ symbol }: { symbol: string }) {
         </UI.Menu.RadioGroup>
         {chart ? (
           <UI.Menu.SubmenuRoot>
-            <UI.Menu.SubmenuTrigger>Chart style</UI.Menu.SubmenuTrigger>
+            <UI.Menu.SubmenuTrigger>Style and scale</UI.Menu.SubmenuTrigger>
             <UI.Menu.Popup>
               <UI.Menu.RadioGroup value={chart.seriesType} onValueChange={(t: string) => chart.setSeriesType(t as (typeof SERIES_TYPES)[number])}>
                 {chart.seriesTypes.map((t) => (
@@ -253,13 +255,11 @@ function IntervalButton({ symbol }: { symbol: string }) {
                   </UI.Menu.RadioItem>
                 ))}
               </UI.Menu.RadioGroup>
+              <UI.Menu.CheckboxItem checked={chart.autoScale} onCheckedChange={chart.setAutoScale}>
+                Automatic scale
+              </UI.Menu.CheckboxItem>
             </UI.Menu.Popup>
           </UI.Menu.SubmenuRoot>
-        ) : null}
-        {chart ? (
-          <UI.Menu.CheckboxItem checked={chart.autoScale} onCheckedChange={chart.setAutoScale}>
-            Automatic scale
-          </UI.Menu.CheckboxItem>
         ) : null}
         <UI.Menu.Item onClick={() => ui.set((s) => ({ ...s, tab: 'chart', chartFullscreen: true }))}>Full screen</UI.Menu.Item>
       </UI.Menu.Popup>

@@ -192,13 +192,14 @@ type PaneWindow = Pick<LayoutInput, 'width' | 'height' | 'horizontal' | 'segment
 /**
  * What a tab shows, and where, in window points. `insets`: what the system's
  * bars cover of it. Compact: the chart, or the tab's own. Wide: both, side by
- * side or upright one over the other. Half open: one on each side of the fold.
+ * side or upright one over the other. Half open: one on each side of the fold,
+ * in full screen too, which then only puts the bars away.
  * A ticket takes the place of what is beside the chart; on Options, of the chart.
  */
 export function panesIn(w: PaneWindow, tab: Tab, { ticket, full, sizes, insets }: { ticket: boolean; full: boolean; sizes: PaneSizes; insets: Insets }): Panes {
   const all: Rect = { x: 0, y: 0, width: w.width, height: w.height }
   const layout = chooseLayout(w)
-  if (layout.mode === 'split') return { chart: layout.first, ...(full ? null : ticket ? { ticket: layout.second } : { own: layout.second }) }
+  if (layout.mode === 'split') return { chart: layout.first, ...(ticket ? { ticket: layout.second } : { own: layout.second }) }
   if (full) return { chart: all }
   if (layout.mode === 'compact') return tab === 'chart' ? { chart: all } : { own: all }
   if (layout.columns === 2) {

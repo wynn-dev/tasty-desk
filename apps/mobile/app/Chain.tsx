@@ -32,11 +32,14 @@ import { pageWidth } from './grid/ink'
 import { VolFacts, VOL_VIEWS, VolView } from './vol/VolView'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
+import { useGridMode } from './theme'
 
 /** Room of the CHAIN | VOL switch, at the standard text size. */
 const SEG_W = 120
 /** what a folded part's button takes beside its words */
 const FOLD_W = 40
+/** the chart beside the strikes on a narrow screen */
+const SIDE_W = 112
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
@@ -153,9 +156,13 @@ function Loaded({ und, chain, width, height, mode }: { und: Instrument; chain: O
 
   const top = rows.length ? rows[rows.length - 1].strike : 0
   const rowText = chainText(height, text)
-  const { marks, markWidth } = useChainMarks(rows)
+  const marks = useChainMarks()
+  // the dearest strike at the top, as on the chart
+  const shown = useMemo(() => [...rows].reverse(), [rows])
+  const canvas = useGridMode() === 'canvas'
+  const side = canvas && width < 560 && text <= 1.5 ? SIDE_W : 0
   const decimals = optionDecimals(exp.tickSizes ?? chain.tickSizes)
-  const fit = useMemo(() => fitColumns(chosenColumns(chosen), width, Math.min(top, spot ?? top), rowText, markWidth, decimals), [chosen, width, top, spot === undefined, rowText, markWidth, decimals])
+  const fit = useMemo(() => fitColumns(chosenColumns(chosen), width - side, Math.min(top, spot ?? top), rowText, 58, decimals), [chosen, width, side, top, spot === undefined, rowText, decimals])
 
   // near an end of the list some strategies have no strikes to be built from
   const atm = atmIndex(exp.strikes, spot)
@@ -276,6 +283,7 @@ function Loaded({ und, chain, width, height, mode }: { und: Instrument; chain: O
       ) : (
         <>
           <div className="thead" style={{ padding: 0, '--fs': String(Math.min(bar, fit.zoom)) }}>
+            {side ? <span style={{ width: side, flex: 'none' }} /> : null}
             {fit.side.map((c) => (
               <span key={c.id} className="th" style={{ width: c.width * fit.zoom, boxSizing: 'border-box', paddingRight: 6 * fit.zoom }}>
                 {c.label}
@@ -288,7 +296,7 @@ function Loaded({ und, chain, width, height, mode }: { und: Instrument; chain: O
               </span>
             ))}
           </div>
-          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} marks={marks} openKey={openingOf(expKey, open, !!chainLevels(rows, spot))} openStrike={open?.strike} tail={draft.legs.some(isOptionLeg) ? 0 : head.staged} spotSym={spotSym} draft={draft} onStage={onStage} onAway={setAway} />
+          <ChainGrid chain={chain} exp={exp} view={view} rows={shown} side={side} fit={fit} marks={marks} openKey={openingOf(expKey, open, !!chainLevels(rows, spot))} openStrike={open?.strike} foot={0} spotSym={spotSym} draft={draft} onStage={onStage} onAway={setAway} />
           <ColumnPicker open={picker} onOpenChange={setPicker} shown={fit.side.map((c) => c.id)} />
         </>
       )}

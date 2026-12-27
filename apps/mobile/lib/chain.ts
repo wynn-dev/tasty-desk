@@ -162,7 +162,7 @@ const priceWidth = (maxPrice: number, decimals: number) => {
 }
 
 /** Height of a strike at the standard text size. */
-export const CHAIN_ROW = 36
+export const CHAIN_ROW = 37
 
 /** What stands around the strikes, or a volatility view, in points at 100%. */
 export const HEAD = { stats: 37, strip: 61, tools: 39, names: 25, readout: 30, key: 24, staged: 46, stagedLow: 36 }

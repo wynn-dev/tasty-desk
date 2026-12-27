@@ -232,10 +232,8 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
   const [error, setError] = useState(c.tradeKeyError)
   const bio = biometry()
   const page = usePage()
-  return (
-    <div className="col scroll" style={{ flex: 1, ...page.room }} data-testid="tradekey-setup">
-      <div className="col" style={{ ...page.pad, flex: '1 0 auto', gap: 18, alignItems: 'center', justifyContent: 'center' }}>
-      <span className="accent" style={{ textAlign: 'center' }}>Paired with {c.pairing?.serverName ?? 'your server'}</span>
+  const prompt = c.device?.permissions.includes('trade') ? (
+    <>
       <span className="strong" style={{ fontSize: pt(26), textAlign: 'center' }}>
         Confirm every order with {bio.name}
       </span>
@@ -271,6 +269,22 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
       <div style={{ minHeight: pt(60), textAlign: 'center', fontSize: pt(15) }}>
         {error ? <span className="down" role="alert">{error}</span> : <span className="muted">Trading stays off until you turn it on.</span>}
       </div>
+    </>
+  ) : (
+    <>
+      <span style={{ textAlign: 'center', maxWidth: 420 }}>
+        You can view your account on this iPhone. To trade, pair again with a code that lists “trade” under Permissions.
+      </span>
+      <button type="button" className="btn btnPrimary" style={{ ...main, minWidth: 240 }} onClick={onSkip} data-testid="tradekey-later">
+        Continue
+      </button>
+    </>
+  )
+  return (
+    <div className="col scroll" style={{ flex: 1, ...page.room }} data-testid="tradekey-setup">
+      <div className="col" style={{ ...page.pad, flex: '1 0 auto', gap: 18, alignItems: 'center', justifyContent: 'center' }}>
+        <span className="accent" style={{ textAlign: 'center' }}>Paired with {c.pairing?.serverName ?? 'your server'}</span>
+        {prompt}
       </div>
     </div>
   )

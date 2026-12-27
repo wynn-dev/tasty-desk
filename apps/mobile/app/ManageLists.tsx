@@ -1,10 +1,13 @@
-// Create, rename and delete watchlists: a row of actions under the list names
-// in Edit, and their sheets. Each is one edit of the synced lists (lib/lists.ts).
 import type { Watchlist } from '@tasty-desk/core/types'
+import { iOS } from 'one/ios'
 import * as UI from 'one/ui'
 import { useState } from 'react'
 import { haptic } from '../lib/haptics'
 import { createList, deleteList, listNameError, renameList } from '../lib/lists'
+import { conn } from '../lib/conn'
+import { useStore } from '../lib/store'
+import { EnvTag } from './bits'
+import { useDark } from './theme'
 import { ui } from '../lib/state'
 import { pt } from '../lib/textScale'
 import { SheetBody, SheetTitle } from './SheetBody'
@@ -14,25 +17,46 @@ const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
 /** The sheet that is open, on the list it was opened for. */
 export type ListSheetOf = { kind: 'new' } | { kind: 'rename' | 'delete'; list: Watchlist }
 
-/** `onRows`: back to the rows, while they are not being edited. */
-export function ManageLists({ current, onOpen, onRows }: { current?: Watchlist; onOpen: (sheet: ListSheetOf) => void; onRows?: () => void }) {
+export function ManageLists({ lists, current, locked, onOpen, onSwitch }: {
+  lists: Watchlist[]
+  current?: Watchlist
+  locked: boolean
+  onOpen: (sheet: ListSheetOf) => void
+  onSwitch: () => void
+}) {
+  const dark = useDark()
+  const env = useStore(conn, c => c.status?.env)
+  const title = current?.name ?? 'Lists'
   return (
-    <div className="row bar" style={{ gap: 6, flex: 'none', flexWrap: 'wrap', padding: '6px 10px', borderBottom: '1px solid var(--line)' }}>
-      <button type="button" className="btn btnSm" data-testid="list-new" onClick={() => onOpen({ kind: 'new' })}>
-        New list
-      </button>
-      <button type="button" className="btn btnSm" data-testid="list-rename" disabled={!current} onClick={() => current && onOpen({ kind: 'rename', list: current })}>
-        Rename
-      </button>
-      {onRows ? (
-        <button type="button" className="btn btnSm" data-testid="watch-edit-rows" onClick={onRows}>
-          Edit rows
-        </button>
-      ) : null}
-      <span className="grow" />
-      <button type="button" className="btn btnSm btnDanger" data-testid="list-delete" disabled={!current} onClick={() => current && onOpen({ kind: 'delete', list: current })}>
-        Delete list
-      </button>
+    <div className={dark ? 'td bare listTitle' : 'td td-light bare listTitle'}>
+      <UI.Menu.Root>
+        <UI.Menu.Trigger className="listMenu" aria-label={title} data-testid="list-menu">
+          <span className="title">{title}</span>
+          <iOS.Image systemName="chevron.down" swiftStyle={{ width: 14, height: 14, fontSize: 13, foregroundStyle: dark ? '#9a9a9e' : '#66666a' }} />
+        </UI.Menu.Trigger>
+        <UI.Menu.Popup>
+          <UI.Menu.RadioGroup value={current?.name ?? ''} onValueChange={(name: string) => {
+            if (name !== current?.name) {
+              onSwitch()
+              follow(name)
+              haptic.select()
+            }
+          }}>
+            {lists.map(({ name }) => <UI.Menu.RadioItem key={name} value={name}>{name}</UI.Menu.RadioItem>)}
+          </UI.Menu.RadioGroup>
+          <UI.Menu.Separator />
+          <UI.Menu.Item disabled={locked} onClick={() => onOpen({ kind: 'new' })}>
+            <UI.Menu.ItemIcon ios={{ name: 'plus' }} />New list
+          </UI.Menu.Item>
+          <UI.Menu.Item disabled={locked || !current} onClick={() => current && onOpen({ kind: 'rename', list: current })}>
+            <UI.Menu.ItemIcon ios={{ name: 'pencil' }} />Rename
+          </UI.Menu.Item>
+          <UI.Menu.Item destructive disabled={locked || !current} onClick={() => current && onOpen({ kind: 'delete', list: current })}>
+            <UI.Menu.ItemIcon ios={{ name: 'trash' }} />Delete
+          </UI.Menu.Item>
+        </UI.Menu.Popup>
+      </UI.Menu.Root>
+      {env && env !== 'production' ? <EnvTag env={env} /> : null}
     </div>
   )
 }
@@ -72,11 +96,12 @@ function NameSheet({ lists, from, onClose }: { lists: Watchlist[]; from?: string
     const why = listNameError(lists, to, from)
     if (why) return setError(why)
     void run(async () => {
+      const before = ui.get().watchlist
       const saved = from === undefined ? createList(to) : renameList(from, to)
       // the list is shown under its new name at once: stay on it
       follow(to)
       await saved.catch((e: unknown) => {
-        if (from !== undefined) follow(from)
+        if (ui.get().watchlist === to) follow(before)
         throw e
       })
     })

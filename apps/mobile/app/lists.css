@@ -1,1 +1,22 @@
 /* The watchlists and search. */
+.td.listTitle {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+}
+.listMenu {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.listMenu .title {
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

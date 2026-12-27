@@ -1,9 +1,10 @@
 import type { AccountSnapshot, Instrument } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { keepAnswer, SEEN_MS, ticketShown, unseen } from '../lib/answers'
 import { account, applyAccounts, chooseAccount } from '../lib/data'
 import { accountFor } from '../lib/draftAccount'
 import '../lib/followSymbol'
-import { closeTicket, openTicket } from '../lib/nav'
+import { closeTicket, openTicket, ticketOpen } from '../lib/nav'
 import { openTrade } from '../lib/orderEntry'
 import { editTicket, newTicket, review, ticketPhase } from '../lib/orders'
 import { quoteTick } from '../lib/quotes'
@@ -12,7 +13,7 @@ import { startedDraft } from '../lib/startDraft'
 import { ticket, ui } from '../lib/state'
 import { draftOf } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
-import { viewOf } from '../lib/ticketView'
+import { saysInTicket, viewOf } from '../lib/ticketView'
 import { intentOf } from './intents'
 
 const at = vi.hoisted(() => ({ calls: [] as string[], quotes: {} as Record<string, { bid: number; ask: number }>, kept: {} as Record<string, unknown> }))
@@ -215,10 +216,52 @@ it('which face the ticket has', () => {
     [sent('reviewed'), 'unknown'],
     [sent('unknown'), 'unknown'],
     [sent('accepted'), 'gone'],
-    [sent('pending'), 'gone'],
+    [sent('pending'), 'unknown'],
     [sent('rejected'), 'form'],
     [sent('expired'), 'form']
   ]
   for (const [p, face] of faces) expect([p.kind, viewOf(p)]).toEqual([p.kind, face])
   newTicket()
+})
+
+describe('an order that was sent from the ticket', () => {
+  it.each(['accepted', 'settled'])('closes it once the server says %s: its notice tells the rest', async (outcome) => {
+    await open()
+    editTicket((d) => ({ ...d, quantity: 7 }))
+    ticketPhase.set(sent(outcome))
+    await tick()
+    expect(ticketOpen.get()).toBe(false)
+    await open()
+    // the one that went out is never there to be sent again
+    expect([ticketPhase.get().kind, ticket.get().quantity]).toEqual(['editing', 7])
+    expect(ticket.get()).toBe(startedDraft.get())
+  })
+
+  it.each(['reviewed', 'pending', 'unknown', 'refused', 'rejected', 'expired', 'denied'])('leaves it open while the server says %s', async (outcome) => {
+    await open()
+    ticketPhase.set(sent(outcome))
+    await tick()
+    expect(ticketOpen.get()).toBe(true)
+  })
+
+  it('has its answer seen there, but never one that is not known yet', () => {
+    vi.useFakeTimers()
+    const answered = (outcome: string) => {
+      const p = sent(outcome) as Extract<Phase, { kind: 'sent' }>
+      unseen.set([])
+      keepAnswer(p, p)
+      const off = saysInTicket(p, true)
+      const said = ticketShown.get()
+      vi.advanceTimersByTime(SEEN_MS * 5)
+      off?.()
+      return { said, kept: unseen.get().length }
+    }
+    expect(answered('rejected')).toEqual({ said: true, kept: 0 })
+    expect(answered('unknown')).toEqual({ said: true, kept: 1 })
+    expect(answered('reviewed')).toEqual({ said: true, kept: 1 })
+    expect(answered('pending')).toEqual({ said: true, kept: 1 })
+    expect(answered('accepted')).toEqual({ said: false, kept: 1 })
+    unseen.set([])
+    vi.useRealTimers()
+  })
 })

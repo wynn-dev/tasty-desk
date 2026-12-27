@@ -1,5 +1,6 @@
 // Which of its faces the ticket has. A result is never one of them: an order
 // that went out closes the ticket, and its notice tells what became of it.
+import { showInTicket } from './answers'
 import { wasSent } from './orders'
 import type { Phase } from './ticketMachine'
 
@@ -17,5 +18,15 @@ export function viewOf(p: Phase): TicketView {
   if (p.kind === 'failed') return p.intent ? 'review' : 'form'
   if (p.kind !== 'sent') return 'review'
   if (!wasSent(p)) return 'form'
-  return p.intent.outcome === 'reviewed' || p.intent.outcome === 'unknown' ? 'unknown' : 'gone'
+  return ['reviewed', 'pending', 'unknown'].includes(p.intent.outcome) ? 'unknown' : 'gone'
+}
+
+/**
+ * The ticket is open and says `p`; `visible`: to somebody. An answer it says is
+ * seen there. One that nobody knows yet is not: its notice is still to tell what
+ * became of it, after the ticket has closed.
+ */
+export function saysInTicket(p: Phase, visible: boolean): (() => void) | undefined {
+  const view = viewOf(p)
+  return view === 'gone' ? undefined : showInTicket(p, visible && view !== 'unknown')
 }

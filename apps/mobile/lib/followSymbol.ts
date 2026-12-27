@@ -2,7 +2,7 @@
 // takes its first price from the market. Whatever somebody changed stays, and is
 // never replaced. Nothing here reviews or sends.
 import { writeFor } from './draftAccount'
-import { ticketOpen } from './nav'
+import { closeTicket, ticketOpen } from './nav'
 import { editTicket, showTicketAccount, ticketPhase, wasSent } from './orders'
 import { freshTick, quoteTick } from './quotes'
 import { bothSides, firstDraft, priced, remember, startedDraft, untouched } from './startDraft'
@@ -64,4 +64,6 @@ ticketPhase.subscribe(() => {
   const before = out
   out = wasSent(p)
   if (out && !before) remember(ticket.get())
+  // it is the market's now: a notice says what becomes of it, wherever the app is
+  if (viewOf(p) === 'gone') closeTicket()
 })

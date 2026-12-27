@@ -10,7 +10,7 @@ import type { Instrument } from '@tasty-desk/core/types'
 import { iOS } from 'one/ios'
 import { Gestures, useGesture, type GestureControl } from 'one/gestures'
 import * as UI from 'one/ui'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMetrics } from '../lib/analytics'
 import { along, barDrag } from '../lib/barDrag'
 import { barTakes, firstTake } from '../lib/barTakes'
@@ -202,13 +202,25 @@ function More({ inst, room }: { inst: Instrument; room: number }) {
   )
 }
 
+/** Bars that come at once show no spinner. */
+function useLong(on: boolean) {
+  const [long, setLong] = useState(false)
+  useEffect(() => {
+    if (!on) return setLong(false)
+    const t = setTimeout(() => setLong(true), 300)
+    return () => clearTimeout(t)
+  }, [on])
+  return long
+}
+
 function IntervalButton({ symbol }: { symbol: string }) {
   const interval = useInterval(symbol)
   const chart = useStore(chartHere)
+  const waiting = useLong(!!chart?.loading)
   return (
     <UI.Menu.Root>
       <UI.Menu.Trigger className="barInterval" style={{ width: BAR.interval, fontSize: pt(15) }} aria-label={`Interval ${interval}`} data-testid="bar-interval">
-        {interval}
+        {waiting ? <UI.Spinner size="regular" /> : interval}
       </UI.Menu.Trigger>
       <UI.Menu.Popup>
         <UI.Menu.RadioGroup
@@ -237,6 +249,11 @@ function IntervalButton({ symbol }: { symbol: string }) {
               </UI.Menu.RadioGroup>
             </UI.Menu.Popup>
           </UI.Menu.SubmenuRoot>
+        ) : null}
+        {chart ? (
+          <UI.Menu.CheckboxItem checked={chart.autoScale} onCheckedChange={chart.setAutoScale}>
+            Automatic scale
+          </UI.Menu.CheckboxItem>
         ) : null}
         <UI.Menu.Item onClick={() => ui.set((s) => ({ ...s, tab: 'chart', chartFullscreen: true }))}>Full screen</UI.Menu.Item>
       </UI.Menu.Popup>

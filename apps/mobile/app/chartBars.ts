@@ -63,8 +63,8 @@ export function useBars(surface: SkiaChartSurface, symbol: Instrument, interval:
   const drawn = now.surface
   // before it is seen beside the new symbol's name
   useLayoutEffect(() => {
-    if (now.of !== symbol.symbol) drawn.engine.asBackdrop()
-  }, [drawn, now.of, symbol.symbol])
+    if (now.of !== symbol.symbol) drawn.engine.asBackdrop(engine)
+  }, [drawn, engine, now.of, symbol.symbol])
   const kept = useRef(new Set<SkiaChartSurface>())
   useEffect(() => {
     before.current = now

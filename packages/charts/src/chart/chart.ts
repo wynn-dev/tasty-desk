@@ -245,6 +245,7 @@ export class ChartEngine {
   private tagScale = 1
   private titled = false
   private trouble?: string
+  private quoted?: number
   /** The first study pane that shows; `PHONE.studies` do. */
   private firstStudy = 1
   private lineBoxes: PhoneBox[] = []
@@ -287,7 +288,9 @@ export class ChartEngine {
   private lastSecond = -1
   private userMode: PriceScaleMode = 'normal'
   private legend: 'always' | 'crosshair' = 'always'
-  private backdrop = false
+  /** The chart this one stands behind, and for that one, this. */
+  private front?: ChartEngine
+  private behind?: ChartEngine
   readonly coords: DrawingCoords
 
   constructor(options: ChartOptions = {}) {
@@ -925,6 +928,7 @@ export class ChartEngine {
   invalidate(mask: number): void {
     const was = this.dirty
     this.dirty |= mask
+    this.behind?.invalidate(LAYER_OVERLAY)
     if (was === 0 || mask & ~was) this.opts.onRequestRender?.()
   }
 
@@ -948,6 +952,7 @@ export class ChartEngine {
    */
   frame(now: number = this.now()): number {
     this.frameAt = now
+    this.behind = undefined
     if (this.refit) this.dirty |= LAYER_ALL
     const move = this.transition
     if (move) {
@@ -1300,10 +1305,11 @@ export class ChartEngine {
     this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 
-  /** Phone look: the legend names the symbol, its price and the interval, for a chart alone on the screen. `trouble`: why that price may be old. */
-  setTitled(on: boolean, trouble?: string): void {
-    if (this.titled === on && this.trouble === trouble) return
+  /** Phone look: the legend names the symbol, its price and the interval, for a chart alone on the screen. `trouble`: why that price may be old. `price`: its quote, until there are bars. */
+  setTitled(on: boolean, trouble?: string, price?: number): void {
+    if (this.titled === on && this.trouble === trouble && this.quoted === price) return
     this.titled = on
+    this.quoted = price
     this.trouble = trouble
     this.invalidate(LAYER_OVERLAY)
   }
@@ -1316,12 +1322,14 @@ export class ChartEngine {
   }
 
   /**
-   * Phone look: another symbol's chart waits for its bars, and this one stands behind it until then: its bars and
-   * nothing that says a price or a name, and no touch does anything here. There is no way back from it.
+   * Phone look: `front`, another symbol's chart, waits for its bars, and this one stands behind it until then: its
+   * bars and nothing that says a price or a name, and no touch does anything here. What is said is the title of
+   * `front`. There is no way back from it.
    */
-  asBackdrop(): void {
-    if (this.backdrop || !this.phone) return
-    this.backdrop = true
+  asBackdrop(front: ChartEngine): void {
+    if (this.front === front || !this.phone) return
+    this.front = front
+    front.behind = this
     this.kinetic.reset()
     this.drag = null
     this.creating = null
@@ -1353,8 +1361,8 @@ export class ChartEngine {
   priceDecimals(): number {
     if (this.decimalsOverride !== undefined) return this.decimalsOverride
     const d = decimalsFor(this.tickSize)
-    if (this.series.length === 0) return d
-    const last = this.series.close[this.series.length - 1]!
+    const last = this.lastClose() ?? this.quoted
+    if (last === undefined) return d
     return Math.abs(last) < 1 ? Math.max(d, 4) : d
   }
 
@@ -1448,9 +1456,9 @@ export class ChartEngine {
     }
 
     // without bars there are no prices: a phone's plot stays blank for the words over it
-    const blank = this.phone && (!this.series.length || this.backdrop)
+    const blank = this.phone && (!this.series.length || !!this.front)
     // time ticks
-    const nTicks = this.backdrop ? 0 : this.computeTimeTicks(p)
+    const nTicks = this.front ? 0 : this.computeTimeTicks(p)
 
     // grid
     p.setStrokeColor(t.grid)
@@ -1592,7 +1600,7 @@ export class ChartEngine {
     const ms = mp.scale
     const n = this.series.length
     const i0 = this.i0
-    const bare = this.backdrop
+    const bare = !!this.front
 
     // Keep a simple rectangular clip when the bars already fit. When the
     // user pans past an axis, continue drawing on the far side of it. (On a phone
@@ -2022,9 +2030,13 @@ export class ChartEngine {
   // Painting: overlay
 
   private paintOverlay(p: Painter): void {
-    if (this.backdrop) {
+    const { front } = this
+    if (front) {
       this.priceBoxes = []
       this.legendBoxes = []
+      const { top, left } = front.transition?.to ?? front.insets
+      const said = front.legend === 'always' ? front.titleItems(-1) : []
+      if (said.length) paintLegend(p, { ...this.phonePlace(), top, left }, said, Math.min(this.plotWidth - 4, this.width - front.legendRoom), 2)
       return
     }
     const t = this.theme
@@ -2199,6 +2211,20 @@ export class ChartEngine {
     this.priceBoxes = paintPrices(p, this.phonePlace(), this.phoneLines(), this.rows ? undefined : mark, this.priceLabelYs, this.tagScale)
   }
 
+  /** What the legend starts with: of a chart alone on the screen its symbol, the price of bar `idx` or a quote, and the interval. */
+  private titleItems(idx: number): LegendItem[] {
+    const t = this.theme
+    const items: LegendItem[] = []
+    if (this.titled) {
+      const price = this.series.length ? this.series.close[idx] : this.quoted
+      items.push({ name: this.symbol, value: price === undefined ? '' : this.formatPrice(price), nameColor: t.textStrong, color: this.trouble ? t.text : t.textStrong, strong: true })
+      items.push({ name: this.intervalText, nameColor: t.text, color: t.text })
+    }
+    if (this.opts.legendTag) items.push({ name: this.opts.legendTag, nameColor: t.accent, color: t.accent, boxed: true })
+    if (this.titled && this.trouble) items.push({ name: this.trouble, nameColor: t.textStrong, color: t.textStrong })
+    return items
+  }
+
   private paintPhoneLegends(p: Painter, at: number | undefined): void {
     const t = this.theme
     const n = this.series.length
@@ -2221,13 +2247,7 @@ export class ChartEngine {
     }
     const inHand = this.phoneLines().some((l) => l.y >= place.top && l.y < this.legendEnd())
     if (!inHand && (this.legend === 'always' || pointed)) {
-      const items: LegendItem[] = []
-      if (this.titled) {
-        items.push({ name: this.symbol, value: n ? this.formatPrice(this.series.close[idx]!) : '', nameColor: t.textStrong, color: this.trouble ? t.text : t.textStrong, strong: true })
-        items.push({ name: this.intervalText, nameColor: t.text, color: t.text })
-      }
-      if (this.opts.legendTag) items.push({ name: this.opts.legendTag, nameColor: t.accent, color: t.accent, boxed: true })
-      if (this.titled && this.trouble) items.push({ name: this.trouble, nameColor: t.textStrong, color: t.textStrong })
+      const items = this.titleItems(idx)
       if (n > 0 && (!this.titled || pointed)) {
         const d = this.display
         const c = d.close[idx]!
@@ -2856,7 +2876,7 @@ export class ChartEngine {
     if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
     // a phone's chart without bars of its own has no scale either: no price is read off it, and nothing moves on it.
     // One that follows a table has the table's.
-    if (this.backdrop || (this.phone && !this.series.length && !this.rows && e.type !== 'measure')) {
+    if (this.front || (this.phone && !this.series.length && !this.rows && e.type !== 'measure')) {
       this.drag = null
       return this.endHold()
     }

@@ -28,6 +28,7 @@ import { useInterval } from '../lib/intervals'
 import type { Insets } from '../lib/layout'
 import { barSheet, ticketOpen } from '../lib/nav'
 import { cancelOrder, changePrice, openTrade } from '../lib/orderEntry'
+import { useFresh, useQuote } from '../lib/quotes'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -96,6 +97,8 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const ticket = useStore(ticketOpen)
   const covers = Math.max(useStore(ticketCovers), useIndicatorsCover(!!sheet))
   const clear = useMemo(() => overSheet({ ...covered, top: topOf(covered, full) }, size.h, covers), [covered, full, size.h, covers])
+  const { trouble } = connWords(c, useStore(lastReady))
+  const tag = full ? simulated(c.status?.env) : undefined
   // what the engine reports
   const on = useRef<{ engine?: ChartEngine; calls: ChartCallbacks }>({ calls: {} })
   const surface = useMemo(() => {
@@ -115,6 +118,9 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       engine.addIndicator('ema', { length: 21 }, { style: { ma: { width: 1.3 } } })
       engine.addIndicator('vwap', {}, { style: { vwap: { width: 1.3 } } })
     }
+    // from its first paint on: with the bars away nothing else names it
+    engine.setTitled(full, trouble)
+    engine.setLegendTag(tag)
     // it adds up every callback it is given: these once, and they go to this render's handlers. A chart that
     // another took the place of has no say: its prices are of another symbol
     const to = () => (on.current.engine === engine ? on.current.calls : {})
@@ -168,11 +174,13 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
     barSheet.set('indicators')
     return () => barSheet.set((s) => (s === 'indicators' ? null : s))
   }, [open])
-  const { trouble } = connWords(c, useStore(lastReady))
-  useEffect(() => engine.setTitled(full, trouble), [engine, full, trouble])
+  // the bars bring its price; until then its quote is it
+  const asked = full && bars.state !== 'bars' ? symbol.streamerSymbol : undefined
+  const last = useQuote(asked)?.last
+  const price = useFresh(asked) ? last : undefined
+  useEffect(() => engine.setTitled(full, trouble, price), [engine, full, trouble, price])
   useEffect(() => engine.setMotion(motion), [engine, motion])
   useEffect(() => engine.setTagScale(Math.max(1, tags)), [engine, tags])
-  const tag = full ? simulated(c.status?.env) : undefined
   useEffect(() => engine.setLegendTag(tag), [engine, tag])
   useEffect(() => {
     if (size.h) engine.setLegend(legendFits(size.w - clear.left - clear.right, size.h - clear.top - clear.bottom) ? 'always' : 'crosshair')

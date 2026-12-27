@@ -24,7 +24,8 @@ const world = vi.hoisted(() => ({
   openTrade: vi.fn(),
   setAlert: vi.fn(),
   conn: { state: 'ready', features: ['alerts'], device: { permissions: ['orders.modify'] } } as Record<string, unknown>,
-  working: [] as unknown[]
+  working: [] as unknown[],
+  quotes: {} as Record<string, { last: number }>
 }))
 vi.mock('react', async (real) => ({ ...(await real<object>()), ...(await import('./hooks')).hooks }))
 vi.mock('one', () => ({ One: { Storage: {}, Clipboard: { setString: world.copy } }, useHeaderHeight: () => 0, useIsFocused: () => true, useReducedMotion: () => false }))
@@ -57,7 +58,7 @@ vi.mock('../lib/alerts', () => ({ alertsLocked: () => null, alertsOn: () => [], 
 vi.mock('../lib/cache', () => ({ cachedBars: () => world.cached, rememberBars: () => {} }))
 vi.mock('../lib/drawings', () => ({ bindDrawings: () => ({ save: world.save, stop() {} }) }))
 vi.mock('../lib/haptics', () => ({ haptic: { select() {}, tap() {}, warn() {}, error() {}, success() {} } }))
-vi.mock('../lib/quotes', () => ({}))
+vi.mock('../lib/quotes', () => ({ useQuote: (s?: string) => (s ? world.quotes[s] : undefined), useFresh: (s?: string) => !!s && !!world.quotes[s] }))
 vi.mock('../lib/orderSheet', () => ({ orderSheet: { get: () => null } }))
 vi.mock('../lib/orderEntry', () => ({ changePrice: world.changePrice, openTrade: world.openTrade, openPosition() {}, cancelOrder() {} }))
 vi.mock('../lib/draggedOrder', async () => {
@@ -444,6 +445,27 @@ describe('until the next chart has bars', () => {
     offers(panel)[0]!.onClick()
     expect(world.openTrade).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ symbol: 'TSLA' }), { side: expect.any(String), price: expect.any(Number) })
     expect(world.openTrade.mock.calls[0]![1].price).toBeGreaterThan(150)
+  })
+
+  it('in full screen the top line names the new symbol at once, and its own price once it has a quote', () => {
+    const conn = world.conn
+    world.conn = { ...conn, status: { env: 'mock', marketData: 'connected' } }
+    ui.set((s) => ({ ...s, chartFullscreen: true }))
+    const { panel, was } = first()
+    choose('AMZN')
+    panel.render()
+    const interval = expect.stringMatching(/^\d+[mhD]$/)
+    expect(words(was)).toEqual({ all: ['AMZN', interval, 'SIM'], bars: true })
+    world.quotes = { AMZN: { last: 236.81 } }
+    panel.render()
+    expect(words(was).all).toEqual(['AMZN', '236.81', interval, 'SIM'])
+    // on to one that has none yet
+    choose('TSLA')
+    panel.render()
+    expect(words(was).all).toEqual(['TSLA', interval, 'SIM'])
+    ui.set((s) => ({ ...s, chartFullscreen: false }))
+    world.conn = conn
+    world.quotes = {}
   })
 
   it('another interval keeps the tags, and is held only once its bars are in', () => {

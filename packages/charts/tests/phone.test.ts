@@ -533,7 +533,9 @@ describe('the phone look', () => {
     chart.on(heard)
     chart.handleGesture({ type: 'long-press', x: 200, y: 200 })
     expect(heard.onCrosshairMove).toHaveBeenLastCalledWith(expect.objectContaining({ x: 200 }))
-    chart.asBackdrop()
+    const next = phone({ symbol: 'AMZN', interval: '5m' }).chart
+    next.setBars([])
+    chart.asBackdrop(next)
     paint()
     expect(heard.onCrosshairMove).toHaveBeenLastCalledWith(null)
     expect(words()).toEqual([])
@@ -553,6 +555,36 @@ describe('the phone look', () => {
     expect(stood()).toEqual(before)
     paint()
     expect(words()).toEqual([])
+  })
+
+  it('alone on the screen it says the symbol that waits: its name, interval and SIM at once, its price when it has a quote', () => {
+    const { chart, p, paint } = phone({ legendTag: 'SIM' })
+    chart.setTitled(true)
+    expect(paint().right).toContain('SPY')
+    // the next chart is never painted itself
+    const next = new ChartEngine({ look: 'phone', symbol: 'AMZN', interval: '1h', insets: { ...INSETS, top: 40 }, legendTag: 'SIM' })
+    next.setTitled(true)
+    chart.asBackdrop(next)
+    expect(paint().right).toEqual(['AMZN', '1h', 'SIM'])
+    expect(p.overlay.ops.every((o) => o.op !== 'text' || o.y > 40)).toBe(true)
+    // it is painted anew for a quote
+    const drawn = vi.fn()
+    chart.on({ onRequestRender: drawn })
+    next.setTitled(true, undefined, 236.81)
+    expect(drawn).toHaveBeenCalled()
+    expect(paint().right).toEqual(['AMZN', '236.81', '1h', 'SIM'])
+    // under a bar that says it, nothing
+    next.setTitled(false)
+    next.setLegendTag(undefined)
+    expect(paint().right).toEqual([])
+    // its own bars bring their price
+    next.setTitled(true, undefined, 236.81)
+    next.setBars(randomBars(50, 3, T0, 3600))
+    next.resize(466, 678)
+    const own = { background: new RecordingPainter(3), main: new RecordingPainter(3), overlay: new RecordingPainter(3) }
+    next.render(own)
+    expect(own.overlay.texts()).toContain(next.formatPrice(next.series.close[49]!))
+    expect(own.overlay.texts()).not.toContain('236.81')
   })
 
   it('reads no price off a chart whose bars are not there yet: nothing is held, dragged or drawn', () => {

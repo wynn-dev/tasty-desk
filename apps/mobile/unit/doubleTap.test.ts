@@ -501,7 +501,7 @@ it('a request covers Send on the open Duo, keeps its wait across folding and rel
   }
 })
 
-const poses = async (run: (turn: (p: 'flat' | 'closed') => Promise<void>) => Promise<void>) => {
+const poses = async (run: (turn: (p: 'flat' | 'closed' | 'closedLeft' | 'closedRight') => Promise<void>) => Promise<void>) => {
   const { windowShape } = await import('../app/reserve')
   const { DUO_POSES } = await import('../lib/testing')
   try {
@@ -562,3 +562,27 @@ it('a fold with a review up takes it from the panel into the sheet, where Send i
     await tap('ticket-send')
     expect(did.sent).toEqual(['order'])
   }))
+
+const sends = {
+  ticket: { what: () => createElement(TicketPlace), phase: ticketPhase, button: 'ticket-send' },
+  'price change': { what: () => createElement(ChangePrice, { order }), phase: changePhase, button: 'change-send' },
+  cancel: { what: () => createElement(CancelReview, { target: { accountNumber: 'SIM0001', orderId: '31' } as never }), phase: cancelPhase, button: 'cancel-send' }
+}
+it.each(Object.entries(sends).flatMap(([name, s]) => (['closedLeft', 'closedRight'] as const).map((to) => ({ name, to, ...s }))))('$name: Send in a sheet that stays up while the phone is turned to $to is seen anew', ({ what, phase, button, to }) =>
+  poses(async (turn) => {
+    // already on its side, or upright: the size alone does not tell every turn
+    await turn(to === 'closedRight' ? 'closedLeft' : 'closed')
+    ticketOpen.set(true)
+    await show(what())
+    await act(async () => phase.set({ kind: 'reviewed', intent: intentOf({ id: 'it' }), label: 'BUY 1 AAPL' } as Phase))
+    await wait(1300)
+    expect(under(button).props.disabled).toBe(false)
+    await turn(to)
+    await wait(250)
+    await tap(button)
+    expect(did.sent).toEqual([])
+    await wait(1000)
+    await tap(button)
+    expect(did.sent).toEqual(['it'])
+  })
+)

@@ -7,12 +7,15 @@ import type { One } from 'one'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SEEN_MS } from '../lib/answers'
 import { pressRule } from '../lib/press'
+import { useStore } from '../lib/store'
+import { windowShape } from './reserve'
 import { useVisible } from './visible'
 
-/** `terms`: all that is answered. Other terms are seen anew. */
+/** `terms`: all that is answered. Other terms are seen anew, and so are the same ones once the phone is folded or turned: the button stands elsewhere then. */
 export function usePress(terms: string, on: boolean) {
   const rule = useRef(pressRule(() => performance.now())).current
   const [ready, setReady] = useState(false)
+  const place = JSON.stringify(useStore(windowShape))
   useLayoutEffect(() => {
     if (!on) return
     rule.shown()
@@ -22,7 +25,7 @@ export function usePress(terms: string, on: boolean) {
       rule.hidden()
       setReady(false)
     }
-  }, [rule, terms, on])
+  }, [rule, terms, place, on])
   return { rule, ready }
 }
 

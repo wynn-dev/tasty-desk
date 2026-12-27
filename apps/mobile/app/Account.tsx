@@ -84,12 +84,12 @@ export function AccountTitle({ room, onDetails }: Pick<HeadProps, 'onDetails'> &
       aria-label={label}
       onClick={() => onDetails(true)}
       disabled={!a}
-      data-testid="account-title"
+      data-testid={old ? 'day-pl-stale' : 'day-pl'}
     >
       <div className={fit.stacked ? 'col' : 'row'} style={{ columnGap: 8 }}>
         <span className={live ? '' : 'muted'} style={{ fontSize: fit.total, fontWeight: 600 }} data-testid="net-liq">{dollars(net)}</span>
         <div className="row" style={{ gap: 4 }}>
-          <span className={tone(day, old)} style={{ fontSize: fit.daily, minWidth: fit.slot, textAlign: fit.stacked ? 'left' : 'right', fontWeight: 600 }} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
+          <span className={tone(day, old)} style={{ fontSize: fit.daily, minWidth: fit.slot, textAlign: fit.stacked ? 'left' : 'right', fontWeight: 600 }}>{profit(day)}</span>
           <span className="muted" style={{ fontSize: fit.caption }}>today{suffix}</span>
         </div>
       </div>
@@ -116,12 +116,12 @@ function AccountHead({ positions, loading, inBar, details, onDetails }: HeadProp
   )
   return (
     <>
-      <button type="button" className={live ? 'pfHead' : 'pfHead muted'} style={{ paddingTop: top }} onClick={() => onDetails(true)} data-testid="account-line">
+      <button type="button" className={live ? 'pfHead' : 'pfHead muted'} style={{ paddingTop: top }} onClick={() => onDetails(true)} data-testid={inBar ? 'account-line' : old ? 'day-pl-stale' : 'day-pl'}>
         {inBar ? null : (
           <div className="row pfWrap" style={{ columnGap: 12 }}>
             <span className="pfTotal" aria-label={'Portfolio, net liquidation ' + value(money(b?.netLiq))} data-testid="net-liq">{dollars(b?.netLiq)}</span>
             <div className="row pfWrap" style={{ gap: 6 }}>
-              <span className={'pfMain ' + tone(day, old)} style={{ minWidth: pt(70), textAlign: 'right' }} data-testid={old ? 'day-pl-stale' : 'day-pl'}>{profit(day)}</span>
+              <span className={'pfMain ' + tone(day, old)} style={{ minWidth: pt(70), textAlign: 'right' }}>{profit(day)}</span>
               <span className="muted">{a && a.accounts.length > 1 ? 'today ' + suffix : 'today'}</span>
             </div>
           </div>

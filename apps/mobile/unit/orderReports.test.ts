@@ -8,7 +8,7 @@ import { noLegReports, legReports, option, neighbor, partialVertical, reports, t
 import { ChangePrice } from '../app/ChangePrice'
 import { ChainGrid, useChainMarks } from '../app/chain/Grid'
 import { AccountScreen, AccountTitle, Orders } from '../app/Account'
-import { account } from '../lib/data'
+import { account, accountLive } from '../lib/data'
 import { intents } from '../lib/intents'
 
 const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-dom/server')
@@ -24,14 +24,14 @@ vi.mock('one/ui', () => ({
   Swipeable: { Root: 'section', Actions: ({ children }: { children: ReactNode }) => createElement('aside', {}, children), Action: ({ children }: { children: string }) => createElement('button', {}, children) }
 }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, stored: (key: string) => key }))
-vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { id: 'dev_1', permissions: permissions.now }, tradeKey: 'ready', status: { hasCredentials: true, api: 'connected', readOnly: permissions.readOnly } }) } }))
+vi.mock('../lib/conn', () => ({ conn: { get: () => ({ pairing: {}, state: 'ready', device: { id: 'dev_1', permissions: permissions.now }, tradeKey: 'ready', status: { hasCredentials: true, api: 'connected', marketData: 'connected', readOnly: permissions.readOnly } }) } }))
 vi.mock('../lib/store', async (real) => ({ ...await real(), useStore: (store: { get(): unknown }, select = (x: unknown) => x) => select(store.get()) }))
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet: () => {} }))
 vi.mock('../lib/alerts', () => ({ useAlerts: () => [], alertsToShow: () => [], useAlertsLocked: () => null }))
 vi.mock('../lib/orderEntry', () => ({}))
 vi.mock('../lib/orders', () => ({ bracketMates: () => [], ticketPhase: { get: () => ({ kind: 'editing' }) }, changePhase: { get: () => ({ kind: 'editing' }) } }))
 vi.mock('../lib/openContract', () => ({}))
-vi.mock('../lib/quotes', () => ({ useQuoteBook: () => ({ quote: () => undefined, fresh: () => false }), useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
+vi.mock('../lib/quotes', () => ({ useQuoteBook: () => ({ quote: () => undefined, fresh: (s: string) => s === 'PRICED' }), useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
 vi.mock('../lib/subs', () => ({ useTicks: () => undefined, useQuoteSubs: () => {} }))
 vi.mock('../app/SheetBody', () => ({ SheetBody: ({ children }: { children: ReactNode }) => children }))
 vi.mock('../app/visible', async () => ({ ScreenShown: (await import('react')).createContext(true), SaysOutcome: () => null, useVisible: () => true }))
@@ -68,6 +68,25 @@ it('gives the native title the screen name and exact balance, keeping one copy o
   expect(title).toContain('>$1,234,568<')
   expect(body).not.toContain('net-liq')
   expect(body).toContain('>$6,543<')
+})
+
+it('dims an incomplete profit on both account buttons while the live day result is known', () => {
+  const p: Position = { key: 'p', accountNumber: 'one', symbol: 'ABC', underlying: 'ABC', streamerSymbol: 'PRICED', instrumentType: 'Equity', quantity: 10, multiplier: 1, closePrice: 15, dayOpenPrice: 13, realizedDayGain: 0 }
+  const onDetails = () => {}
+  accountLive.set(true)
+  try {
+    for (const averageOpenPrice of [undefined, 12]) {
+      account.set({ accounts: [], positions: [{ ...p, averageOpenPrice }], orders: [] })
+      const title = renderToStaticMarkup(createElement(AccountTitle, { room: 266, onDetails }))
+      const body = renderToStaticMarkup(createElement(AccountScreen, { inBar: false, details: false, onDetails }))
+      for (const html of [title, body]) {
+        expect(html).toMatch(averageOpenPrice ? /<button [^>]*data-testid="day-pl"/ : /<button [^>]*data-testid="day-pl-stale"/)
+        expect(html).toMatch(averageOpenPrice ? /class="[^"]*up"[^>]*>\+\$20</ : /class="[^"]*muted"[^>]*>\+\$20</)
+      }
+    }
+  } finally {
+    accountLive.set(false)
+  }
 })
 
 it('shows only the last position size through a fill and waits for the account to confirm it', () => {

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { account, positionQty } from '../lib/data'
 import { mistakesIn } from '../lib/draftErrors'
 import { gainAt } from '../lib/draftLines'
-import { afterOrder, holdingWords, isClosing, legName, rewardFor1, unitName } from '../lib/draftWords'
+import { afterOrder, holdingWords, isClosing, legNames, rewardFor1, unitName } from '../lib/draftWords'
 import { exactPx, money, pnl, px } from '../lib/format'
 import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
 import { haptic } from '../lib/haptics'
@@ -58,6 +58,8 @@ export function TicketForm({ draft: d, first, onTyping, after, foot }: { draft: 
       <div ref={first} className="tkPart">
         {d.legs.length > 1 ? <Spread draft={d} onTyping={onTyping} /> : <Single draft={d} onTyping={onTyping} />}
         <DurationRow draft={d} />
+        {/* under what the order says: where not all fits, the graph is what is cut */}
+        {d.legs.length > 1 ? <TicketRisk draft={d} /> : null}
         {after}
       </div>
       {foot}
@@ -365,7 +367,6 @@ function Spread({ draft: d, onTyping }: { draft: TicketDraft; onTyping: (f: Typi
           <LegRow key={l.instrument.symbol} draft={d} index={i} />
         ))}
       </div>
-      <TicketRisk draft={d} />
       <div className="tkFields tkIn2">
         <PriceFieldBox
           draft={d}
@@ -403,12 +404,13 @@ function LegRow({ draft, index }: { draft: TicketDraft; index: number }) {
   useStore(account)
   const held = positionQty(symbol)
   const other = l.side === 'buy' ? 'sell' : 'buy'
+  const name = legNames(draft.legs)[index]
   return (
     <UI.Menu.Root>
-      <UI.Menu.Trigger className="tkLeg" aria-label={`${l.side === 'buy' ? 'Buy' : 'Sell'} ${l.ratio} ${legName(l)}`} data-testid={`leg-side-${index}`}>
+      <UI.Menu.Trigger className="tkLeg" aria-label={`${l.side === 'buy' ? 'Buy' : 'Sell'} ${l.ratio} ${name}`} data-testid={`leg-side-${index}`}>
         <span className={l.side === 'buy' ? 'tkTag tkBuy' : 'tkTag tkSell'}>{l.side === 'buy' ? 'Buy' : 'Sell'}</span>
         <span className="tkLegName">
-          {l.ratio} {legName(l)}
+          {l.ratio} {name}
         </span>
         {held ? <span className="tkUnder">{`Holding ${holdingWords({ quantity: held })}`}</span> : null}
         <span className="grow" />

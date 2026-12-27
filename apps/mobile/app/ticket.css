@@ -478,9 +478,9 @@
   color: var(--stale);
 }
 .tkRisk {
+  flex: none;
   display: flex;
   flex-direction: column;
-  height: calc(140px + 35px * var(--fs));
 }
 
 /* what the server answered */

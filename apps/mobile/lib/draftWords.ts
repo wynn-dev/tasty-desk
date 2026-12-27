@@ -1,5 +1,5 @@
 // What the ticket says of the order being written, beside its fields.
-import { nameOf } from '@tasty-desk/core/symbols'
+import { nameOf, underlyingSymbol } from '@tasty-desk/core/symbols'
 import { gainAt } from './draftLines'
 import { exactPx, px } from './format'
 import { contractWords, optionTerms } from './options'
@@ -23,7 +23,9 @@ export function draftTitle({ legs }: Pick<TicketDraft, 'legs'>, now = new Date()
     // one of a future names its series and month too: it keeps the contract's whole name
     return words && first.instrument.instrumentType === 'Equity Option' ? { title: `${words.root} ${legName(first)}`, when } : { title: nameOf(first.instrument.symbol, first.instrument.instrumentType), when: '' }
   }
-  const root = nameOf(first.instrument.symbol, first.instrument.instrumentType).split(' ')[0]
+  const roots = new Set(legs.map((l) => nameOf(l.instrument.symbol, l.instrument.instrumentType).split(' ')[0]))
+  // SPXW beside SPX: the order goes by what both are on
+  const root = roots.size > 1 ? underlyingSymbol(first.instrument.symbol) : [...roots][0]
   const s = strategyOf(legs)
   return { title: `${root} ${s ? spreadName(s.name, terms.every((t) => t?.type === 'P') ? 'P' : 'C') : `${legs.length} legs`}`, when }
 }
@@ -32,6 +34,18 @@ export function draftTitle({ legs }: Pick<TicketDraft, 'legs'>, now = new Date()
 export function legName(l: TicketLeg): string {
   const t = optionTerms(l.instrument.symbol)
   return t ? `${exactPx(t.strike).replace(/\.0+$/, '')} ${t.type === 'P' ? 'put' : 'call'}` : nameOf(l.instrument.symbol, l.instrument.instrumentType)
+}
+
+/** Each leg of an order: "190 call", and "SPXW 6850 call, Jan 8" where the legs are of several roots or days. */
+export function legNames(legs: TicketLeg[], now = new Date()): string[] {
+  const all = legs.map((l) => ({ ...contractWords(l.instrument.symbol), day: optionTerms(l.instrument.symbol)?.expiration }))
+  const differ = (k: 'root' | 'day' | 'series') => new Set(all.filter((w) => w.day).map((w) => w[k])).size > 1
+  const [root, date, series] = [differ('root'), differ('day'), differ('series')]
+  return legs.map((l, n) => {
+    const w = all[n]
+    if (!w.day) return legName(l)
+    return [`${root ? `${w.root} ` : ''}${legName(l)}`, date && day(w.day, now), series && w.series].filter(Boolean).join(', ')
+  })
 }
 
 /** What one of it is called, for the size's own label. */

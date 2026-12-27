@@ -1,6 +1,6 @@
 import type { Instrument } from '@tasty-desk/core/types'
 import { expect, it, vi } from 'vitest'
-import { afterOrder, draftTitle, holdingWords, isClosing, legName, rewardFor1, unitName } from '../lib/draftWords'
+import { afterOrder, draftTitle, holdingWords, isClosing, legName, legNames, rewardFor1, unitName } from '../lib/draftWords'
 import { draftOf, type TicketDraft } from '../lib/ticket'
 
 vi.mock('one', () => ({ One: { AppState: { current: () => 'active' } } }))
@@ -27,6 +27,19 @@ it('names an order by what it is, with its dates beside it', () => {
   expect(draftTitle(of([C190, 'sell'], [P180, 'buy'], [C195, 'buy']), now)).toEqual({ title: 'NVDA 3 legs', when: 'Dec 31, Jan 15, 2027' })
   expect([C190, P180, ES].map((instrument) => legName({ instrument, side: 'buy', ratio: 1 }))).toEqual(['190 call', '180 put', '/ESH7'])
   expect([unitName(of([NVDA, 'buy']), 1), unitName(of([ES, 'buy']), 2), unitName(of([C190, 'buy'], [C195, 'sell']), 3)]).toEqual(['share', 'contracts', 'spreads'])
+})
+
+it('tells the legs of several days or roots apart, and says once what they share', () => {
+  const spx = (rest: string): Instrument => ({ symbol: rest, instrumentType: 'Equity Option', streamerSymbol: rest, multiplier: 100 })
+  const names = (...all: Instrument[]) => legNames(of(...all.map((x) => [x, 'sell'] as [Instrument, 'sell'])).legs, now)
+  expect(names(C190, C195)).toEqual(['190 call', '195 call'])
+  expect(names(C190, P180)).toEqual(['190 call, Dec 31', '180 put, Jan 15, 2027'])
+  const [week, month] = [spx('SPXW  270108C06850000'), spx('SPX   270115C06850000')]
+  expect(names(week, month)).toEqual(['SPXW 6850 call, Jan 8, 2027', 'SPX 6850 call, Jan 15, 2027'])
+  // one day, two roots: one settles in the morning, the other after the close
+  expect(names(spx('SPXW  270115C06850000'), month)).toEqual(['SPXW 6850 call', 'SPX 6850 call'])
+  expect(names(NVDA, C190)).toEqual(['NVDA', '190 call'])
+  expect(draftTitle(of([week, 'sell'], [month, 'buy']), now).title).toBe('SPX 2 legs')
 })
 
 it('knows an order that only closes', () => {

@@ -32,7 +32,7 @@ describe('a reviewed order, laid out', () => {
         { label: 'Stop loss, until cancelled', value: '182.00', tone: 'down' }
       ],
       notes: [],
-      account: '…0001 (Main), simulator'
+      account: 'SIM0001 (Main), simulator'
     })
   })
 
@@ -113,7 +113,7 @@ describe('a reviewed change, laid out', () => {
       now: 'Limit 185.90, good for the day',
       becomes: 'Limit 1185.20, good for the day',
       notes: ['Adds 100 to long 2 NVDA'],
-      account: '…0001 (Main), simulator'
+      account: 'SIM0001 (Main), simulator'
     })
   })
 
@@ -139,6 +139,16 @@ describe('a reviewed change, laid out', () => {
     ])
       expect(changeWords({ ...ok, summary })).toBeUndefined()
     expect(changeWords({ ...ok, operation: 'place' })).toBeUndefined()
+  })
+
+  it.each(['place', 'replace'] as const)('two accounts that end the same are told apart by their whole number: %s', (operation) => {
+    const own = (n: string) => {
+      const i = operation === 'place' ? placed(shares('Buy to Open')) : change({ ...shares('Buy to Open'), price: 185.9 }, { price: 186 })
+      return { ...i, accountNumber: n, summary: [...i.summary.slice(0, -1), `Account ${n} · SIMULATOR`] }
+    }
+    const words = (n: string) => (operation === 'place' ? reviewWords(own(n)) : changeWords(own(n)))?.account
+    expect(words('SIM10001')).toBe('SIM10001, simulator')
+    expect(words('SIM20001')).toBe('SIM20001, simulator')
   })
 
   it('a change of a spread shows every line of the server, each leg with its strike and day', () => {

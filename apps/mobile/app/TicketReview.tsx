@@ -97,7 +97,7 @@ function Stored({ intent: i }: { intent: OrderIntent }) {
         )}
       </div>
       <Figures intent={i} />
-      <Row k="Account" v={w?.account ?? `${tail(i.accountNumber)}, ${envLabel(i.env).toLowerCase()}`} />
+      <Row k="Account" v={w?.account ?? `${i.accountNumber}, ${envLabel(i.env).toLowerCase()}`} />
     </div>
   )
 }

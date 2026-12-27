@@ -7,7 +7,6 @@ import { closingAction, exactPrice, isBuy, orderTerms } from '@tasty-desk/core/o
 import { namedLeg } from '@tasty-desk/core/orderStatus'
 import { nameOf } from '@tasty-desk/core/symbols'
 import type { LegAction, Order, OrderIntent, OrderLeg, OrderRequest } from '@tasty-desk/core/types'
-import { tail } from './orderFlow'
 import { leftOf, orderWords, partsOf, plainWords, priceText, spreadOf } from './ticket'
 
 export interface ReviewRow {
@@ -109,10 +108,10 @@ function titleOf(legs: OrderRequest['legs']): string {
 const termsOf = (o: OrderRequest) =>
   `${priceTerms(o, o.legs.length === 1 ? (isBuy(o.legs[0].action) ? 'Debit' : 'Credit') : undefined)}, ${durationWords(o.timeInForce, o.gtcDate)}`
 
-/** "…0001 (Roth), simulator" */
-const accountWords = (i: OrderIntent, line: string) => {
+/** "SIM0001 (Roth), simulator": the whole number, as two accounts can end the same */
+const accountWords = (line: string) => {
   const [who, where] = line.slice('Account '.length).split(' · ')
-  return `${tail(i.accountNumber)}${who.slice(i.accountNumber.length)}, ${where.toLowerCase()}`
+  return `${who}, ${where.toLowerCase()}`
 }
 
 export function reviewWords(i: OrderIntent): ReviewWords | undefined {
@@ -135,7 +134,7 @@ export function reviewWords(i: OrderIntent): ReviewWords | undefined {
     terms: termsOf(order),
     rows: [...(single ? [] : order.legs.map((l) => ({ label: `${l.action.charAt(0)}${l.action.slice(1).toLowerCase()} ${l.quantity}`, value: nameOf(l.symbol, l.instrumentType) }))), ...(out?.rows ?? [])],
     notes: lines.map((l) => plainWords(l)),
-    account: accountWords(i, account)
+    account: accountWords(account)
   }
 }
 
@@ -197,7 +196,7 @@ export function changeWords(i: OrderIntent): ChangeWords | undefined {
     now: words(now),
     becomes: words(order),
     notes: lines.filter((_, n) => n !== at && !legs.some((l) => l.at === n)).map((l) => plainWords(l)),
-    account: accountWords(i, account)
+    account: accountWords(account)
   }
 }
 

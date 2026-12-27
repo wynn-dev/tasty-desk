@@ -14,7 +14,6 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
-import { tail } from '../lib/orderFlow'
 import { commaRefused, parsePrice, USE_POINT } from '../lib/priceText'
 import { changeWords, orderHead } from '../lib/reviewWords'
 import { useStore } from '../lib/store'
@@ -194,7 +193,7 @@ function Asked({ order: o, was }: { order: Order; was: string }) {
       {['Becomes', 'Buying power', 'New buying power', 'Fees'].map((k) => (
         <Row key={k} k={k} v={bar} />
       ))}
-      <Row k={`Order #${o.id}`} v={tail(o.accountNumber)} />
+      <Row k={`Order #${o.id}`} v={o.accountNumber} />
     </div>
   )
 }

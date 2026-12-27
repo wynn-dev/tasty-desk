@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { expect, test } from 'one/test'
 import type { SyncedWatchlists } from '@tasty-desk/core/types'
-import { exists, fixture, shows, until } from './support/app'
+import { exists, fixture, pickInMenu, shows, until } from './support/app'
 import { testServer } from './support/server'
 
 // Live quotes stream into the watchlist; adding a symbol syncs to the server.
@@ -10,21 +10,22 @@ test(
   'watchlist: streams live prices and adds a symbol through search',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'closed', tab: 'watch', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'closed', tab: 'lists', pair: s.pairLink() })
     await until(app, exists(app, 'symbol-strip'), 'symbol strip')
     const strip = app.getByTestId('symbol-strip')
     await until(app, async () => /\d+\.\d\d/.test(await strip.text()), 'a live price')
     const first = await strip.text()
     await until(app, async () => (await strip.text()) !== first, 'a price change', 10_000)
 
-    await app.getByTestId('watch-add').tap()
+    await app.getByRole('button', { name: 'Add symbol' }).tap()
     await until(app, exists(app, 'search-input'), 'search sheet')
+    await app.clock.advance(600)
     await app.getByTestId('search-input').fill('JPM')
     await until(app, exists(app, 'search-result-JPM'), 'JPM suggestion')
     await app.getByTestId('search-result-JPM').tap()
     // picking it selects it everywhere and appends it to the list (synced to the server)
     await until(app, async () => (await strip.text()).includes('JPM'), 'JPM selected')
-    await until(app, async () => /JPM \d+\.\d\d/.test(await strip.text()), 'a live JPM price')
+    await until(app, async () => /JPM\s*\d+\.\d\d/.test(await strip.text()), 'a live JPM price')
   },
   { targets: ['ios'] }
 )
@@ -33,7 +34,7 @@ test(
   'watchlist: drag a native handle across several rows and back, syncing each drop',
   async () => {
     const server = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'watch', pair: server.pairLink(['read']) })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'lists', pair: server.pairLink(['read']) })
     const saved = () => {
       const db = join(server.config, 'data', 'simulator', 'tdsrv.db')
       const value = execFileSync('sqlite3', [db, "select value from kv where key='watchlists'"], { encoding: 'utf8' })
@@ -57,7 +58,7 @@ test(
   { targets: ['ios'] }
 )
 
-// The flat Duo's list is too narrow for two contracts of one root: they are edited in a sheet.
+// At the largest text size the flat Duo's list is too narrow for two contracts of one root: they are edited in a sheet.
 test(
   'watchlist: an edit from the sheet that is not saved says why in the sheet, until one is',
   async () => {
@@ -67,11 +68,11 @@ test(
     const symbols = ['SPXW  261223C06850000', 'SPXW  261224C06850000']
     const lists = [{ name: 'Main', items: symbols.map((symbol) => ({ symbol, instrumentType: 'Equity Option', streamerSymbol: `.SPXW${symbol.slice(6, 13)}6850` })) }]
     sql(`insert or replace into kv (key, value) values ('watchlists', '${JSON.stringify({ lists, rev: 50 })}')`)
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'flat', pair: server.pairLink(['read']) })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'flat', tab: 'lists', text: '2', pair: server.pairLink(['read']) })
     const saved = () => (JSON.parse(sql("select value from kv where key='watchlists'")) as SyncedWatchlists).lists[0]!.items.map((i) => i.symbol)
     const handle = (day: number) => ({ locator: app.getByRole('button', { name: `Reorder SPXW 12/${day}/26 6850C` }) })
 
-    await app.getByTestId('watch-edit').tap()
+    await app.getByRole('button', { name: 'Edit watchlist' }).tap()
     await until(app, exists(app, 'watch-edit-done'), 'the editor in its sheet')
     await app.clock.advance(800)
     sql("create trigger refuse before insert on kv when new.key = 'watchlists' begin select raise(abort, 'disk full'); end")
@@ -92,13 +93,13 @@ test(
     await until(app, async () => (await app.getByTestId('watch-edit-done').count()) === 0, 'the sheet closed')
     await app.clock.advance(800)
     // the pane keeps a way back to the rows, however often the sheet is closed
-    await app.getByTestId('watch-edit-rows').tap()
+    await app.getByRole('button', { name: 'Edit watchlist' }).tap()
     await until(app, exists(app, 'watch-edit-done'), 'the sheet again')
     await app.clock.advance(800)
     await app.getByTestId('watch-edit-done').tap()
     await until(app, async () => (await app.getByTestId('watch-edit-done').count()) === 0, 'the sheet closed again')
     await app.clock.advance(800)
-    await app.getByTestId('list-rename').tap()
+    await pickInMenu(app, 'Watchlists', 'Rename')
     await until(app, shows(app, 'Rename Main'), 'Rename, from the pane')
   },
   { targets: ['ios'] }

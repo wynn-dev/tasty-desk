@@ -56,7 +56,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     if (!editing) setEdit(false)
   }, [editing])
   // A pair of contracts must always be distinguishable between the handles.
-  const inSheet = editing && !!w && !editNames(list.items.map(i => i.symbol), EDIT.room(w, text)).fits
+  const inSheet = editing && !!w && !editNames(list.items.map(i => i.symbol), EDIT.room(w, text) / text).fits
   const stop = () => setEdit(false)
   const title = useTitle(list?.name ?? 'Lists')
   const add = () => setSearch(true)

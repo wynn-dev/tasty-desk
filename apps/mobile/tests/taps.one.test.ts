@@ -77,11 +77,11 @@ test(
       await until(app, shows(app, 'ZZDA'), 'watchlist')
       await app.clock.advance(1000)
       for (const wait of [0, 400]) {
-        await flingThenTap(app, 200, 560, 720, wait)
+        await flingThenTap(app, 200, 315, 535, wait)
         await app.clock.advance(1500)
         expect(await picked()).toBe(false)
       }
-      await tap(app, 200, 560)
+      await tap(app, 200, 315)
       await until(app, picked, 'a tap picks the symbol')
     } finally {
       // the suites after this one share the server

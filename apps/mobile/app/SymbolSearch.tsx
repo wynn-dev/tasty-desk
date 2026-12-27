@@ -157,7 +157,10 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
             </iOS.VStack>
           ))}
         </iOS.List>
-      ) : <div className="col grow scroll">{hits}</div>}
+      ) : <div className="col grow scroll">
+        {hits}
+        <div className="sheetEnd" />
+      </div>}
     </div>
   )
 }
@@ -217,7 +220,7 @@ export function SymbolSearch({ open, onClose, list }: {
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <SheetBody tall testID="watch-search" style={{ flex: 1, minHeight: 0 }}>
-            <div className="col grow">
+            <div className="col grow" style={{ padding: '0 var(--right, 0px) 0 var(--left, 0px)' }}>
               <div className="row" style={{ padding: '16px 18px 0' }}>
                 <span className="section-head grow">Add to {list}</span>
                 <button type="button" className="iconBtn" onClick={onClose}>Cancel</button>

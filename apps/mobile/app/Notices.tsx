@@ -9,7 +9,7 @@ import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
 import { barTakes, onChart } from '../lib/barTakes'
 import { conn } from '../lib/conn'
 import { barInColumn, noticesMost, panesIn, underBars } from '../lib/layout'
-import { barSheet, orderToShow, ticketOpen } from '../lib/nav'
+import { asking, barSheet, orderToShow, ticketOpen } from '../lib/nav'
 import { opened } from '../lib/openedLink'
 import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -44,7 +44,7 @@ function useNotices(): Notice[] {
   ]
 }
 
-/** Over the screens: above the bar, or at the top while a sheet has the bottom. */
+/** Over the screens: above the bar, or at the top while a sheet or a screen's question has the bottom. */
 export function FloatingNotices() {
   const list = useNotices()
   const bars = useStore(barInsets)
@@ -52,7 +52,8 @@ export function FloatingNotices() {
   const beside = useTicketBeside()
   const ticket = useStore(ticketOpen)
   const writing = ticket && !beside
-  const sheet = useStore(barSheet, (s) => !!s) || writing
+  const asked = useStore(asking)
+  const sheet = useStore(barSheet, (s) => !!s) || writing || asked
   const { tab, panes: sizes, chartFullscreen: full } = useStore(ui)
   const strip = useStore(barTakes, (t) => !!onChart(t, { ticket, full }))
   const dark = useDark()

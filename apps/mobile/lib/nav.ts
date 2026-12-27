@@ -36,5 +36,8 @@ export const closeTicket = () => ticketOpen.set(false)
  */
 export const barSheet = createStore<'find' | 'details' | 'indicators' | null>(null)
 
+/** A screen asks something at its foot, where the notices stand: they make way, or they would cover its buttons. */
+export const asking = createStore(false)
+
 /** The order a notice named: Portfolio shows it, whichever account it is in, and sets this back to null. */
 export const orderToShow = createStore<{ account: string; id: string } | null>(null)

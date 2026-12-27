@@ -1,23 +1,30 @@
 import { envLabel } from '@tasty-desk/core/orderWords'
 import { iOS } from 'one/ios'
-import { useState } from 'react'
+import { useContext, useLayoutEffect, useState } from 'react'
 import { APP_VERSION, conn, setReadOnly, setUpTradeKey, unpair } from '../lib/conn'
 import { connWords, lastReady } from '../lib/connWords'
 import { biometry } from '../lib/device'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { changeSettings } from '../lib/lock'
+import { asking } from '../lib/nav'
 import { permissionWords, readOnlyWords } from '../lib/permissions'
 import { settings, type Appearance } from '../lib/state'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { ActButton } from './ActButton'
 import { usePaneInsets } from './Page'
+import { ScreenShown } from './visible'
 import { formRow, PickerRow, SettingsForm, ToggleRow, Value } from './SettingsForm'
 
 /** Keep the confirmation in view, clear of the scrolling form. */
 function Ask({ words, no, yes, testID, onNo, onYes }: { words: string[]; no: string; yes: string; testID: string; onNo: () => void; onYes: () => void }) {
   const { bottom } = usePaneInsets()
+  const shown = useContext(ScreenShown)
+  useLayoutEffect(() => {
+    asking.set(shown)
+    return () => asking.set(false)
+  }, [shown])
   return (
     <div className="col scroll" style={{ gap: 12, marginBottom: bottom, maxHeight: '85%', padding: '16px 20px', backgroundColor: 'var(--raised)' }} data-testid={`${testID}-ask`}>
       {words.map((w) => (

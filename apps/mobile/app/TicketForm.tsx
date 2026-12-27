@@ -18,6 +18,7 @@ import { editTicket, selectTicketAccount } from '../lib/orders'
 import { parsePrice, parseQuantity } from '../lib/priceText'
 import { atPrice, effectOf, withMid } from '../lib/pricing'
 import { useFresh, useQuote } from '../lib/quotes'
+import { PLOT } from '../lib/riskFit'
 import { SETTLING_WORDS, useSettling } from '../lib/settling'
 import { startFollowed } from '../lib/staging'
 import { lastExit, priced } from '../lib/startDraft'
@@ -51,19 +52,38 @@ const DURATIONS: { id: TimeInForce; label: string }[] = [
   { id: 'GTD', label: 'Until a date' }
 ]
 
-/** `first`: measured, so that the sheet is as tall as what matters most. `after`: what is said above Review. `foot`: Review, where it follows the fields. */
-export function TicketForm({ draft: d, first, onTyping, after, foot }: { draft: TicketDraft; first: RefObject<HTMLDivElement | null>; onTyping: (f: Typing) => void; after?: ReactNode; foot?: ReactNode }) {
+interface FormProps {
+  draft: TicketDraft
+  /** measured, so that the sheet is as tall as what matters most */
+  first: RefObject<HTMLDivElement | null>
+  /** how high a spread's risk graph can be there, 0 for not at all, and what is around it */
+  plot: number
+  graph: RefObject<HTMLDivElement | null>
+  onTyping: (f: Typing) => void
+  /** what is said above Review */
+  after?: ReactNode
+  /** Review, where it follows the fields */
+  foot?: ReactNode
+}
+
+export function TicketForm({ draft: d, first, plot, graph, onTyping, after, foot }: FormProps) {
+  const spread = d.legs.length > 1
   return (
     <>
       <div ref={first} className="tkPart">
-        {d.legs.length > 1 ? <Spread draft={d} onTyping={onTyping} /> : <Single draft={d} onTyping={onTyping} />}
+        {spread ? <Spread draft={d} onTyping={onTyping} /> : <Single draft={d} onTyping={onTyping} />}
         <DurationRow draft={d} />
-        {/* under what the order says: where not all fits, the graph is what is cut */}
-        {d.legs.length > 1 ? <TicketRisk draft={d} /> : null}
+        {spread ? <TicketRisk draft={d} plot={plot} box={graph} /> : null}
         {after}
       </div>
       {foot}
       {d.legs.length ? <More draft={d} /> : null}
+      {/* with no room for it above, it is the last thing: out of view until somebody scrolls down to it */}
+      {spread && !plot ? (
+        <div className="tkPart">
+          <TicketRisk draft={d} plot={PLOT} bare />
+        </div>
+      ) : null}
     </>
   )
 }

@@ -22,12 +22,16 @@ export interface TicketHeights {
 /** The most a sheet takes that is as tall as its content: iOS counts the home indicator's room in there. */
 export const askRoom = (w: LayoutInput) => (sheetFills(w) ? w.height : sheetRoom(w) + w.insets.bottom)
 
+/** The most of the ticket that can be in view, less what covers its foot. */
+export const ticketRoom = (w: LayoutInput, keyboard: number) =>
+  sheetFills(w) ? w.height - Math.max(w.insets.bottom, keyboard) : keyboard ? Math.floor(w.height - keyboard - Math.max(EDGE, w.hinge ? 0 : w.insets.top)) : sheetRoom(w)
+
 /** `needs`: all that matters most, name and Review with it. It is never pulled up into a clock or housing; with the keyboard up it is as tall as that leaves room for. */
 export function ticketHeights(w: LayoutInput, needs: number, keyboard: number): TicketHeights {
   if (sheetFills(w)) return { stops: [w.height], height: w.height - keyboard }
-  const room = sheetRoom(w)
+  const room = ticketRoom(w, keyboard)
   if (keyboard) {
-    const height = Math.min(needs, Math.floor(w.height - keyboard - Math.max(EDGE, w.hinge ? 0 : w.insets.top)))
+    const height = Math.min(needs, room)
     return { stops: [height], height }
   }
   return { stops: needs + STEP < room ? [needs, room] : [room], height: room, tight: needs > room }

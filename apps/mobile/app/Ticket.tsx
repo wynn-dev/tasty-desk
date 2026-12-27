@@ -6,7 +6,7 @@
 // in reach at the bottom; the faces are TicketForm and TicketReview.
 import { nameOf, underlyingSymbol } from '@tasty-desk/core/symbols'
 import { One } from 'one'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { unseen } from '../lib/answers'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
@@ -19,10 +19,12 @@ import { useKeyboardHeight } from '../lib/keyboard'
 import { tradable } from '../lib/openContract'
 import { review, ticketPhase } from '../lib/orders'
 import { useFresh, useQuote } from '../lib/quotes'
+import { PLOT, plotIn } from '../lib/riskFit'
 import { aside, startFollowed, undoNewOrder, waiting } from '../lib/staging'
 import { ticket, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs, useTicks } from '../lib/subs'
+import { barText, useTextScale } from '../lib/textScale'
 import { plainWords, type TicketDraft } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
 import { saysInTicket, viewOf } from '../lib/ticketView'
@@ -45,9 +47,11 @@ interface Props {
   onNeeds?: (height: number) => void
   /** in a sheet that cannot be as tall as that: Review stays at its foot */
   tight?: boolean
+  /** the most height it can have here, above the keyboard */
+  room?: number
 }
 
-export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight }: Props) {
+export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, room }: Props) {
   const d = useStore(ticket)
   const phase = useStore(ticketPhase)
   const c = useStore(conn)
@@ -91,6 +95,16 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight }
   const part = useRef<HTMLDivElement | null>(null)
   const foot = useRef<HTMLDivElement | null>(null)
   const [headH, partH, footH] = [useSize(head).h, useSize(part).h, useSize(foot).h]
+  // a spread's risk graph takes what the rest leaves of it, or is not there (lib/riskFit.ts)
+  const graph = useRef<HTMLDivElement | null>(null)
+  const [rest, setRest] = useState(0)
+  useLayoutEffect(() => {
+    // both at once: what is around the graph is as tall whatever the graph is
+    const h = (e: HTMLElement | null) => e?.getBoundingClientRect().height ?? 0
+    if (partH) setRest(Math.ceil(h(part.current) - h(graph.current)))
+  })
+  const k = barText(useTextScale())
+  const plot = room && rest ? plotIn(room - headH - rest - footH, k) : PLOT
   const needs = headH + partH + (view === 'form' ? footH : 0)
   useEffect(() => {
     if (headH && partH && open) onNeeds?.(needs)
@@ -122,7 +136,7 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight }
         }}
       >
         {view === 'form' ? (
-          <TicketForm draft={d} first={part} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : bottom} />
+          <TicketForm draft={d} first={part} plot={plot} graph={graph} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : bottom} />
         ) : phase.kind === 'sent' ? (
           <TicketSent phase={phase} part={part} />
         ) : phase.kind !== 'editing' ? (

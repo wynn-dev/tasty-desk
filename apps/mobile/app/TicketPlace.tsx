@@ -9,7 +9,7 @@ import { closeTicket, ticketOpen } from '../lib/nav'
 import { ticketPhase } from '../lib/orders'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
-import { EDGE, ticketCovers, ticketHeights } from '../lib/ticketSheet'
+import { EDGE, ticketCovers, ticketHeights, ticketRoom } from '../lib/ticketSheet'
 import { Glyph } from './Glyph'
 import { barInsets } from './Page'
 import { windowShape } from './reserve'
@@ -60,7 +60,7 @@ function TicketSheet({ open }: { open: boolean }) {
         <UI.Sheet.Popup>
           <SheetBody tall open={open} testID="ticket-sheet" style={{ flex: 'none', height: keys ? height : height + foot, position: 'relative', backgroundColor: 'transparent', '--foot': `${foot}px`, '--below': fills ? '0px' : `${keys}px` }}>
             <div className="tkGlass" />
-            <Ticket open={open} onNeeds={onNeeds} tight={tight} />
+            <Ticket open={open} onNeeds={onNeeds} tight={tight} room={shape ? ticketRoom(shape, keys) : undefined} />
           </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
@@ -71,6 +71,7 @@ function TicketSheet({ open }: { open: boolean }) {
 function TicketPanel() {
   const shape = useStore(windowShape)
   const bars = useStore(barInsets)
+  const keys = useKeyboardHeight()
   const { tab, panes: sizes, chartFullscreen: full } = useStore(ui)
   const rect = shape && panesIn(shape, tab, { ticket: true, full, sizes, insets: bars }).ticket
   if (!shape || !rect) return null
@@ -78,13 +79,15 @@ function TicketPanel() {
   const clear = chooseLayout(shape).mode === 'split' ? clearIn(rect, shape, bars) : { top: 0, right: 0, bottom: 0, left: 0 }
   const height = rect.height - clear.top - clear.bottom
   const width = rect.width - clear.left - clear.right
+  const below = shape.height - rect.y - clear.top - height
   return (
     <div
       className={width >= LOW.width && height < LOW.height ? 'ticketPanel ticketLow' : 'ticketPanel'}
-      style={{ position: 'absolute', left: rect.x + clear.left, top: rect.y + clear.top, width, height, '--foot': '0px', '--below': `${shape.height - rect.y - clear.top - height}px` }}
+      style={{ position: 'absolute', left: rect.x + clear.left, top: rect.y + clear.top, width, height, '--foot': '0px', '--below': `${below}px` }}
       data-testid="ticket-panel"
     >
       <Ticket
+        room={height - Math.max(0, keys - below)}
         close={
           <button type="button" className="tkStep tkClose" onClick={closeTicket} aria-label="Close ticket" data-testid="ticket-close">
             <Glyph name="xmark" size={14} tone="muted" />

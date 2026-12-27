@@ -87,6 +87,10 @@
   min-height: 54px;
   padding: 6px 6px 4px var(--edge-l);
 }
+/* its name is as high as the button that closes it, so both stand on one line where Bid and Ask go under them */
+.ticketPanel .tkHeadWraps .tkTitle {
+  line-height: 44px;
+}
 .tkTitle {
   color: var(--text-strong);
   font-size: calc(20px * var(--fs));
@@ -227,6 +231,10 @@
 .tkClose {
   width: 44px;
   align-self: center;
+}
+.tkHead > .tkClose,
+.tkHeadIn > .tkHeadBtn {
+  align-self: flex-start;
 }
 .tkKeys {
   width: 56px;

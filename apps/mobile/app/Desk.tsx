@@ -39,11 +39,12 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   const barUp = useBarUp()
   const chart = useMemo(() => {
     if (!panes.chart) return
-    const over = column && !full ? underBars(insets, false) : insets
+    // the bar is not there while the ticket is beside the chart (useBarUp): the chart has its room, as in full screen
+    const over = column && !full ? underBars(insets, ticket) : insets
     // another tab's title stands in the window's corner: the chart's legend goes under it
     const titled = tab !== 'chart' && !railed(insets) && !full && !panes.chart.x && !panes.chart.y
     return clearIn(panes.chart, shape, titled ? { ...over, top } : over, panes.ticket)
-  }, [panes, shape, insets, top, tab, full, column])
+  }, [panes, shape, insets, top, tab, ticket, full, column])
   const mine = useMemo(() => panes.own && clearIn(panes.own, shape, { ...insets, top }, panes.ticket), [panes, shape, insets, top])
   return (
     <div className="grow" style={{ position: 'relative', marginTop }}>

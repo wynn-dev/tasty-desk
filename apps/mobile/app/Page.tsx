@@ -3,7 +3,8 @@
 import './styles'
 import { useIsFocused, useSafeAreaInsets } from 'one'
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react'
-import { barInColumn, railed, underBars, type Insets } from '../lib/layout'
+import { barInColumn, chooseLayout, railed, underBars, type Insets } from '../lib/layout'
+import { ticketOpen } from '../lib/nav'
 import { createStore, useStore } from '../lib/store'
 import { auditing, layoutOverride } from '../lib/testing'
 import { ui } from '../lib/state'
@@ -35,6 +36,8 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
   const shape = useWindowShape()
   const below = shape.horizontal !== 'regular'
   const column = barInColumn(shape)
+  // half open the ticket has the other side of the fold and no bar is up: its room is free, but where the tabs stand at the bottom they reach into it
+  const writing = useStore(ticketOpen) && chooseLayout(shape).mode === 'split'
   const insets = useMemo<Insets>(() => {
     const safe = {
       top: Math.max(bars.top, forced?.top ?? 0),
@@ -42,8 +45,8 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
       bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
       left: Math.max(bars.left, forced?.left ?? 0)
     }
-    return column && !full ? safe : underBars(safe, full, below)
-  }, [bars.top, bars.right, bars.bottom, bars.left, forced, full, below, column])
+    return column && !full ? safe : underBars(safe, full || (writing && railed(safe)), below)
+  }, [bars.top, bars.right, bars.bottom, bars.left, forced, full, writing, below, column])
   useLayoutEffect(() => {
     if (shown) barInsets.set(insets)
   }, [shown, insets])

@@ -66,7 +66,8 @@ export function FloatingNotices() {
   const { chart } = column ? panesIn(shape, tab, { ticket, full, sizes, insets: bars }) : {}
   const left = Math.max(bars.left, chart?.x ?? 0)
   const end = Math.min(shape.width - bars.right, chart ? chart.x + chart.width : Infinity)
-  const bottom = (column ? underBars(bars, false) : bars).bottom
+  // on the chart's floor, which is lower while the ticket is beside it and no bar is up
+  const bottom = (column ? underBars(bars, ticket) : bars).bottom
   return (
     <div
       className={dark ? 'td bare notices' : 'td td-light bare notices'}

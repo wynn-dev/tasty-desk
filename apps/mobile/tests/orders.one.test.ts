@@ -74,15 +74,12 @@ test(
     expect(closed.includes('Was 1.00')).toBe(true)
     expect(closed.includes('Cancelled')).toBe(false)
 
-    // the notice of what was sent follows the order: tastytrade cancelled the old one, and the new one works
-    await until(app, async () => (await answer(app)).includes(`Working, order ${changed.orderId}, changed from ${placed.orderId}`), 'the notice follows the change')
-    // and says what works now, not what was sent first
+    // the notice leads with the change, and nothing is left of the one that placed the order
+    await until(app, async () => (await answer(app)).includes(`Working, order ${changed.orderId}, changed from ${placed.orderId}`), 'the notice of the change')
     const now = await answer(app)
-    expect(now.includes('BUY TO CLOSE 1 SPY, LMT 1.05, DAY, SIM') && !now.includes('LMT 1.00')).toBe(true)
-    // the sheet takes touches until it has slid away
-    await app.clock.advance(1000)
-    // read here, so nothing of this order is left to tell before the cancel
-    await closeAnswer(app)
+    expect(now.includes('Limit moved to 1.05') && now.includes('buy to close 1 SPY') && !now.includes('1.00')).toBe(true)
+    // it went as asked, so it leaves by itself
+    await until(app, async () => (await app.getByTestId('answer-close').count()) === 0, 'the notice left')
 
     const row = `order-${changed.orderId}`
     await until(app, exists(app, row), 'replacement order')
@@ -101,11 +98,9 @@ test(
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
     await until(app, exists(app, `done-${changed.orderId}`), 'the replacement really was cancelled')
-    // nothing moved under the sheet: Orders says the rest, and no strip does
-    await app.clock.advance(2500)
-    await refixture(app, { tab: 'lists' })
-    await until(app, async () => (await app.getByTestId(`done-${changed.orderId}`).count()) === 0, 'the lists')
-    expect(await app.getByTestId('answer-close').count()).toBe(0)
+    await until(app, async () => (await answer(app)).includes('Order cancelled'), 'the notice of the cancel')
+    expect((await answer(app)).includes(`Order ${changed.orderId}, buy to close 1 SPY`)).toBe(true)
+    await until(app, async () => (await app.getByTestId('answer-close').count()) === 0, 'the notice left')
 
     const rows = s.audit(50)
     const signed = rows.filter((a) => a.action === 'trade.confirmed').map((a) => a.detail.split(' ')[0])
@@ -133,13 +128,12 @@ test(
     expect(await answer(app)).toBe(told)
     await refixture(app, { pose: 'flat' })
     await until(app, async () => (await layoutMode(app)) === 'desk-3', 'unfolded')
-    // longer than it takes to read it: it stays until it is closed
-    await app.clock.advance(3000)
     expect(await answer(app)).toBe(told)
+    // it went as asked: a few seconds after it could be read it leaves by itself
+    await until(app, async () => (await app.getByTestId('answer-close').count()) === 0, 'the notice left')
     await refixture(app, { pose: 'closed' })
     await until(app, async () => (await layoutMode(app)) === 'compact', 'folded')
-    expect(await answer(app)).toBe(told)
-    await closeAnswer(app)
+    expect(await app.getByTestId('answer-close').count()).toBe(0)
 
     await refixture(app, { pose: 'closed', tab: 'orders' })
     await until(app, exists(app, `open-${orderId}`), 'working order')
@@ -160,12 +154,7 @@ test(
     expect(await exists(app, 'orders')()).toBe(true)
     await refixture(app, { tab: 'options' })
     await until(app, exists(app, 'answer-open'), 'its result')
-    expect((await answer(app)).includes('Cancel: cancelled')).toBe(true)
-    await app.clock.advance(2500)
-    expect(await exists(app, 'answer-open')()).toBe(true)
-    await refixture(app, { pose: 'closed' })
-    await until(app, exists(app, 'answer-close'), 'its result, folded')
-    expect((await answer(app)).includes('Cancel: cancelled')).toBe(true)
+    expect((await answer(app)).includes('Order cancelled')).toBe(true)
     await closeAnswer(app)
   },
   { targets: ['ios'] }

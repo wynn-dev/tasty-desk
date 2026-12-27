@@ -2,9 +2,12 @@
 // screen it was made on shows it: the ticket, the order's row, its line on the
 // chart. A fold, a turn, another tab or a new order can take that off the
 // screen first, so the app keeps it here (app/Answers.tsx).
+import type { Seen } from '@tasty-desk/core/replaced'
 import type { OrderIntent } from '@tasty-desk/core/types'
-import { failed, sendSeen } from './intents'
+import { everyOrder } from './data'
+import { failed, intents, outcomeOf, sendSeen } from './intents'
 import { signedWords } from './orderFlow'
+import { standsNow } from './resultWords'
 import { createStore } from './store'
 import type { Phase } from './ticketMachine'
 
@@ -16,6 +19,8 @@ export interface Answer {
   notSent?: string
   /** the open sheet of a change or a cancel says it */
   sheet?: true
+  /** it went as asked and its notice left by itself, saying this (`saysNow`): it is back once it says something else */
+  left?: string
 }
 
 export const unseen = createStore<readonly Answer[]>([])
@@ -55,7 +60,30 @@ export function keepAnswer(sent: { label: string; intent: OrderIntent }, p: Phas
   const why = p.kind === 'failed' ? reasons(p) : p.kind === 'reviewed' ? p.note : undefined
   if (p.kind === 'sent' ? sheet && !failed(p.intent) : !why) return
   const a: Answer = { words: signedWords(sent), intent: p.kind === 'sent' ? p.intent : sent.intent, ...(why ? { notSent: why } : {}), ...(sheet ? { sheet } : {}) }
+  // what became of the order is this one's to say from here on
+  if (!a.notSent) for (const x of unseen.get()) if (tookOver(a.intent, x)) answerSeen(x.intent.id)
   unseen.set((l) => [...l.filter((x) => x.intent.id !== a.intent.id), a])
+}
+
+const isNow = (i: OrderIntent) => intents.get().find((x) => x.id === i.id) ?? i
+/** `i` changed or cancelled the order that `x` is about. */
+function tookOver(i: OrderIntent, x: Answer): boolean {
+  if (i.outcome !== 'accepted' || !(i.operation === 'replace' || (i.operation === 'cancel' && ['cancelled', 'requested'].includes(i.broker?.cancelResult ?? 'requested')))) return false
+  const old = isNow(x.intent)
+  if (old.id === i.id || old.outcome !== 'accepted' || old.operation === 'cancel' || old.accountNumber !== i.accountNumber || !old.broker?.orderId) return false
+  if (i.targetComplexOrderId) return old.broker.complexOrderId === i.targetComplexOrderId
+  return [i.targetOrderId, i.broker?.orderId].includes(standsNow(old.accountNumber, old.broker.orderId, { orders: everyOrder.get(), intents: [i, ...intents.get()] }))
+}
+
+/** What a result comes to, for telling news from the same again. A late report of the order before it is none. */
+const saysNow = (i: OrderIntent, seen: Seen) => outcomeOf(i, seen).text.replace(/ \([^)]*\)/g, '')
+export const hasLeft = (a: Answer, i: OrderIntent, seen: Seen) => a.left !== undefined && a.left === saysNow(i, seen)
+
+/** It went as asked and was read: its notice leaves, and is back only when more becomes of its order. */
+export function answerLeaves(i: OrderIntent, seen: Seen) {
+  const left = saysNow(i, seen)
+  unseen.set((l) => l.map((x) => (x.intent.id === i.id ? { ...x, left } : x)))
+  sendSeen(i.id, false)
 }
 
 /** Told, and not only here: what is saved of it for the next start goes too. */

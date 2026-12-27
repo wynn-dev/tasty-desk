@@ -1,8 +1,8 @@
 // What belongs on every screen: a refused connection, a pairing link that was
 // not used, an exit a bracket lost, what became of an order whose ticket is
 // gone from the screen, a price alert that was reached. They float above the
-// bar, over a full screen chart too, and never push anything. None about an
-// order leaves by itself.
+// bar, over a full screen chart too, and never push anything. One about an
+// order leaves by itself only when it went as asked.
 import type { PriceAlert } from '@tasty-desk/core/types'
 import { useEffect, useState } from 'react'
 import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
@@ -111,7 +111,7 @@ function UnusedLink() {
   )
 }
 
-/** The only one that leaves by itself: the chart and the list keep saying it. */
+/** It leaves by itself: the chart and the list keep saying it. */
 function Reached({ alert: a }: { alert: PriceAlert }) {
   useEffect(() => {
     const t = setTimeout(() => seenAlert(a.id), ALERT_MS)

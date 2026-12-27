@@ -2,6 +2,7 @@
 import { instrumentTypeOfSymbol, nameOf } from '@tasty-desk/core/symbols'
 import { Stack, useRouter } from 'one'
 import { useEffect, useRef, useState } from 'react'
+import { tradeSheet } from '../../../app/ChartScreen'
 import { useDark } from '../../../app/theme'
 import { call } from '../../../lib/conn'
 import { selectSymbol } from '../../../lib/state'
@@ -27,6 +28,7 @@ export default function Search() {
 
   async function open(symbol: string) {
     selectSymbol(await call('symbols.resolve', { input: symbol }))
+    tradeSheet.set(false)
     router.navigate('/chart')
   }
 

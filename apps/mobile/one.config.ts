@@ -15,6 +15,8 @@ export default {
     version: '0.2.8',
     icon: { source: './assets/icon.png', backgroundColor: '#0e0e0e' },
   },
+  // with nothing to match, the router would take every link: this matches none
+  router: { linking: { prefixes: testHooks ? [] : ['https://no-links.invalid'] } },
   nativeCompiler: {
     define: { __TD_TEST_HOOKS__: testHooks ? 'true' : 'false' },
   },

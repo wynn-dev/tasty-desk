@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMetrics } from '../lib/analytics'
 import { along, barDrag } from '../lib/barDrag'
 import { barFit } from '../lib/barFit'
+import { barTrade } from '../lib/barTrade'
 import { barTakes, firstTake } from '../lib/barTakes'
 import { dayMonth } from '../lib/chain'
 import { chartHere } from '../lib/chartHere'
@@ -25,9 +26,10 @@ import { ems } from '../lib/gridFit'
 import { haptic } from '../lib/haptics'
 import { INTERVALS, setInterval, useInterval } from '../lib/intervals'
 import { barSheet, openTicket, ticketOpen } from '../lib/nav'
+import { ticketPhase } from '../lib/orders'
 import { useFresh, useQuote } from '../lib/quotes'
 import { quoteSlots } from '../lib/slots'
-import { selectSymbol, ui } from '../lib/state'
+import { selectSymbol, ticket, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { barText, pt, useTextScale } from '../lib/textScale'
@@ -68,7 +70,10 @@ const neighbour = (n: number) => {
 
 function Following() {
   const symbol = useStore(ui, (s) => s.symbol)
-  const words = connWords(useStore(conn), useStore(lastReady))
+  const contract = useStore(ui, (s) => s.contract)
+  const c = useStore(conn)
+  const words = connWords(c, useStore(lastReady))
+  const trade = barTrade(useStore(ticket), useStore(ticketPhase), { symbol, contract }, c)
   const box = useRef<HTMLDivElement | null>(null)
   const { w } = useSize(box)
   /** the one a drag is at: followed once the finger lifts */
@@ -134,8 +139,8 @@ function Following() {
           Read only
         </span>
       ) : (
-        <button type="button" className="barTrade" style={{ width: BAR.trade }} disabled={away || empty} data-testid="bar-trade" onClick={openTicket}>
-          Trade
+        <button type="button" className="barTrade" style={{ width: BAR.trade }} disabled={away || empty} aria-label={trade.says} data-testid="bar-trade" onClick={openTicket}>
+          {trade.label}
         </button>
       )}
     </div>

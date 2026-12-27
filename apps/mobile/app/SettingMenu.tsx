@@ -1,6 +1,7 @@
 import { Menu } from 'one/ui'
 import { haptic } from '../lib/haptics'
 import { pt } from '../lib/textScale'
+import { Sign } from './Sign'
 
 interface Props<T extends string | number> {
   label: string
@@ -15,12 +16,13 @@ export function SettingMenu<T extends string | number>({ label, value, choices, 
   return (
     <Menu.Root>
       <Menu.Trigger
-        className="btn btnGhost accent"
-        style={{ minHeight: 44, padding: 0, fontSize: pt(17), fontWeight: 400 }}
+        className="btn btnGhost"
+        style={{ minHeight: 44, padding: 0, gap: 4, fontSize: pt(17), fontWeight: 400 }}
         aria-label={`${label}, ${describe(value)}`}
         data-testid={testID}
       >
-        {describe(value)}
+        <span>{describe(value)}</span>
+        <Sign name="chevron.up.chevron.down" size={11} tone="muted" />
       </Menu.Trigger>
       <Menu.Popup>
         <Menu.RadioGroup value={String(value)} onValueChange={(id: string) => {

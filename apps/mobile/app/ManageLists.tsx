@@ -14,7 +14,7 @@ const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
 /** The sheet that is open, on the list it was opened for. */
 export type ListSheetOf = { kind: 'new' } | { kind: 'rename' | 'delete'; list: Watchlist }
 
-/** The same menu is in the navigation bar on iPhone and in the pane on the Duo. */
+/** The same menu is in the navigation bar on iPhone and in the pane on Duo and iPad. */
 export function listMenu(lists: Watchlist[], current: Watchlist | undefined, locked: boolean, open: (s: ListSheetOf) => void, stop: () => void) {
   function choose(name: string) {
     stop()

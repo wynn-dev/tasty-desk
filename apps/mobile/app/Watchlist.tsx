@@ -22,7 +22,7 @@ import { useTextScale } from '../lib/textScale'
 import type { ScrollHandle } from './grid/openAt'
 import { ListSheet, ListTitle, listMenu, type ListSheetOf } from './ManageLists'
 import { useTitle } from './header'
-import { usePaneInsets, useRail } from './Page'
+import { usePaneInsets } from './Page'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
 import { SymbolSearch } from './SymbolSearch'
@@ -61,8 +61,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   // A pair of contracts must always be distinguishable between the handles.
   const inSheet = editing && !!w && !editNames(list.items.map(i => i.symbol), EDIT.room(w - left - right, text) / text).fits
   const stop = () => setEdit(false)
-  const title = useTitle(list?.name ?? 'Lists')
-  const rail = useRail()
+  const header = useTitle(list?.name ?? 'Lists')
   const menu = listMenu(lists.lists, list, !!locked, setSheet, stop)
   const add = () => setSearch(true)
   const notice = failed ?? (c.state === 'ready' && lists.rev >= 0 ? locked : null)
@@ -102,8 +101,8 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     <div ref={box} className="panel grow" data-testid={testID} style={{ paddingTop: top, paddingLeft: left, paddingRight: right, boxSizing: 'border-box' }}>
       {dense ? null : (
         <Stack.Screen options={{
-          ...title,
-          unstable_headerLeftItems: () => rail ? [] : [menu.button],
+          ...header,
+          unstable_headerLeftItems: () => header.title ? [menu.button] : [],
           unstable_headerRightItems: () => editing
             ? [{ type: 'button', label: 'Done', identifier: 'watch-done', onClick: stop }]
             : [
@@ -112,7 +111,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
               ]
         }} />
       )}
-      {rail && !dense ? <ListTitle menu={menu} /> : null}
+      {!header.title && !dense ? <ListTitle menu={menu} /> : null}
       {inSheet ? (
         <TallSheet open title={`Edit ${list.name}`} share={0.95} onClose={stop} top={warning} testID="watch-edit-sheet" closeID="watch-edit-done">
           {rows}

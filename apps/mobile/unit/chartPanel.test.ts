@@ -1,8 +1,8 @@
-import { ChartEngine, type Bar, type ChartCallbacks, type Drawing } from '@tasty-desk/charts'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { ChartEngine, RecordingPainter, type Bar, type ChartCallbacks, type Drawing } from '@tasty-desk/charts'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChartPanel } from '../app/ChartPanel'
 import type { RowItem } from '../app/GlassRow'
-import { removeAlerts } from '../lib/alerts'
+import { moveAlert, removeAlerts } from '../lib/alerts'
 import { barTakes, firstTake } from '../lib/barTakes'
 import { chartHere } from '../lib/chartHere'
 import { barSheet } from '../lib/nav'
@@ -382,6 +382,85 @@ it('the chart before stays drawn, pale, until the next one has bars', () => {
   world.candles(bars(0, 100), true)
   panel.render()
   expect(pale()).toBe(false)
+})
+
+describe('until the next chart has bars', () => {
+  const words = (e: ChartEngine) => {
+    const p = { background: new RecordingPainter(3), main: new RecordingPainter(3), overlay: new RecordingPainter(3) }
+    e.invalidate(7)
+    e.render(p)
+    return { all: Object.values(p).flatMap((l) => l.texts()), bars: p.main.ops.some((o) => o.op !== 'save' && o.op !== 'restore' && o.op !== 'clip') }
+  }
+  const touch = (e: ChartEngine) => {
+    e.handleGesture({ type: 'pointer-down', x: 150, y: 150, pointer: 'touch', time: 0 })
+    e.handleGesture({ type: 'long-press', x: 150, y: 150 })
+    e.handleGesture({ type: 'pointer-up', x: 150, y: 150, pointer: 'touch', time: 600 })
+  }
+  /** A chart with an alert of its own, a drawing, and a price held on it. */
+  const first = () => {
+    const panel = open()
+    world.candles(bars(0, 100), true)
+    panel.render()
+    const was = engine()
+    was.setDrawings([line('d')])
+    touch(was)
+    panel.render()
+    expect(offers(panel).map((i) => i.id)).toContain('order')
+    was.setAlerts([{ id: 'a', price: 95 }])
+    expect(words(was).all).toEqual(expect.arrayContaining(['Alert', '95.00']))
+    return { panel, was }
+  }
+
+  it('another symbol takes away all that is of the one before but its bars, and no price of it reaches the ticket or an alert', () => {
+    const { panel, was } = first()
+    choose('AMZN')
+    panel.render()
+    // in the very render that names the new one
+    expect(offers(panel)).toEqual([])
+    expect(words(was)).toEqual({ all: [], bars: true })
+    const next = engine()
+    expect(next).not.toBe(was)
+    for (const e of [was, next]) {
+      touch(e)
+      panel.render()
+      expect(offers(panel)).toEqual([])
+    }
+    // and on to a third while it waits
+    choose('TSLA')
+    panel.render()
+    expect(words(was)).toEqual({ all: [], bars: true })
+    // the finger that held the first one says nothing of it here
+    ;(was as unknown as { opts: ChartCallbacks }).opts.onHold!({ x: 1, y: 1, price: 95, time: START })
+    ;(was as unknown as { opts: ChartCallbacks }).opts.onAlertDrag!('a', 95)
+    panel.render()
+    expect(offers(panel)).toEqual([])
+    expect(world.setAlert).not.toHaveBeenCalled()
+    expect(moveAlert).not.toHaveBeenCalled()
+    // its own bars, and it can be held
+    world.candles(bars(200, 300), true)
+    panel.render()
+    touch(engine())
+    panel.render()
+    offers(panel)[0]!.onClick()
+    expect(world.openTrade).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ symbol: 'TSLA' }), { side: expect.any(String), price: expect.any(Number) })
+    expect(world.openTrade.mock.calls[0]![1].price).toBeGreaterThan(150)
+  })
+
+  it('another interval keeps the tags, and is held only once its bars are in', () => {
+    const { panel, was } = first()
+    setInterval(ui.get().symbol.symbol, '1h')
+    panel.render()
+    expect(engine()).not.toBe(was)
+    expect(words(was).all).toEqual(expect.arrayContaining(['Alert', '95.00']))
+    touch(engine())
+    panel.render()
+    expect(offers(panel)).toEqual([])
+    world.candles(bars(0, 100), true)
+    panel.render()
+    touch(engine())
+    panel.render()
+    expect(offers(panel).map((i) => i.id)).toContain('order')
+  })
 })
 
 it('an indicator tapped lets go of the line in hand, and the simulator is named where there is no bar to say it', () => {

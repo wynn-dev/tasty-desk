@@ -237,23 +237,23 @@ export function paintPrices(p: Painter, g: PhonePlace, lines: readonly PhoneLine
   const boxes: PhoneBox[] = []
 
   // out of view: the nearest at the edge, further ones towards the middle
-  const edges: { ids: string[]; text: string; color: string; x: number; y: number }[] = []
+  const edges: { ids: string[]; text: string; color: string; x: number; y: number; w: number }[] = []
   p.setFont(font, 600)
   const edge = (list: PhoneLine[], up: boolean) => {
-    if (!list.length) return undefined
+    if (!list.length) return
     const own = list.length > EDGE_TAGS ? list.slice(0, EDGE_TAGS - 1) : list
     const more = list.slice(own.length)
     const rows = [...own.map((l) => ({ ids: [l.id], text: l.edge!, color: l.color })), ...(more.length ? [{ ids: more.map((l) => l.id), text: `${more.length} more`, color: more[0]!.color }] : [])]
     let y = up ? g.tagsFrom : g.bottom - 3 - h
     for (const r of rows) {
       const text = `${r.text} ${up ? '↑' : '↓'}`
-      edges.push({ ...r, text, x: right - Math.ceil(p.measureText(text)) - 2 * PAD, y })
+      const w = Math.ceil(p.measureText(text)) + 2 * PAD
+      edges.push({ ...r, text, x: right - w, y, w })
       y += up ? h + 3 : -h - 3
     }
-    return up ? y : y + h
   }
-  const top = edge(lines.filter((l) => l.edge && l.y < g.top).sort((a, b) => b.y - a.y), true)
-  const bottom = edge(lines.filter((l) => l.edge && l.y > g.bottom).sort((a, b) => a.y - b.y), false)
+  edge(lines.filter((l) => l.edge && l.y < g.top).sort((a, b) => b.y - a.y), true)
+  edge(lines.filter((l) => l.edge && l.y > g.bottom).sort((a, b) => a.y - b.y), false)
 
   const tags: { y: number; h: number; text: string; line?: PhoneLine }[] = []
   // placeTags centres the first 18 points of a tag on its price
@@ -265,24 +265,32 @@ export function paintPrices(p: Painter, g: PhonePlace, lines: readonly PhoneLine
     const note = last.note && g.bottom - g.top >= 120 ? 13 : 0
     pin = tags.push({ y: centred(last.y), h: h + 1 + note, text: last.text }) - 1
   }
-  const tops = placeTags(tags, pin, top ?? g.top, bottom ?? g.bottom)
+  const tops = placeTags(tags, pin, g.top, g.bottom)
+  // a price stands on its line: the tag of a line out of view makes way, to the left of it
+  const priceAt = (i: number) => {
+    p.setFont(font, 600)
+    return right - Math.ceil(p.measureText(tags[i]!.text)) - 2 * PAD
+  }
+  for (const e of edges) {
+    const beside = tags.flatMap((t, i) => (tops[i] != null && tops[i]! < e.y + h + 1 && tops[i]! + t.h > e.y - 1 ? [priceAt(i)] : []))
+    if (beside.length) e.x = Math.max(g.left + 2, Math.min(...beside) - GAP - e.w)
+  }
   // a tag can straddle two labels: hide both in full
-  const covered = [...edges.map((e) => [e.y, e.y + h]), ...tags.flatMap((t, i) => (tops[i] == null ? [] : [[tops[i]!, tops[i]! + t.h]]))]
+  const covered = [...edges.flatMap((e) => (e.x + e.w > g.plotW ? [[e.y, e.y + h]] : [])), ...tags.flatMap((t, i) => (tops[i] == null ? [] : [[tops[i]!, tops[i]! + t.h]]))]
   p.setFillColor(g.ground)
   for (const y of labelYs) if (covered.some(([a, b]) => y + 6 >= a! && y - 6 <= b!)) p.fillRect(g.plotW, y - 8, g.axisW, 16)
   for (const e of edges) {
     tag(p, e.x, e.y, h, font, e.text, { color: e.color }, g.ground)
-    boxes.push({ kind: 'edge', ids: e.ids, x0: e.x, x1: right, y0: e.y, y1: e.y + h })
+    boxes.push({ kind: 'edge', ids: e.ids, x0: e.x, x1: e.x + e.w, y0: e.y, y1: e.y + h })
   }
   for (let i = 0; i < tags.length; i++) {
     const y = tops[i]
     if (y == null) continue
     const { text, line, h: tall } = tags[i]!
-    p.setFont(font, 600)
-    const w = Math.ceil(p.measureText(text)) + 2 * PAD
+    const x = priceAt(i)
     const look = line ? { color: line.color, ...(line.active ? { fill: line.fill, ink: line.ink } : null) } : { color: last!.fill, fill: last!.fill, ink: last!.ink }
-    tag(p, right - w, y, h, font, text, look, g.ground)
-    if (line) boxes.push({ kind: line.kind, ids: [line.id], x0: right - w, x1: right, y0: y, y1: y + h })
+    tag(p, x, y, h, font, text, look, g.ground)
+    if (line) boxes.push({ kind: line.kind, ids: [line.id], x0: x, x1: right, y0: y, y1: y + h })
     else if (tall > h + 1) {
       p.setFont(FONT - 1, 500)
       p.setFillColor(last!.noteColor)

@@ -513,6 +513,132 @@ describe('the phone look', () => {
     expect(chart.plotWidth).toBe(width)
   })
 
+  it('behind another symbol’s chart that waits, only its bars stay, where they were, and no touch reaches it', () => {
+    const { chart, p, paint, at } = phone()
+    chart.addIndicator('rsi')
+    chart.addIndicator('ema')
+    chart.setTitled(true)
+    chart.setPositions([{ id: 'p', price: at(-2), quantity: -50, words: () => '50 short at 690.00' }])
+    chart.setOrders([stop(at(-0.5)), { ...stop(at(80)), id: 't', name: 'Target' }])
+    chart.setAlerts([{ id: 'a', price: at(0.5) }])
+    chart.setLevels([{ price: at(0), text: 'Break-even', color: 'mark' }])
+    chart.addDrawing({ id: 'd', type: 'hline', points: [{ time: chart.series.time[480]!, price: at(-1) }] })
+    paint()
+    const words = () => [...p.background.texts(), ...p.main.texts(), ...p.overlay.texts()]
+    const stood = () => [chart.plotWidth, chart.mainScale.toY(at(0)), chart.timeScale.x(499)]
+    const before = stood()
+    expect(words()).toEqual(expect.arrayContaining(['50 short at 690.00', 'Alert', 'Break-even', 'SPY']))
+    // a finger holds it as it goes
+    const heard = { onHold: vi.fn(), onOrderDrag: vi.fn(), onOrderDragPreview: vi.fn(), onAlertDrag: vi.fn(), onAlertDragPreview: vi.fn(), onTap: vi.fn(), onCrosshairMove: vi.fn(), onDrawingsChange: vi.fn(), onMeasure: vi.fn() }
+    chart.on(heard)
+    chart.handleGesture({ type: 'long-press', x: 200, y: 200 })
+    expect(heard.onCrosshairMove).toHaveBeenLastCalledWith(expect.objectContaining({ x: 200 }))
+    chart.asBackdrop()
+    paint()
+    expect(heard.onCrosshairMove).toHaveBeenLastCalledWith(null)
+    expect(words()).toEqual([])
+    expect(p.overlay.ops.filter((o) => o.op !== 'save' && o.op !== 'restore')).toEqual([])
+    // the bars, up and down, and nothing else in any colour
+    expect(new Set(p.main.ops.flatMap((o) => ('color' in o ? [o.color] : [])))).toEqual(new Set([chart.theme.up, chart.theme.down]))
+    expect(stood()).toEqual(before)
+    // the finger lifts, and others come
+    for (const f of Object.values(heard)) f.mockClear()
+    chart.handleGesture({ type: 'pointer-up', x: 200, y: 200, pointer: 'touch', time: clock })
+    chart.handleGesture({ type: 'long-press', x: 200, y: 300 })
+    chart.handleGesture({ type: 'pointer-up', x: 200, y: 300, pointer: 'touch', time: clock })
+    drag(chart, 200, chart.mainScale.toY(at(0.5)), 300)
+    press(chart, chart.plotWidth, chart.mainPane.top + 50)
+    chart.handleGesture({ type: 'measure', phase: 'start', a: { x: 100, y: 200 }, b: { x: 200, y: 200 } })
+    for (const f of Object.values(heard)) expect(f).not.toHaveBeenCalled()
+    expect(stood()).toEqual(before)
+    paint()
+    expect(words()).toEqual([])
+  })
+
+  it('reads no price off a chart whose bars are not there yet: nothing is held, dragged or drawn', () => {
+    const { chart, at } = phone()
+    const price = at(0)
+    const bars = randomBars(500, 3, T0, 60)
+    chart.setBars([])
+    chart.setOrders([{ ...stop(price), draft: true }])
+    chart.setAlerts([{ id: 'a', price }])
+    const heard = { onHold: vi.fn(), onOrderDrag: vi.fn(), onOrderDragPreview: vi.fn(), onAlertDrag: vi.fn(), onCrosshairMove: vi.fn(), onDrawingsChange: vi.fn() }
+    chart.on(heard)
+    const hold = () => {
+      chart.handleGesture({ type: 'pointer-down', x: 200, y: 300, pointer: 'touch', time: (clock += 1000) })
+      chart.handleGesture({ type: 'long-press', x: 200, y: 300 })
+      chart.handleGesture({ type: 'pointer-up', x: 200, y: 300, pointer: 'touch', time: clock + 500 })
+    }
+    hold()
+    for (let y = 60; y < 560; y += 20) drag(chart, 200, y, y + 30)
+    chart.setDrawingTool('hline')
+    press(chart, 200, 300)
+    chart.setDrawingTool(null)
+    for (const f of Object.values(heard)) expect(f).not.toHaveBeenCalled()
+    chart.setBars(bars)
+    hold()
+    expect(heard.onHold).toHaveBeenCalledOnce()
+  })
+
+  it('ends drawings below the legend, and gives its words a ground where one is being drawn', () => {
+    const { chart, p, paint } = phone()
+    chart.addDrawing({ id: 'd', type: 'vline', points: [{ time: chart.series.time[470]!, price: 100 }] })
+    const clips = () => {
+      paint()
+      return p.main.ops.flatMap((o) => (o.op === 'clip' ? [o.y] : []))
+    }
+    const words = () => p.overlay.ops.flatMap((o) => (o.op === 'text' && o.y < 14 + 40 ? [o.y + o.size / 2] : []))
+    const [, from] = clips()
+    expect(from).toBeGreaterThanOrEqual(Math.max(...words()))
+    expect(words()).not.toHaveLength(0)
+    // below the buttons too, where they reach further down
+    chart.setLegendRoom(124, 80)
+    expect(clips()[1]).toBe(80)
+    // with no legend there is nothing to stay clear of
+    chart.setLegend('crosshair')
+    expect(clips()[1]).toBe(chart.mainPane.top)
+    chart.handleGesture({ type: 'long-press', x: 200, y: 300 })
+    paint()
+    expect(p.overlay.ops.some((o) => o.op === 'fillRect' && o.color === chart.theme.background && o.y < 14 + 32)).toBe(true)
+    // any other chart draws them as before
+    const mac = phone({ look: undefined })
+    mac.chart.addDrawing({ id: 'd', type: 'vline', points: [{ time: mac.chart.series.time[470]!, price: 100 }] })
+    mac.paint()
+    expect(mac.p.main.ops.flatMap((o) => (o.op === 'clip' ? [o.y] : []))).toEqual([0, mac.chart.mainPane.top])
+  })
+
+  it('a price stands on its line, and the tag of a position out of view makes way for it', () => {
+    const { chart, p, paint } = phone()
+    const tapped = vi.fn()
+    chart.on({ onTap: tapped })
+    chart.setPositions([{ id: 'p', price: chart.mainScale.fromY(-60), quantity: -50, words: () => '50 short at 690.00' }])
+    const texts = () => {
+      paint()
+      return p.overlay.ops.flatMap((o) => (o.op === 'text' ? [o] : []))
+    }
+    const pinned = () => texts().find((o) => o.text.startsWith('50 short'))!
+    const alone = pinned()
+    for (const dy of [-8, 0, 8]) {
+      const y = alone.y + dy
+      const price = Math.round(chart.mainScale.fromY(y) * 100) / 100
+      chart.setAlerts([{ id: 'a', price }])
+      const own = texts().find((o) => o.text === chart.formatPrice(price))!
+      expect(Math.abs(own.y - chart.mainScale.toY(price))).toBeLessThanOrEqual(1.5)
+      const { x, y: at, text, size } = pinned()
+      expect(at).toBe(alone.y)
+      expect(x + text.length * size * 0.6).toBeLessThan(own.x - 6)
+      expect(x).toBeGreaterThan(0)
+      // each answers where it is seen
+      press(chart, x + 10, at)
+      expect(tapped).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'edge', ids: ['p'] }))
+      press(chart, own.x + 10, own.y)
+      expect(tapped).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'alert', ids: ['a'] }))
+      chart.selectLine(null)
+    }
+    chart.setAlerts([{ id: 'a', price: chart.mainScale.fromY(300) }])
+    expect(pinned().x).toBe(alone.x)
+  })
+
   it('is off unless asked for', () => {
     const chart = new ChartEngine({ interval: '1m' })
     expect(chart.phone).toBe(false)

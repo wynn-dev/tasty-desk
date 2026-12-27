@@ -287,6 +287,7 @@ export class ChartEngine {
   private lastSecond = -1
   private userMode: PriceScaleMode = 'normal'
   private legend: 'always' | 'crosshair' = 'always'
+  private backdrop = false
   readonly coords: DrawingCoords
 
   constructor(options: ChartOptions = {}) {
@@ -1314,6 +1315,21 @@ export class ChartEngine {
     this.invalidate(LAYER_OVERLAY)
   }
 
+  /**
+   * Phone look: another symbol's chart waits for its bars, and this one stands behind it until then: its bars and
+   * nothing that says a price or a name, and no touch does anything here. There is no way back from it.
+   */
+  asBackdrop(): void {
+    if (this.backdrop || !this.phone) return
+    this.backdrop = true
+    this.kinetic.reset()
+    this.drag = null
+    this.creating = null
+    this.measured = null
+    this.endHold()
+    this.invalidate(LAYER_ALL)
+  }
+
   /** Phone look: this much of the right edge is under buttons at the legend's height, down to `foot`: the legend wraps before them, and tags stand below them. */
   setLegendRoom(room: number, foot = 0): void {
     if (this.legendRoom === room && this.legendFoot === foot) return
@@ -1432,9 +1448,9 @@ export class ChartEngine {
     }
 
     // without bars there are no prices: a phone's plot stays blank for the words over it
-    const blank = this.phone && !this.series.length
+    const blank = this.phone && (!this.series.length || this.backdrop)
     // time ticks
-    const nTicks = this.computeTimeTicks(p)
+    const nTicks = this.backdrop ? 0 : this.computeTimeTicks(p)
 
     // grid
     p.setStrokeColor(t.grid)
@@ -1576,6 +1592,7 @@ export class ChartEngine {
     const ms = mp.scale
     const n = this.series.length
     const i0 = this.i0
+    const bare = this.backdrop
 
     // Keep a simple rectangular clip when the bars already fit. When the
     // user pans past an axis, continue drawing on the far side of it. (On a phone
@@ -1588,7 +1605,7 @@ export class ChartEngine {
     p.clipRect(0, 0, right, below ? this.height : mp.bottom)
     if (below) p.clipOutRect?.(0, this.timeAxisY, this.width, TIME_AXIS_H)
     if (beyond) p.clipOutRect?.(plotW, 0, this.axisWidth, this.timeAxisY)
-    for (const z of this.zones) {
+    for (const z of bare ? [] : this.zones) {
       const top = Math.max(0, z.to === undefined ? 0 : ms.toY(z.to))
       const bottom = Math.min(this.height, z.from === undefined ? mp.bottom : ms.toY(z.from))
       if (bottom <= top) continue
@@ -1596,14 +1613,14 @@ export class ChartEngine {
       p.fillRect(0, top, right, bottom - top)
     }
     if (i1 >= i0) {
-      if (this.showVolume) {
+      if (this.showVolume && !bare) {
         if (this.phone) p.setAlpha(PHONE.volumeAlpha)
         else if (this.opts.volumeOverlay) p.setAlpha(0.5)
         drawVolume(p, this.series, i0, i1, ts, this.volScale, this.phone ? t.up : t.volumeUp, this.phone ? t.down : t.volumeDown)
         if (this.phone || this.opts.volumeOverlay) p.setAlpha(1)
       }
       // indicator fills sit under the price
-      for (const ind of mp.indicators) if (!ind.hidden) this.paintIndicatorFills(p, ind, ms, i1)
+      for (const ind of mp.indicators) if (!ind.hidden && !bare) this.paintIndicatorFills(p, ind, ms, i1)
       switch (this.seriesType) {
         case 'bars':
           drawOhlcBars(p, disp, i0, i1, ts, ms, t.up, t.down)
@@ -1623,15 +1640,27 @@ export class ChartEngine {
         default:
           drawCandles(p, disp, i0, i1, ts, ms, t.up, t.down)
       }
-      if (this.compare && ms.mode === 'percent') this.paintCompare(p, i1)
-      for (const ind of mp.indicators) if (!ind.hidden) this.paintIndicator(p, ind, mp, i1, right)
+      if (this.compare && ms.mode === 'percent' && !bare) this.paintCompare(p, i1)
+      for (const ind of mp.indicators) if (!ind.hidden && !bare) this.paintIndicator(p, ind, mp, i1, right)
+    }
+    if (bare) {
+      p.restore()
+      this.lineBoxes = []
+      return
     }
     // drawings (the one being edited is drawn on the overlay)
     const active = this.activeDrawingId()
+    if (this.phone) {
+      // the words of the legend stand clear of them
+      const from = this.legendEnd()
+      p.save()
+      p.clipRect(0, from, right, mp.bottom - from)
+    }
     for (const d of this.drawings) {
       if (d.id === active) continue
       renderDrawing(p, d, this.coords, t, { selected: d.id === this.selectedId, hovered: d.id === this.hoverId })
     }
+    if (this.phone) p.restore()
     this.paintLevels(p, right)
     if (this.showLastPrice && n > 0) {
       const last = this.series.close[n - 1]!
@@ -1993,6 +2022,11 @@ export class ChartEngine {
   // Painting: overlay
 
   private paintOverlay(p: Painter): void {
+    if (this.backdrop) {
+      this.priceBoxes = []
+      this.legendBoxes = []
+      return
+    }
     const t = this.theme
     const pr = p.pixelRatio
     const plotW = this.plotWidth
@@ -2219,7 +2253,7 @@ export class ChartEngine {
         const y = this.mainScale.toY(l.price)
         return y >= place.top && y <= foot
       })
-      this.legendBoxes.push(...paintLegend(p, place, [...items, ...own], Math.min(this.plotWidth - 4, this.width - this.legendRoom), rows, crossed ? t.background : undefined))
+      this.legendBoxes.push(...paintLegend(p, place, [...items, ...own], Math.min(this.plotWidth - 4, this.width - this.legendRoom), rows, crossed || (pointed && (this.creating || this.drawings.length)) ? t.background : undefined))
     }
     const studies = this.panes.length - 1
     for (let k = 1; k <= studies; k++) {
@@ -2246,7 +2280,8 @@ export class ChartEngine {
 
   /** Beside the last handle of each drawing that waits. */
   private paintWaiting(p: Painter, active: string | null): void {
-    const { top, bottom } = this.mainPane
+    const { bottom } = this.mainPane
+    const top = this.legendEnd() + 6
     for (const d of this.drawings) {
       if (!this.waiting.has(d.id) || d.id === active || d.hidden) continue
       const n = handlePositions(d, this.coords, handles)
@@ -2819,6 +2854,12 @@ export class ChartEngine {
     // Hit testing and coordinates need the current layout, even if no frame ran since the
     // last data change (a host that paints lazily, or a window the OS is not painting).
     if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
+    // a phone's chart without bars of its own has no scale either: no price is read off it, and nothing moves on it.
+    // One that follows a table has the table's.
+    if (this.backdrop || (this.phone && !this.series.length && !this.rows && e.type !== 'measure')) {
+      this.drag = null
+      return this.endHold()
+    }
     // the two fingers on it are no pinch, drag or press
     if (this.measured && e.type !== 'measure') return
     switch (e.type) {

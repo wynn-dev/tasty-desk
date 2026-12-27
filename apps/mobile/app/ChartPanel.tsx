@@ -65,6 +65,7 @@ const TIMES = 28
 
 /** What was touched, and what can be done with it. */
 interface Touched {
+  of: ChartEngine
   kind: 'alert' | 'indicator'
   ids: string[]
   x: number
@@ -88,7 +89,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   /** the indicators' sheet: with one of them open, or none */
   const [sheet, setSheet] = useState<{ at?: string } | null>(null)
   const [refused, refuse] = useState<string | null>(null)
-  const [hold, setHold] = useState<ChartHold | null>(null)
+  const [hold, setHold] = useState<(ChartHold & { of: ChartEngine }) | null>(null)
   const [touched, setTouched] = useState<Touched | null>(null)
   const host = useRef<HTMLDivElement | null>(null)
   const size = useSize(host)
@@ -96,7 +97,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const covers = Math.max(useStore(ticketCovers), useIndicatorsCover(!!sheet))
   const clear = useMemo(() => overSheet({ ...covered, top: topOf(covered, full) }, size.h, covers), [covered, full, size.h, covers])
   // what the engine reports
-  const on = useRef<ChartCallbacks>({})
+  const on = useRef<{ engine?: ChartEngine; calls: ChartCallbacks }>({ calls: {} })
   const surface = useMemo(() => {
     const engine = new ChartEngine({
       symbol: title,
@@ -114,23 +115,25 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       engine.addIndicator('ema', { length: 21 }, { style: { ma: { width: 1.3 } } })
       engine.addIndicator('vwap', {}, { style: { vwap: { width: 1.3 } } })
     }
-    // it adds up every callback it is given: these once, and they go to this render's handlers
+    // it adds up every callback it is given: these once, and they go to this render's handlers. A chart that
+    // another took the place of has no say: its prices are of another symbol
+    const to = () => (on.current.engine === engine ? on.current.calls : {})
     engine.on({
-      onStateChange: () => on.current.onStateChange?.(),
-      onDrawingsChange: (list) => on.current.onDrawingsChange?.(list),
-      onSelectionChange: (id) => on.current.onSelectionChange?.(id),
-      onDrawingDoubleClick: (id) => on.current.onDrawingDoubleClick?.(id),
-      onToolDone: (type) => on.current.onToolDone?.(type),
-      onOrderDrag: (id, price, at) => on.current.onOrderDrag?.(id, price, at),
-      onOrderDragPreview: (id, price) => on.current.onOrderDragPreview?.(id, price),
-      onAlertDrag: (id, price) => on.current.onAlertDrag?.(id, price),
-      onAlertDragPreview: (id, price) => on.current.onAlertDragPreview?.(id, price),
-      onLineSelect: (id) => on.current.onLineSelect?.(id),
-      onCrosshairMove: (at) => on.current.onCrosshairMove?.(at),
-      onHold: (h) => on.current.onHold?.(h),
-      onMeasure: (m) => on.current.onMeasure?.(m),
-      onSnap: () => on.current.onSnap?.(),
-      onTap: (tap) => on.current.onTap?.(tap)
+      onStateChange: () => to().onStateChange?.(),
+      onDrawingsChange: (list) => to().onDrawingsChange?.(list),
+      onSelectionChange: (id) => to().onSelectionChange?.(id),
+      onDrawingDoubleClick: (id) => to().onDrawingDoubleClick?.(id),
+      onToolDone: (type) => to().onToolDone?.(type),
+      onOrderDrag: (id, price, at) => to().onOrderDrag?.(id, price, at),
+      onOrderDragPreview: (id, price) => to().onOrderDragPreview?.(id, price),
+      onAlertDrag: (id, price) => to().onAlertDrag?.(id, price),
+      onAlertDragPreview: (id, price) => to().onAlertDragPreview?.(id, price),
+      onLineSelect: (id) => to().onLineSelect?.(id),
+      onCrosshairMove: (at) => to().onCrosshairMove?.(at),
+      onHold: (h) => to().onHold?.(h),
+      onMeasure: (m) => to().onMeasure?.(m),
+      onSnap: () => to().onSnap?.(),
+      onTap: (tap) => to().onTap?.(tap)
     })
     return new SkiaChartSurface(engine, UI.Drawing, { pixelRatio: globalThis.devicePixelRatio || 3 })
     // the engine is rebuilt per symbol and interval; theme changes are applied below
@@ -203,7 +206,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   /** the crosshair is up: a finger has held the chart */
   const pointing = useRef(false)
   useEffect(() => {
-    on.current = {
+    const calls: ChartCallbacks = {
       onStateChange: () => {
         keepLook(symbol.symbol, engine)
         asIs()
@@ -243,7 +246,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       },
       onHold: (h) => {
         setTouched(null)
-        setHold(h)
+        setHold(h && { ...h, of: engine })
       },
       onMeasure: (m) => {
         if (m && m.bars !== measured.bars) measured.tick()
@@ -258,10 +261,11 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
         else if (kind === 'indicator' || kind === 'alert') {
           // the line that was in hand lets go
           if (kind === 'indicator') engine.selectLine(null)
-          setTouched({ kind, ids, x, y })
+          setTouched({ of: engine, kind, ids, x, y })
         }
       }
     }
+    on.current = { engine, calls }
   })
 
   const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures, undefined, { edge: 16, onPlotDoubleTap: toggleFull }), [engine]))
@@ -344,7 +348,8 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       { id: 'remove', label: 'Remove', icon: 'trash', danger: true, onClick: then(() => engine.removeIndicator(id)) }
     ]
   }
-  const row = hold ? { at: hold, items: holdItems(hold) } : touched && !(touched.kind === 'alert' && alerts.locked) ? { at: touched, items: touchedItems(touched) } : null
+  // never one of the chart before
+  const row = hold?.of === engine ? { at: hold, items: holdItems(hold) } : touched?.of === engine && !(touched.kind === 'alert' && alerts.locked) ? { at: touched, items: touchedItems(touched) } : null
 
   const take = useStore(barTakes, firstTake)
   const assist = useStore(assistive)
@@ -371,7 +376,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
           </div>
         ) : null}
         {assist ? <ChartAssist spoken={spoken} acts={assistActs()} clear={clear} /> : null}
-        {row ? <GlassRow {...row} size={size} clear={{ ...clear, bottom: clear.bottom + TIMES }} testID={hold ? 'hold' : 'touched'} /> : null}
+        {row ? <GlassRow {...row} size={size} clear={{ ...clear, bottom: clear.bottom + TIMES }} testID={row.at === hold ? 'hold' : 'touched'} /> : null}
         {refused || (full && take) ? (
           <div className="plotFoot" style={{ left: clear.left + 8, right: clear.right + 8, bottom: clear.bottom + TIMES + 8 }}>
             {refused ? <NoticeStrip sign="bad" title={refused} onClose={() => refuse(null)} testID="chart-refused" /> : null}

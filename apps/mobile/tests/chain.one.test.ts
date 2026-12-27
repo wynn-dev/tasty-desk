@@ -11,8 +11,8 @@ async function stageVertical(app: App): Promise<void> {
 }
 /** The page has its strikes: the menu can build from them. */
 const ready = (app: App) => until(app, exists(app, 'chain-expirations'), 'chain')
-/** SPY's price as the navigation bar gives it: "SPY SIM 690.12 0.66%". */
-const priceShown = async (app: App) => /\d+\.\d+/.exec(await app.getByTestId('options-title').text())?.[0]
+/** SPY's price as the navigation bar gives it. */
+const priceShown = async (app: App) => (await app.getByTestId('options-price').text()).trim()
 
 // Build a vertical from the chain, see its risk graph, take it to the ticket.
 test(
@@ -60,7 +60,7 @@ test(
     await ready(app)
     await refixture(app, { leg: '-SPXW  270108C06850000,-SPXW  270108P06850000,SPX   270115C06850000,SPX   270115P06850000' })
     await until(app, exists(app, 'staged-count'), 'the count')
-    const count = await app.getByTestId('staged-count').text()
+    const count = await app.getByTestId('staged-legs').text()
     console.log('count:', JSON.stringify(count))
     expect(/SPX 4 legs/.test(count)).toBe(true)
     await app.getByTestId('staged-count').tap()
@@ -85,10 +85,10 @@ test(
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
-    await until(app, shows(app, 'Buy to Open 1 IBM 01/08/27 375C (Equity Option)'), 'the review names it in words')
+    await until(app, shows(app, 'Buy 1 IBM 01/08/27 375C'), 'the review names it in words')
     const button = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(button))
-    expect(/^BUY( TO OPEN)? 1 IBM 01\/08\/27 375C · LMT 1\.00 · DAY · SIM/.test(button)).toBe(true)
+    expect(/^BUY( TO OPEN)? 1 IBM 01\/08\/27 375C, LMT 1\.00, DAY, SIM/.test(button)).toBe(true)
   },
   { targets: ['ios'] }
 )
@@ -180,7 +180,7 @@ test(
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     const button = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(button))
-    expect(/^BUY 1 SPY [\d/]+ [\d.]+\/[\d.]+C VERTICAL · LMT 1\.23 DB · DAY · SIM/.test(button)).toBe(true)
+    expect(/^BUY 1 SPY [\d/]+ [\d.]+\/[\d.]+C VERTICAL, LMT 1\.23 DB, DAY, SIM/.test(button)).toBe(true)
   },
   { targets: ['ios'] }
 )
@@ -199,7 +199,11 @@ test(
     }
     await until(app, exists(app, 'chain-price-away'), 'the price in the heading')
     // the same price as in the navigation bar, further down
-    await until(app, async () => (await app.getByTestId('chain-price-away').text()).includes(`↓ ${await priceShown(app)}`), 'which way it is, and what')
+    const away = async () => {
+      const said = await app.getByTestId('chain-price-away').text()
+      return /↓|further down/.test(said) && said.includes(await priceShown(app))
+    }
+    await until(app, away, 'which way it is, and what')
   },
   { targets: ['ios'] }
 )

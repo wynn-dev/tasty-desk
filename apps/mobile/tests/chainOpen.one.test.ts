@@ -12,8 +12,7 @@ test(
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'iphone', tab: 'options', symbol: 'NVDA', pair: s.pairLink() })
     const centre = async () => Number(await app.getByTestId('chain-canvas-centre').text())
-    // the navigation bar reads "NVDA SIM 182.35 0.66%"
-    const spot = async () => Number(/\d+\.\d+/.exec(await app.getByTestId('options-title').text())?.[0])
+    const spot = async () => Number((await app.getByTestId('options-price').text()).replace(/,/g, ''))
     const atTheMoney = async () => Math.abs((await centre()) - (await spot())) <= 4
     await until(app, exists(app, 'chain-canvas-centre'), 'chain')
     await until(app, atTheMoney, 'the first expiration opens at the money')

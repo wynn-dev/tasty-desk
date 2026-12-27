@@ -34,6 +34,10 @@ describe('the picked legs in the bar', () => {
   it('name their underlying when another one is followed', () => {
     expect(words(spread, 'SPY').legs).toBe('NVDA sell 190, buy 195 call')
     expect(words(spread, 'SPY').short).toBe('NVDA 2 legs, 190 to 195')
+    // two roots of one underlying: each leg says its own, and the count what they share
+    const roots = [leg('SPXW  261231C06850000', 'sell'), leg('SPX   270115C06900000', 'buy')]
+    expect(words(roots, 'SPY')).toMatchObject({ legs: 'Sell SPXW 6850 Dec 31, buy SPX 6900 Jan 15 call', short: 'SPX 2 legs, 6850 to 6900' })
+    expect(words(roots, 'SPX').short).toBe('2 legs, 6850 to 6900')
   })
 
   it('say the year only once the month alone could mean two', () => {

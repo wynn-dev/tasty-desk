@@ -59,11 +59,14 @@ export function legWords({ legs, quantity }: Pick<TicketDraft, 'legs' | 'quantit
   const said = all.map((w) => [`${w.side} ${w.count}${!symbol && w.right ? `${w.symbol} ` : ''}${w.what}`, !right && w.right, !date && w.date].filter(Boolean).join(' '))
   const lead = symbol && symbol !== followed ? `${symbol} ` : ''
   const line = said.join(', ') + (right ? ` ${right}` : '')
+  // legs of two roots each say theirs; counted, they go by what the roots share
+  const under = underlyingSymbol(legs[0]?.instrument.symbol ?? '')
+  const counted = symbol ? lead : under !== followed ? `${under} ` : ''
   const strikes = all.filter((w) => w.right).map((w) => Number(w.what))
   const [lo, hi] = [Math.min(...strikes), Math.max(...strikes)]
   return {
     legs: lead ? lead + line : capital(line),
-    short: legs.length > 1 ? `${lead}${legs.length} legs${lo < hi ? `, ${lo} to ${hi}` : ''}` : lead ? lead + line : capital(line),
+    short: legs.length > 1 ? `${counted}${legs.length} legs${lo < hi ? `, ${lo} to ${hi}` : ''}` : lead ? lead + line : capital(line),
     date
   }
 }

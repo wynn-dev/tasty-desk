@@ -151,7 +151,9 @@ export function OptionsTitle({ inst, room }: { inst: Instrument; room: number })
       <div className={oneLine ? 'optQuote' : 'optQuote optTwo'}>
         <span className="optName">{name}</span>
         <span className="optPrice">
-          <span className={fresh ? '' : 'stale'}>{last.text}</span>
+          <span className={fresh ? '' : 'stale'} data-testid="options-price">
+            {last.text}
+          </span>
           <span className={fresh ? `optMove ${dir(dayChange(q))}` : 'optMove stale'}>{percent.text}</span>
         </span>
       </div>

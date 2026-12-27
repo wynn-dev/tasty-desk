@@ -1497,6 +1497,8 @@ export class ChartEngine {
       for (let k = 0; k < n; k++) {
         const y = pane.scale.yOf(tickValues[k]!)
         if (y < pane.top + 6 || y > pane.bottom - 6) continue
+        // it would show in part beside the buttons
+        if (pane.main && y < this.legendFoot) continue
         if (pane.main && (this.insets.top || this.insets.bottom || this.insets.right)) this.priceLabelYs.push(y)
         const label = this.phone && pane.main && pane.scale.mode === 'normal' ? tickValues[k]!.toFixed(decimalsFor(pane.scale.tickStep(PHONE.labels))) : this.formatAxis(pane, tickValues[k]!)
         const w = p.measureText(label)

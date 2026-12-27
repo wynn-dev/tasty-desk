@@ -133,8 +133,12 @@ describe('the phone look', () => {
       return 'y' in op ? op.y : 0
     }
     expect(tag()).toBeLessThan(116)
+    const prices = () => p.background.ops.filter((o) => o.op === 'text' && o.x > chart.plotWidth && o.y < 116)
+    expect(prices()).not.toHaveLength(0)
     chart.setLegendRoom(124, 116)
     expect(tag()).toBeGreaterThan(116)
+    // nor does a price of the axis show beside them
+    expect(prices()).toHaveLength(0)
   })
 
   it('takes the legend away while a line in hand is where it stands', () => {

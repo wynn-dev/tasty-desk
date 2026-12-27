@@ -141,8 +141,7 @@ function Quote({ inst, trouble, room }: { inst: Instrument; trouble?: string; ro
   // that orders are not real money is said here, on every tab, and nowhere else but on the chart and in the ticket
   const env = useStore(conn, (c) => c.status?.env)
   const tag = env && env !== 'production' ? env : undefined
-  const title = trouble ? `${name} ${last.text}` : name
-  const fit = barFit({ name: title, price: trouble ? '' : `${last.widest} ${percent.widest}`, tag: tag && envLabel(tag), room: room > 0 ? room : Infinity, text })
+  const fit = barFit({ name, then: trouble && last.text, price: trouble ?? `${last.widest} ${percent.widest}`, tag: tag && envLabel(tag), room: room > 0 ? room : Infinity, text })
   const free = room - fit.width
   const said = [name, last.text, trouble ?? percent.text, tag && envLabel(tag)].filter(Boolean).join(', ')
   const sign = tag ? <EnvTag env={tag} testID="bar-env" /> : null
@@ -151,14 +150,14 @@ function Quote({ inst, trouble, room }: { inst: Instrument; trouble?: string; ro
       <span className="barLines">
         <span className="barTop">
           <span className="barName" style={{ fontSize: fit.name }}>
-            {title}
+            {fit.title}
           </span>
           {fit.up ? sign : null}
         </span>
         <span className="barTop">
           {fit.up ? null : sign}
           {trouble ? (
-            <span className="barPrice muted" data-testid="conn-label">
+            <span className="barPrice muted" style={{ fontSize: fit.price }} data-testid="conn-label">
               {trouble}
             </span>
           ) : (

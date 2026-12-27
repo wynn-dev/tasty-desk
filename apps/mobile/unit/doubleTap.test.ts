@@ -10,12 +10,14 @@ import { CancelReview } from '../app/CancelReview'
 import { ChangePrice } from '../app/ChangePrice'
 import { Settings } from '../app/Settings'
 import { Ticket } from '../app/Ticket'
+import { TicketPlace } from '../app/TicketPlace'
 import { SheetBody } from '../app/SheetBody'
 import { SaysOutcome, ScreenShown } from '../app/visible'
 import { cover, openSheets, unseen } from '../lib/answers'
 import { account, approvals } from '../lib/data'
 import { intents } from '../lib/intents'
 import { lock } from '../lib/lock'
+import { ticketOpen } from '../lib/nav'
 import { cancelPhase, changePhase, ticketPhase } from '../lib/orders'
 import { ticket } from '../lib/state'
 import { emptyDraft } from '../lib/ticket'
@@ -57,6 +59,7 @@ vi.mock('../lib/conn', async () => {
 })
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet() {}, closeAnswered() {}, orderSheet: { get: () => null, subscribe: () => () => {} } }))
 vi.mock('../app/reserve', async () => ({ windowShape: (await import('../lib/store')).createStore(null) }))
+vi.mock('../app/Page', async () => ({ barInsets: (await import('../lib/store')).createStore({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 0, h: 0 }) }))
 vi.mock('../app/SettingMenu', () => ({ SettingMenu: () => null }))
 vi.mock('../app/IntentNotice', () => ({ IntentNotice: () => null }))
@@ -476,3 +479,65 @@ it('a request covers Send on the open Duo, keeps its wait across folding and rel
     await act(async () => windowShape.set(null))
   }
 })
+
+const poses = async (run: (turn: (p: 'flat' | 'closed') => Promise<void>) => Promise<void>) => {
+  const { windowShape } = await import('../app/reserve')
+  const { DUO_POSES } = await import('../lib/testing')
+  try {
+    await run((p) => act(async () => windowShape.set(DUO_POSES[p])))
+  } finally {
+    await act(async () => (ticketOpen.set(false), windowShape.set(null)))
+  }
+}
+const has = (id: string) => screen!.root.findAll((n) => n.props['data-testid'] === id).length > 0
+
+it.each([
+  ['the sheet of a cancel', () => createElement(CancelReview, { key: 'over', target: { accountNumber: 'SIM0001', orderId: '31' } as never })],
+  ['the sheet of a price change', () => createElement(ChangePrice, { key: 'over', order })],
+  ['any other sheet', () => createElement(SheetBody, { key: 'over', children: 'indicators' })]
+])('Send in the ticket beside the chart is off under %s, and is seen anew after it', (_, over) =>
+  poses(async (turn) => {
+    await turn('flat')
+    ticketOpen.set(true)
+    const place = (above: boolean) => createElement('div', {}, createElement(TicketPlace, { key: 'place' }), above ? over() : null)
+    const redraw = (above: boolean) => act(async () => (screen as unknown as { update(e: ReactNode): void }).update(place(above)))
+    await show(place(false))
+    expect([has('ticket-panel'), has('ticket-sheet')]).toEqual([true, false])
+    // the panel is no sheet: what stands beside it stays on
+    expect(openSheets.get()).toEqual([])
+    await tap('ticket-review')
+    await wait(2000)
+    expect(under('ticket-send').props.disabled).toBe(false)
+    await redraw(true)
+    await wait(2000)
+    await tap('ticket-send')
+    await redraw(false)
+    await wait(300)
+    await tap('ticket-send')
+    expect(did.sent).toEqual([])
+    await wait(1000)
+    await tap('ticket-send')
+    expect(did.sent).toEqual(['order'])
+  })
+)
+
+it('a fold with a review up takes it from the panel into the sheet, where Send is seen anew', () =>
+  poses(async (turn) => {
+    await turn('flat')
+    ticketOpen.set(true)
+    await show(createElement(TicketPlace))
+    await tap('ticket-review')
+    await wait(2000)
+    await turn('closed')
+    expect([has('ticket-panel'), has('ticket-sheet'), openSheets.get().length]).toEqual([false, true, 1])
+    await wait(300)
+    await tap('ticket-send')
+    expect(did.sent).toEqual([])
+    await turn('flat')
+    await wait(300)
+    await tap('ticket-send')
+    expect([did.sent, openSheets.get()]).toEqual([[], []])
+    await wait(1000)
+    await tap('ticket-send')
+    expect(did.sent).toEqual(['order'])
+  }))

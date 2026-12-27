@@ -34,7 +34,8 @@ test(
     const s = await start('../server/tests/missingMultiplier.ts')
     const app = await fixture({ reset: '1', canvas: '0', lock: '0', later: '1', pose: 'closed', tab: 'positions', pair: s.pairLink(['read']) })
     const text = (id: string) => app.getByTestId(id).text()
-    await until(app, async () => (await text('held-SPY-1')).includes('$'), 'complete call')
+    // Its "$" is there from yesterday's close already. The delta comes with the first quote.
+    await until(app, async () => /delta \d+/.test(await text('held-SPY-1')), 'complete call')
     expect(/675C, .*average 22.05, .*delta \d+/.test(await text('held-SPY-1'))).toBe(true)
     expect(/670C, .*average 22.05, now \d+\.\d+, open –, day –, delta –/.test(await text('held-SPY-0'))).toBe(true)
     // The incomplete group never makes up the missing contract's delta.

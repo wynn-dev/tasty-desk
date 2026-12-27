@@ -23,7 +23,7 @@ export function approvalQuote(intent: OrderIntent | undefined, orders: readonly 
   if (!first) return
   if (legs.length > 1) {
     const symbol = underlyingSymbol(first)
-    if (legs.every((leg) => leg.symbol && underlyingSymbol(leg.symbol) === symbol)) return { symbol }
+    if (legs.every((leg) => leg.symbol && underlyingSymbol(leg.symbol) === symbol)) return { symbol, underlying: true }
     return
   }
   const price = intent.effectivePrice

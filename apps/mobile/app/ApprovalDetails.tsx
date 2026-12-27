@@ -27,10 +27,10 @@ export function useApprovalMarket(intent?: OrderIntent) {
     )
     return () => { current = false }
   }, [symbol])
-  return { instrument: resolved && resolved.symbol === symbol ? resolved.instrument : undefined, level: quote?.level }
+  return { instrument: resolved && resolved.symbol === symbol ? resolved.instrument : undefined, level: quote?.level, underlying: quote?.underlying }
 }
 
-function Quote({ instrument, level }: ReturnType<typeof useApprovalMarket>) {
+function Quote({ instrument, level, underlying }: ReturnType<typeof useApprovalMarket>) {
   const key = instrument?.streamerSymbol
   useQuoteSubs([key])
   const quote = useQuote(key)
@@ -39,8 +39,8 @@ function Quote({ instrument, level }: ReturnType<typeof useApprovalMarket>) {
   const away = distance(last, level)
   return (
     <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-      <span className="muted">Mark</span>
-      <span>{last === undefined ? '–' : px(last)}{away ? `, ${away} vs order` : ''}</span>
+      <span className="muted">{underlying ? 'Underlying mark' : 'Mark'}</span>
+      <span>{last === undefined ? '–' : px(last, instrument?.tickSize)}{away ? `, ${away} vs order` : ''}</span>
     </div>
   )
 }

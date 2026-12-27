@@ -16,7 +16,7 @@ it('charts the stored entry of a bracket and compares the current price to its l
 
 it('a spread gets its common underlying and no misleading distance from its net price', () => {
   const legs = [{ symbol: 'SPY   261229C00690000' }, { symbol: 'SPY   261229C00695000' }]
-  expect(approvalQuote(intentOf({ request: { legs }, effectivePrice }), [])).toEqual({ symbol: 'SPY' })
+  expect(approvalQuote(intentOf({ request: { legs }, effectivePrice }), [])).toEqual({ symbol: 'SPY', underlying: true })
   expect(approvalQuote(intentOf({ request: { legs: [...legs, { symbol: 'AAPL' }] } }), [])).toBeUndefined()
 })
 

@@ -2,6 +2,7 @@
 // lasts, the most urgent first. Whoever has something to say or do there calls
 // useBarTake; the bar's place and height never change.
 import { useEffect, type ReactNode } from 'react'
+import { ui } from './state'
 import { createStore } from './store'
 
 export const TAKES = ['drawing', 'dragged', 'alert', 'legs'] as const
@@ -24,3 +25,23 @@ export function useBarTake(kind: Take, content: ReactNode) {
     return () => barTakes.set((t) => (t[kind] === content ? { ...t, [kind]: undefined } : t))
   }, [kind, content])
 }
+
+const SAID_MS = 5000
+let ends: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * A word on what was just done, in place of the symbol's price for a few
+ * seconds: `null` ends it. It runs out by the clock, whichever screens come and
+ * go meanwhile, and another symbol or tab ends it: it never comes back.
+ */
+export function sayInBar(content: ReactNode) {
+  clearTimeout(ends)
+  if (content) ends = setTimeout(() => sayInBar(null), SAID_MS)
+  if (content || barTakes.get().alert) barTakes.set((t) => ({ ...t, alert: content ?? undefined }))
+}
+let shown = ui.get()
+ui.subscribe(() => {
+  const was = shown
+  shown = ui.get()
+  if (shown.symbol.symbol !== was.symbol.symbol || shown.tab !== was.tab) sayInBar(null)
+})

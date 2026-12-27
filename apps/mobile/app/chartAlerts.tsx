@@ -5,25 +5,18 @@ import type { ChartEngine } from '@tasty-desk/charts'
 import type { Instrument } from '@tasty-desk/core/types'
 import { useEffect, useMemo, useState } from 'react'
 import { alertsLocked, alertsOn, moveAlert, removeAlerts, setAlert, useAlerts } from '../lib/alerts'
-import { useBarTake } from '../lib/barTakes'
+import { sayInBar } from '../lib/barTakes'
 import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
+import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
-import { Sign } from './Sign'
-
-const SAID_MS = 5000
+import { SaidInBar } from './SaidInBar'
 
 /** The last price of the bars on it. */
 export const lastClose = ({ series }: ChartEngine): number | undefined => (series.length ? series.close[series.length - 1] : undefined)
 
-interface Said {
-  title: string
-  more?: string
-  undo?: () => void
-}
-
 /** `refuse`: says why something did not happen, in the server's words. */
-export function useChartAlerts(engine: ChartEngine, symbol: Instrument, shown: boolean, refuse: (why: string) => void) {
+export function useChartAlerts(engine: ChartEngine, symbol: Instrument, refuse: (why: string) => void) {
   const list = useAlerts()
   const locked = !!useStore(conn, alertsLocked)
   const here = useMemo(() => alertsOn(list, symbol), [list, symbol])
@@ -32,13 +25,6 @@ export function useChartAlerts(engine: ChartEngine, symbol: Instrument, shown: b
     () => engine.setAlerts(here.map((a) => ({ id: a.id, price: a.price, label: 'Alert', reached: !!a.reached, draggable: !locked && !a.reached }))),
     [engine, here, locked, redraw]
   )
-  const [said, say] = useState<Said | null>(null)
-  useEffect(() => {
-    if (!said) return
-    const t = setTimeout(() => say(null), SAID_MS)
-    return () => clearTimeout(t)
-  }, [said])
-  useBarTake('alert', useMemo(() => (shown && said ? <SaidInBar {...said} /> : null), [shown, said]))
 
   const failed = (e: unknown) => {
     haptic.error()
@@ -48,23 +34,27 @@ export function useChartAlerts(engine: ChartEngine, symbol: Instrument, shown: b
   return {
     alerts: here,
     locked,
-    say,
     remove,
     async set(price: number) {
       const last = lastClose(engine)
+      const { tab } = ui.get()
       try {
         const a = await setAlert(symbol, price)
         haptic.tap('light')
+        // the server may take its time: said on the chart it was set on, or not at all
+        if (ui.get().tab !== tab || ui.get().symbol.symbol !== symbol.symbol) return
         const away = last === undefined ? undefined : engine.formatPrice(Math.abs(a.price - last))
-        say({
-          title: `Alert set at ${engine.formatPrice(a.price)}`,
-          more: away && `${away} ${a.price < last! ? 'below' : 'above'} the price`,
-          undo() {
-            haptic.warn()
-            say(null)
-            remove([a.id])
-          }
-        })
+        sayInBar(
+          <SaidInBar
+            title={`Alert set at ${engine.formatPrice(a.price)}`}
+            more={away && `${away} ${a.price < last! ? 'below' : 'above'} the price`}
+            undo={() => {
+              haptic.warn()
+              sayInBar(null)
+              remove([a.id])
+            }}
+          />
+        )
       } catch (e) {
         failed(e)
       }
@@ -76,22 +66,4 @@ export function useChartAlerts(engine: ChartEngine, symbol: Instrument, shown: b
         setRedraw((n) => n + 1)
       })
   }
-}
-
-function SaidInBar({ title, more, undo }: Said) {
-  return (
-    <div className="barRow" style={{ padding: '0 6px 0 14px', gap: 10 }} role="status" data-testid="alert-set">
-      <Sign name="checkmark" size={16} tone="accent" />
-      <span className="barLines">
-        <span className="saidTitle">{title}</span>
-        {more ? <span className="barPrice muted">{more}</span> : null}
-      </span>
-      <span className="grow" />
-      {undo ? (
-        <button type="button" className="barInterval" style={{ padding: '0 14px' }} data-testid="alert-undo" onClick={undo}>
-          Undo
-        </button>
-      ) : null}
-    </div>
-  )
 }

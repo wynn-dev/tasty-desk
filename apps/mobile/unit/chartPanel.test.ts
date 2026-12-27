@@ -1,9 +1,9 @@
 import { ChartEngine, RecordingPainter, type Bar, type ChartCallbacks, type Drawing } from '@tasty-desk/charts'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChartPanel } from '../app/ChartPanel'
 import type { RowItem } from '../app/GlassRow'
 import { moveAlert, removeAlerts } from '../lib/alerts'
-import { barTakes, firstTake } from '../lib/barTakes'
+import { barTakes, firstTake, sayInBar } from '../lib/barTakes'
 import { chartHere } from '../lib/chartHere'
 import { barSheet, ticketOpen } from '../lib/nav'
 import { dragged } from '../lib/draggedOrder'
@@ -323,6 +323,77 @@ it('an alert set where the finger held is said in the bar and can be taken back'
   expect(removeAlerts).toHaveBeenCalledWith(['n1'])
   panel.render()
   expect(firstTake(barTakes.get())).toBeUndefined()
+})
+
+describe('what was said in the bar', () => {
+  const words = () => barTakes.get().alert
+  const set = async (panel: ReturnType<typeof open>) => {
+    world.setAlert.mockResolvedValue({ id: 'n1', price: 90 })
+    world.candles(bars(0, 100), true)
+    panel.render()
+    held(panel, 90)
+    offers(panel).find((i) => i.id === 'alert')!.onClick()
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  /** The stores tell of a change a moment later. */
+  const on = async (tab: 'chart' | 'options') => {
+    ui.set((s) => ({ ...s, tab }))
+    await Promise.resolve()
+  }
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    await on('chart')
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    sayInBar(null)
+  })
+
+  it('runs out by the clock, also while its chart is not up', async () => {
+    const panel = open()
+    await set(panel)
+    expect(words()).toBeTruthy()
+    // a tab that is left keeps its state and runs none of its effects
+    vi.advanceTimersByTime(3000)
+    panel.unmount()
+    vi.advanceTimersByTime(1900)
+    expect(words()).toBeTruthy()
+    vi.advanceTimersByTime(200)
+    expect(words()).toBeUndefined()
+    panel.render()
+    expect(words()).toBeUndefined()
+  })
+
+  it('ends with the tab and the symbol it was said on, and never comes back', async () => {
+    const panel = open()
+    await set(panel)
+    await on('options')
+    expect(words()).toBeUndefined()
+    await on('chart')
+    panel.render()
+    expect(words()).toBeUndefined()
+    await set(panel)
+    expect(words()).toBeTruthy()
+    choose('OTHER')
+    await Promise.resolve()
+    expect(words()).toBeUndefined()
+  })
+
+  it('is not said when the server answers after the person has gone elsewhere', async () => {
+    const panel = open()
+    let answer!: (a: unknown) => void
+    world.candles(bars(0, 100), true)
+    panel.render()
+    held(panel, 90)
+    world.setAlert.mockReturnValue(new Promise((ok) => (answer = ok)))
+    offers(panel).find((i) => i.id === 'alert')!.onClick()
+    on('options')
+    answer({ id: 'n1', price: 90 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(words()).toBeUndefined()
+  })
 })
 
 it('while a ticket has the bar away the tools and an alert that was set stand on the chart, and the picked legs do not', () => {

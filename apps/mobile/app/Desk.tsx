@@ -11,10 +11,12 @@ import { ticketOpen, type Tab } from '../lib/nav'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { auditing } from '../lib/testing'
+import { useBarUp } from './barUp'
 import { ChartPanel } from './ChartPanel'
+import { BarItems } from './header'
 import { Page, Pane } from './Page'
 import { useWindowShape } from './reserve'
-import { SymbolBar, useBarUp } from './SymbolBar'
+import { SymbolBar } from './SymbolBar'
 
 /** `under`: the tab's own content runs beneath the bars too (usePaneInsets). */
 export function Desk({ tab, own, under }: { tab: Tab; own: ReactNode; under?: boolean }) {
@@ -65,6 +67,8 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
           </Pane>
         </div>
       ) : null}
+      {/* what a tab's own content says of the navigation bar goes with it */}
+      {full && !panes.own ? <BarItems /> : null}
       {panes.sash ? <Sash across={panes.sash.across} at={panes.sash.at} tab={tab} shape={shape} /> : null}
     </div>
   )

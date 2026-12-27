@@ -10,12 +10,12 @@ import type { Instrument } from '@tasty-desk/core/types'
 import { iOS } from 'one/ios'
 import { Gestures, useGesture, type GestureControl } from 'one/gestures'
 import * as UI from 'one/ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMetrics } from '../lib/analytics'
 import { along, barDrag } from '../lib/barDrag'
 import { barFit } from '../lib/barFit'
 import { barTrade } from '../lib/barTrade'
-import { barTakes, firstTake } from '../lib/barTakes'
+import { barTakes, firstTake, sayInBar } from '../lib/barTakes'
 import { dayMonth } from '../lib/chain'
 import { chartHere } from '../lib/chartHere'
 import { conn } from '../lib/conn'
@@ -25,7 +25,7 @@ import { compact, dayChange, dir, ivPct, px } from '../lib/format'
 import { ems } from '../lib/gridFit'
 import { haptic } from '../lib/haptics'
 import { INTERVALS, setInterval, useInterval } from '../lib/intervals'
-import { barSheet, openTicket, ticketOpen } from '../lib/nav'
+import { barSheet, openTicket } from '../lib/nav'
 import { ticketPhase } from '../lib/orders'
 import { useFresh, useQuote } from '../lib/quotes'
 import { quoteSlots } from '../lib/slots'
@@ -36,6 +36,7 @@ import { barText, pt, useTextScale } from '../lib/textScale'
 import { envLabel } from '../lib/ticket'
 import { EnvTag } from './bits'
 import { Busy } from './Busy'
+import { UNDO } from './SaidInBar'
 import { useSize } from './size'
 import './styles'
 import { useDark } from './theme'
@@ -43,19 +44,13 @@ import { useDark } from './theme'
 /** Points across, as in theme.css: the capsule's ends, the interval, Trade or what stands for it, and between any two. */
 const BAR = { left: 18, right: 6, interval: 46, trade: 72, readOnly: 106, readOnlyWords: 72, gap: 8 }
 
-/** A sheet would let it show through, and a ticket beside the chart has the symbol and its own button. */
-export function useBarUp(): boolean {
-  const full = useStore(ui, (s) => s.chartFullscreen)
-  const writing = useStore(ticketOpen)
-  const sheet = useStore(barSheet, (s) => !!s)
-  return !full && !writing && !sheet
-}
-
 export function SymbolBar() {
   const take = useStore(barTakes, firstTake)
+  const said = useStore(barTakes, (t) => t.alert)
   return (
     <div className={useDark() ? 'td bare symbolBar' : 'td td-light bare symbolBar'} data-testid="symbol-bar">
-      {take ?? <Following />}
+      {/* what was said gives way to a finger at once: it is the same bar, and the drag goes on */}
+      {take && take !== said ? take : <Following said={said} />}
     </div>
   )
 }
@@ -68,7 +63,7 @@ const neighbour = (n: number) => {
   return it && it.symbol !== s.symbol.symbol ? instrumentOf(it) : undefined
 }
 
-function Following() {
+function Following({ said }: { said?: ReactNode }) {
   const symbol = useStore(ui, (s) => s.symbol)
   const contract = useStore(ui, (s) => s.contract)
   const c = useStore(conn)
@@ -85,12 +80,15 @@ function Following() {
   // Resume is longer than Trade, and larger text needs more
   const tradeW = Math.max(BAR.trade, Math.ceil(ems(trade.label) * 15 * barText(useTextScale())) + 18)
   const until = useRef(0)
-  until.current = w - BAR.right - (words.readOnly ? 0 : tradeW + BAR.gap) - (away ? 0 : BAR.interval)
+  until.current = w - BAR.right - (said ? UNDO + BAR.gap : (words.readOnly ? 0 : tradeW + BAR.gap) + (away ? 0 : BAR.interval))
   const gesture = useGesture(
     useMemo(() => {
       const now: { control?: GestureControl; next?: Instrument } = {}
       const drag = barDrag(() => until.current, {
-        claim: () => now.control?.activate(),
+        claim() {
+          sayInBar(null)
+          now.control?.activate()
+        },
         step(n) {
           haptic.select()
           setNext((now.next = neighbour(n)))
@@ -127,23 +125,27 @@ function Following() {
       box.current = el
       return gesture(el)
     }} className="barRow" style={{ padding: `0 ${BAR.right}px 0 ${BAR.left}px`, gap: BAR.gap }}>
-      <Quote inst={next ?? symbol} words={next ? {} : words} room={rest - end} />
-      {away ? (
-        <span className="barQuiet" style={{ width: BAR.interval }} data-testid="conn-sign">
-          {words.busy ? <Busy /> : <Sign name="wifi.slash" size={15} />}
-        </span>
-      ) : (
-        <IntervalButton symbol={symbol.symbol} />
-      )}
-      {words.readOnly ? (
-        <span className="barQuiet" style={{ width: end }} data-testid="bar-read-only">
-          {lock ? <Sign name="lock.fill" size={12} /> : null}
-          Read only
-        </span>
-      ) : (
-        <button type="button" className="barTrade" style={{ width: tradeW }} disabled={away || empty} aria-label={trade.says} data-testid="bar-trade" onClick={openTicket}>
-          {trade.label}
-        </button>
+      {said ?? (
+        <>
+          <Quote inst={next ?? symbol} words={next ? {} : words} room={rest - end} />
+          {away ? (
+            <span className="barQuiet" style={{ width: BAR.interval }} data-testid="conn-sign">
+              {words.busy ? <Busy /> : <Sign name="wifi.slash" size={15} />}
+            </span>
+          ) : (
+            <IntervalButton symbol={symbol.symbol} />
+          )}
+          {words.readOnly ? (
+            <span className="barQuiet" style={{ width: end }} data-testid="bar-read-only">
+              {lock ? <Sign name="lock.fill" size={12} /> : null}
+              Read only
+            </span>
+          ) : (
+            <button type="button" className="barTrade" style={{ width: tradeW }} disabled={away || empty} aria-label={trade.says} data-testid="bar-trade" onClick={openTicket}>
+              {trade.label}
+            </button>
+          )}
+        </>
       )}
     </div>
   )

@@ -12,7 +12,7 @@ import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assistive } from '../lib/assistive'
-import { barTakes, onChart } from '../lib/barTakes'
+import { barTakes, onChart, sayInBar } from '../lib/barTakes'
 import { legendFits, legendRoom, legendTop, overSheet } from '../lib/chartFit'
 import { chartHere, type ChartControls } from '../lib/chartHere'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
@@ -45,6 +45,7 @@ import { GlassRow, type RowItem } from './GlassRow'
 import { Indicators, useIndicatorsCover } from './Indicators'
 import { NoticeStrip } from './NoticeStrip'
 import { useRail } from './Page'
+import { SaidInBar } from './SaidInBar'
 import { useSize } from './size'
 import { useDark } from './theme'
 
@@ -160,7 +161,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   useEffect(() => engine.setTheme(chartTheme(dark, online)), [engine, dark, online])
   useEffect(() => engine.setInsets(clear), [engine, clear])
   const header = useHeaderHeight()
-  const room = legendRoom(clear.top, header, rail)
+  const room = legendRoom(clear.top, header, rail, full ? 3 : 2)
   useEffect(() => engine.setLegendRoom(room, room && header), [engine, room, header])
   // the bar would shine through it, as through the bar's own sheets
   const open = shown && !!sheet
@@ -194,7 +195,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   }, [ticket, shown])
 
   const orders = useChartOrders(engine, symbol)
-  const alerts = useChartAlerts(engine, symbol, shown, refuse)
+  const alerts = useChartAlerts(engine, symbol, refuse)
   const drawing = useDrawing(engine, symbol.symbol, title, shown, refuse)
   useEffect(() => {
     // with the canvas left out nothing else lays the chart out, and a finger would land nowhere
@@ -331,7 +332,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
         onClick: then(() => {
           const words = engine.formatPrice(price)
           void One.Clipboard.setString(words)
-          alerts.say({ title: `Copied ${words}` })
+          sayInBar(<SaidInBar title={`Copied ${words}`} />)
         })
       }
     ]

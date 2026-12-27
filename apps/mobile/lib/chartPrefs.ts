@@ -45,3 +45,20 @@ export function applyLook(symbol: string, engine: ChartEngine, interval: string)
   engine.setState({ ...look, interval })
   return true
 }
+
+/**
+ * A chart kept out of sight comes back: what was changed on another tab's chart
+ * of the symbol meanwhile holds here too. Where it is scrolled to is not part of
+ * that (lib/chartView.ts).
+ */
+export function matchLook(symbol: string, engine: ChartEngine) {
+  const { state } = chartPrefs(symbol)
+  if (!state) return
+  const { drawings: _, timeScale: _t, interval: _i, ...look } = state
+  const now = engine.getState()
+  const keys = Object.keys(look) as (keyof typeof look)[]
+  if (keys.every((k) => JSON.stringify(now[k]) === JSON.stringify(look[k]))) return
+  engine.setState(look)
+  // the engine reports each indicator as it is put on: the whole look stays the one that was kept
+  change(symbol, { state })
+}

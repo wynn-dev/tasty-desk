@@ -13,6 +13,8 @@ interface Place {
 
 /** The last chart shown, if it was scrolled back when it went. */
 let left: { key: string; place?: Place } | undefined
+/** The charts on the screen: on the way from one tab to another the next one can open before the last one goes. */
+const open = new Set<{ key: string; place(): Place | undefined }>()
 
 /** Undefined at the latest bar: that chart follows it. */
 function placeOf({ series, timeScale }: ChartEngine): Place | undefined {
@@ -35,12 +37,20 @@ function goTo(engine: ChartEngine, place: Place) {
 export function chartView(engine: ChartEngine, key: string, count: number) {
   /** where to go once the bars reach back that far: the phone keeps only the last ones */
   let back: Place | undefined
+  /** opened with a place to take over, also that of the latest bar */
+  let taken = false
+  const me = { key, place: () => placeOf(engine) ?? back }
   return {
     open() {
-      back = left?.key === key ? left.place : undefined
+      const other = [...open].findLast((v) => v.key === key)
+      const from = other ? { place: other.place() } : left?.key === key ? left : undefined
+      back = from?.place
+      taken = !!from
+      open.add(me)
     },
     setBars(bars: readonly Bar[]) {
-      const place = placeOf(engine) ?? back
+      const place = taken ? back : (placeOf(engine) ?? back)
+      taken = false
       engine.setBars(bars)
       const reached = !!place && !!bars.length && bars[0]!.time <= place.time
       back = reached ? undefined : place
@@ -52,7 +62,8 @@ export function chartView(engine: ChartEngine, key: string, count: number) {
       }
     },
     close() {
-      left = { key, place: placeOf(engine) ?? back }
+      open.delete(me)
+      left = { key, place: me.place() }
     }
   }
 }

@@ -1,8 +1,9 @@
 // The chart: @tasty-desk/charts on One's Skia canvas, and nothing round it: its
 // controls are the navigation bar's and the bar's (lib/chartHere.ts, lib/intervals.ts).
 // Pinch, pan, long-press crosshair, series types, indicators, drawing tools
-// (synced per symbol on the server), position and working-order lines, and
-// dragging an order line to change its price (confirmed with Face ID).
+// (synced per symbol on the server), and the lines of what is held, works or
+// is watched (lib/chartLines.ts). An order's line dragged only fills in a
+// change, which is reviewed and signed in its own sheet (lib/orderEntry.ts).
 import {
   CME_SESSION,
   ChartEngine,
@@ -18,40 +19,45 @@ import {
   type SeriesType
 } from '@tasty-desk/charts'
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
-import { isUnconfirmed } from '@tasty-desk/core/orderStatus'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
-import { positionLines } from '@tasty-desk/core/pnl'
+import { envLabel, orderPrice, type ShownEnv } from '@tasty-desk/core/orderWords'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
+import { replacements } from '@tasty-desk/core/replaced'
 import { nameOf } from '@tasty-desk/core/symbols'
-import type { Candle } from '@tasty-desk/core/types'
+import type { Candle, Order } from '@tasty-desk/core/types'
 import { useIsFocused } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { brackets } from '../lib/brackets'
 import { cachedBars, rememberBars } from '../lib/cache'
 import { legendFits } from '../lib/chartFit'
 import { chartHere, type ChartControls } from '../lib/chartHere'
-import { applyLook, keepLook } from '../lib/chartPrefs'
+import { orderTags, positionTags } from '../lib/chartLines'
+import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { chartView } from '../lib/chartView'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
 import { bindDrawings } from '../lib/drawings'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
+import { intents } from '../lib/intents'
 import { INTERVALS, useInterval, type IntervalId } from '../lib/intervals'
 import type { Insets } from '../lib/layout'
-import { openChange, orderSheet } from '../lib/orderSheet'
+import { changePrice, openPosition } from '../lib/orderEntry'
+import { orderSheet } from '../lib/orderSheet'
+import { sentTo } from '../lib/sent'
+import { useSettling } from '../lib/settling'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
-import { leftOf, orderPrice } from '../lib/ticket'
-import { lineLabel, linePrice, ordersForChart } from '../lib/orderRows'
+import { ordersForChart } from '../lib/orderRows'
 import { snapLines } from '../lib/ticks'
 import { useSize } from './size'
 import { useDark } from './theme'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
-import { pt } from '../lib/textScale'
+import { barText, pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
 import { SheetBody, SheetTitle, TallSheet } from './SheetBody'
 
@@ -89,21 +95,47 @@ const TOOL_LABEL: Record<DrawingType, string> = {
 /** what the engine writes on a note until it has words */
 const NEW_NOTE = 'Note'
 
-/** On the ground of every screen (app/theme.css). */
-const themeOf = (dark: boolean) => (dark ? { ...darkTheme, background: '#0b0b0c', accent: '#e8a93a' } : { ...lightTheme, accent: '#8f5e07' })
+/** Orders on this server go nowhere: its tag in the legend. Live has none. */
+const simulated = (env: ShownEnv | undefined) => (env === 'mock' || env === 'sandbox' ? envLabel(env) : undefined)
+
+/** On the ground of every screen (app/theme.css); without a server nothing on it is green or red. */
+const DARK = {
+  ...darkTheme, background: '#0b0b0c', accent: '#e8a93a', alert: '#e8a93a', selection: '#e8a93a', buy: '#147a50', sell: '#c23541',
+  text: '#9a9a9e', textStrong: '#f2f2f2', textFaint: '#66666b', grid: 'rgba(242,242,242,0.05)', sessionShade: 'rgba(255,255,255,0.014)', palette: ['#e8a93a', '#f2f2f2', ...darkTheme.palette.slice(2)]
+}
+const LIGHT = {
+  ...lightTheme, accent: '#8f5e07', alert: '#8f5e07', selection: '#8f5e07', up: '#0f7f54', down: '#cc2834', buy: '#147a50', sell: '#c23541',
+  text: '#66666a', textStrong: '#111111', textFaint: '#9a9a9e', grid: 'rgba(17,17,17,0.05)', sessionShade: 'rgba(0,0,0,0.018)', palette: ['#8f5e07', '#111111', ...lightTheme.palette.slice(2)]
+}
+const grey = <T extends typeof DARK>(t: T, body: string, tag: string): T => ({ ...t, up: body, down: body, buy: tag, sell: tag })
+const themeOf = (dark: boolean, live: boolean) => {
+  const t = dark ? DARK : LIGHT
+  return live ? t : dark ? grey(t, '#7c7c80', '#4a4a4e') : grey(t, '#88888c', '#66666a')
+}
 
 const toggleFull = () => {
-  haptic.tap('soft')
+  haptic.tap('light')
   ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))
 }
 
+/**
+ * The legend's distance from what is above it: the window's edge, or below a
+ * clock. With the bars away it may move up beside the housing, never under it.
+ */
+const topOf = (clear: Insets, full: boolean) => (full ? (clear.top ? clear.top - 4 : 12) : clear.top + 14)
+
 /** `clear`: what of it the system's bars, and a panel over it, cover: the plot runs beneath them, prices and times stay clear. */
-export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?: string }) {
+export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
   const title = nameOf(symbol.symbol, symbol.instrumentType)
   const still = useStore(noCanvas)
   const shown = useIsFocused()
   const dark = useDark()
+  const full = useStore(ui, (s) => s.chartFullscreen)
+  const clear = useMemo(() => ({ ...covered, top: topOf(covered, full) }), [covered, full])
+  const c = useStore(conn)
+  const online = c.state === 'ready'
+  const tags = barText(useTextScale())
   const interval = useInterval(symbol.symbol)
   const [sheet, setSheet] = useState<null | 'ind' | 'draw'>(null)
   const [tool, setTool] = useState<DrawingType | null>(null)
@@ -112,8 +144,8 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
   /** the drawings asked about before they all go */
   const [clearing, setClearing] = useState<string[] | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
-  /** orders drawn at one spot, one of which was dragged to `price`: which one is asked */
-  const [which, setWhich] = useState<{ ids: string[]; price: number } | null>(null)
+  /** orders drawn at one spot, one of which was tapped, or dragged to `price`: which one is asked */
+  const [which, setWhich] = useState<{ ids: string[]; price?: number } | null>(null)
   const iv = INTERVALS.find((i) => i.id === interval) ?? INTERVALS[1]
   const host = useRef<HTMLDivElement | null>(null)
   const size = useSize(host)
@@ -124,7 +156,9 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
       symbol: title,
       interval: engineInterval(interval),
       session: symbol.instrumentType === 'Future' ? CME_SESSION : US_EQUITY_SESSION,
-      theme: themeOf(dark),
+      theme: themeOf(dark, online),
+      look: 'phone',
+      legendTag: simulated(c.status?.env),
       insets: clear,
       volumeOverlay: true,
       showVolume: true,
@@ -132,8 +166,8 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
       showCountdown: true
     })
     if (!applyLook(symbol.symbol, engine, engineInterval(interval))) {
-      engine.addIndicator('ema', { length: 21 })
-      engine.addIndicator('vwap')
+      engine.addIndicator('ema', { length: 21 }, { style: { ma: { width: 1.3 } } })
+      engine.addIndicator('vwap', {}, { style: { vwap: { width: 1.3 } } })
     }
     // it adds up every callback it is given: these once, and they go to this render's handlers
     engine.on({
@@ -142,7 +176,8 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
       onSelectionChange: (id) => on.current.onSelectionChange?.(id),
       onDrawingDoubleClick: (id) => on.current.onDrawingDoubleClick?.(id),
       onToolDone: (type) => on.current.onToolDone?.(type),
-      onOrderDrag: (id, price, at) => on.current.onOrderDrag?.(id, price, at)
+      onOrderDrag: (id, price, at) => on.current.onOrderDrag?.(id, price, at),
+      onTap: (tap) => on.current.onTap?.(tap)
     })
     return new SkiaChartSurface(engine, UI.Drawing, { pixelRatio: globalThis.devicePixelRatio || 3 })
     // the engine is rebuilt per symbol and interval; theme changes are applied below
@@ -152,8 +187,12 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
   const [seriesType, setSeriesType] = useState(engine.getState().seriesType)
   useEffect(() => setSeriesType(engine.getState().seriesType), [engine])
 
-  useEffect(() => engine.setTheme(themeOf(dark)), [engine, dark])
+  useEffect(() => engine.setTheme(themeOf(dark, online)), [engine, dark, online])
   useEffect(() => engine.setInsets(clear), [engine, clear])
+  useEffect(() => engine.setTitled(full), [engine, full])
+  useEffect(() => engine.setTagScale(Math.max(1, tags)), [engine, tags])
+  const tag = simulated(c.status?.env)
+  useEffect(() => engine.setLegendTag(tag), [engine, tag])
   // a tab out of sight has its effects stopped and its chart kept: only one that
   // another symbol or interval replaced gives its paints back here
   const kept = useRef(surface)
@@ -166,6 +205,12 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
   useEffect(() => {
     if (size.h) engine.setLegend(legendFits(size.w - clear.left - clear.right, size.h - clear.top - clear.bottom) ? 'always' : 'crosshair')
   }, [engine, size, clear])
+
+  useEffect(() => {
+    if (!shown) return
+    matchLook(symbol.symbol, engine)
+    setSeriesType(engine.getState().seriesType)
+  }, [shown, engine, symbol.symbol])
 
   // drawings: kept per symbol, saved as they are made
   const drawings = useRef<ReturnType<typeof bindDrawings> | null>(null)
@@ -208,13 +253,15 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
     } else for (const b of bars) engine.updateBar(b)
   })
 
-  // position and working-order lines
+  // what is held and what works
   const acct = useStore(account)
-  const c = useStore(conn)
   const gate = tradeGate(c)
   const { working } = useOrders()
   const ordersHere = useMemo(() => ordersForChart(working, symbol.symbol), [working, symbol.symbol])
   const table = useTicks([symbol])
+  const followed = useStore(brackets)
+  const known = useStore(intents)
+  const settling = useSettling(symbol.symbol)
   // a dragged line stays where it was let go until its sheet closes; then the account's prices are drawn again
   const asked = useStore(orderSheet, (s) => s?.kind === 'change')
   const [redraw, setRedraw] = useState(0)
@@ -224,28 +271,17 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
   useEffect(() => {
     // a line goes to valid prices only, so it stays put until those are known
     const snaps = snapLines(engine, symbol, table)
-    engine.setPositions(positionLines(acct?.positions ?? [], symbol.symbol))
-    engine.setOrders(
-      ordersHere.map((o) => {
-        const [leg] = o.legs
-        return {
-          id: o.id,
-          price: linePrice(o)!,
-          quantity: leftOf(o, leg),
-          unconfirmed: isUnconfirmed(o),
-          side: leg.action.startsWith('Buy') ? 'buy' : 'sell',
-          label: lineLabel(o),
-          draggable: gate.canModify && o.editable && snaps && orderPrice(o) !== undefined,
-          cancellable: false
-        }
-      })
-    )
-  }, [engine, acct, ordersHere, symbol, table, gate.canModify, redraw])
+    const { maybeReplacedBy } = replacements({ orders: acct?.orders ?? [], intents: known })
+    const held = { positions: acct?.positions ?? [], working, followed: sentTo(followed, c.pairing?.serverId, c.status?.env), uncertain: (o: Order) => !!maybeReplacedBy(o), settling }
+    engine.setPositions(positionTags(symbol.symbol, held))
+    engine.setOrders(orderTags(ordersHere, held, gate.canModify && snaps))
+  }, [engine, acct, working, ordersHere, symbol, table, followed, known, settling, c.pairing?.serverId, c.status?.env, gate.canModify, redraw])
 
+  const orderOf = (id: string) => ordersHere.find((x) => x.id === id)
   function dragged(id: string, price: number) {
-    const o = ordersHere.find((x) => x.id === id)
+    const o = orderOf(id)
     // the price the line is drawn at, as it is
-    if (o) openChange(o, price)
+    if (o) changePrice(o, price)
   }
 
   useEffect(() => {
@@ -266,6 +302,21 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
         haptic.tap('medium')
         if (at.length > 1) setWhich({ ids: at, price })
         else dragged(id, price)
+      },
+      onTap: ({ kind, ids, again }) => {
+        haptic.select()
+        const [id] = ids
+        if (kind === 'position') {
+          const p = acct?.positions.find((x) => x.key === id)
+          if (p) openPosition(p, working)
+        } else if (kind === 'order') {
+          if (ids.length > 1) setWhich({ ids })
+          // once for its handle, and again to type a price instead
+          else if (again && gate.canModify) {
+            const o = orderOf(id!)
+            if (o?.editable && orderPrice(o) !== undefined) changePrice(o)
+          }
+        } else if (kind === 'indicator' || kind === 'more') setSheet('ind')
       }
     }
   })
@@ -348,7 +399,8 @@ export function ChartPanel({ clear, testID = 'chart' }: { clear: Insets; testID?
         options={ordersHere.filter((o) => which?.ids.includes(o.id)).map((o) => ({ id: o.id, label: describeOpenOrder(o), on: false }))}
         onPick={(id) => {
           setWhich(null)
-          if (which) dragged(id, which.price)
+          if (which?.price !== undefined) dragged(id, which.price)
+          else engine.selectLine(id)
         }}
       />
       <IndicatorSheet open={sheet === 'ind'} engine={engine} onClose={() => setSheet(null)} />

@@ -88,7 +88,7 @@ export function All({ engine, at }: { engine: ChartEngine; at?: string }) {
           <span className="quoteName">Indicators</span>
         </UI.Sheet.Title>
       </div>
-      <UI.Scroll axis="x" ref={row} style={{ flex: 'none', height: Math.round(36 * text) + 8 }}>
+      <UI.Scroll axis="x" ref={row} showsHorizontalScrollIndicator={false} style={{ flex: 'none', height: Math.round(36 * text) + 8 }}>
         <div ref={chips} className="indChips" data-testid="ind-chips">
           {on.length || volumeOn ? null : <span className="indNone">None on the chart</span>}
           {volumeOn ? <Chip color={engine.theme.text} name="Volume" setting="" testID="ind-chip-volume" onClick={volume} /> : null}

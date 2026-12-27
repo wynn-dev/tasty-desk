@@ -139,12 +139,12 @@ export function Pairing() {
             <>
               {scan ? (
                 <button type="button" className="btn btnPrimary" style={main} disabled={busy} onClick={() => void read(true)} data-testid="pair-scan">
-                  <PairingIcon name="qrcode.viewfinder" />Scan the code
+                  <PairingIcon name="qrcode.viewfinder" filled />Scan the code
                 </button>
               ) : null}
               <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
                 <button type="button" className={scan ? 'btn' : 'btn btnPrimary'} style={quiet} disabled={busy} onClick={() => void read(false)} data-testid="pair-paste">
-                  <PairingIcon name="doc.on.clipboard" />Paste a link
+                  <PairingIcon name="doc.on.clipboard" filled={!scan} />Paste a link
                 </button>
                 <button type="button" className="btn" style={quiet} disabled={busy} onClick={() => reset(true)} data-testid="pair-manual">
                   <PairingIcon name="keyboard" />Type the address

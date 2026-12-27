@@ -29,9 +29,9 @@ export const shownColumns = createStore<readonly ChainColumnId[]>([])
 /** The risk graph is up. */
 export const riskShown = createStore(false)
 
-/** Points across: the switch, and what two buttons take at the end of the bar where they stand in it. */
-const SWITCH = 124
-const BUTTONS = 128
+/** Points across: the switch, and what "Strategy" and the button for the columns take at the end of the bar where they stand in it. */
+const SWITCH = 108
+const BUTTONS = 172
 const EDGE = 24
 /** What the system draws of the switch's glass past the bar's row, each way. */
 const RIM = 4
@@ -89,10 +89,10 @@ export const OptionsHeader = memo(function OptionsHeader({ und, chain, exp }: { 
         unstable_headerRightItems: () => [
           {
             type: 'menu',
-            label: 'Strategies',
+            // no picture says it: the word stands there itself
+            label: 'Strategy',
             identifier: 'chain-strategies',
             disabled: !exp,
-            icon: { type: 'sfSymbol', name: 'square.stack.3d.up' },
             menu: {
               title: 'Strategies',
               items: [

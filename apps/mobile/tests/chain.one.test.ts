@@ -7,7 +7,7 @@ type App = Awaited<ReturnType<typeof fixture>>
 
 /** The strategies are in the navigation bar's menu. */
 async function stageVertical(app: App): Promise<void> {
-  await pickInMenu(app, 'Strategies', 'Call debit')
+  await pickInMenu(app, 'Strategy', 'Call debit')
   await until(app, exists(app, 'open-ticket'), 'staged vertical')
 }
 /** The page has its strikes: the menu can build from them. */
@@ -30,7 +30,7 @@ test(
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'closed', tab: 'options', pair: s.pairLink() })
     await ready(app)
     await stageVertical(app)
-    await pickInMenu(app, 'Strategies', 'Show risk')
+    await pickInMenu(app, 'Strategy', 'Show risk')
     await until(app, shows(app, 'Most you make'), 'risk graph')
     expect(await app.getByText('Breakeven').count()).toBe(1)
     await app.getByTestId('risk-close').tap()
@@ -55,7 +55,7 @@ test(
     await ready(app)
     await refixture(app, { leg: 'IBM   270108C00375000' })
     await until(app, exists(app, 'open-ticket'), 'staged leg')
-    await pickInMenu(app, 'Strategies', 'Show risk')
+    await pickInMenu(app, 'Strategy', 'Show risk')
     await until(app, exists(app, 'risk-graph'), 'quote of the underlying')
     await until(app, exists(app, 'risk-plot'), 'risk graph drawn')
     // it would stand over the next test's app
@@ -138,7 +138,7 @@ test(
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', grid: 'text', pose: 'closed', tab: 'options', pair: s.pairLink() })
     await ready(app)
     await stageVertical(app)
-    await pickInMenu(app, 'Strategies', 'Pick several legs')
+    await pickInMenu(app, 'Strategy', 'Pick several legs')
 
     await openTab(app, 'chart')
     await refixture(app, { tab: 'options' })
@@ -167,7 +167,7 @@ test(
 
     // the order cleared: the next one starts without it
     await closeTicket(app)
-    await pickInMenu(app, 'Strategies', 'Clear legs')
+    await pickInMenu(app, 'Strategy', 'Clear legs')
     await until(app, async () => !(await exists(app, 'staged-bar')()), 'chain, nothing staged')
     await stageVertical(app)
     await app.getByTestId(await putAtTheMoney(app)).tap()

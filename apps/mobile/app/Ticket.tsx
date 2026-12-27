@@ -70,7 +70,8 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, 
   const keys = useKeyboardHeight()
   const covered = keys ? `max(0px, calc(${keys}px - var(--below, 0px)))` : 'var(--foot, env(safe-area-inset-bottom, 0px))'
   // iOS shows only the top of a sheet that is not pulled up: Review follows the fields there, and is held in view beside a chart or above the keyboard
-  const held = !onNeeds || keys > 0 || !!tight
+  // (a review has nothing to hold: its Send follows what it is about, down to the edge of the sheet)
+  const held = view === 'form' ? !onNeeds || keys > 0 || !!tight : !onNeeds
   const [typing, setTyping] = useState<Typing>()
   // and the field being typed in scrolls clear of them
   const field = useRef<HTMLElement | null>(null)
@@ -123,7 +124,7 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, 
   return (
     <div className="tk" data-testid={testID}>
       <div ref={head} className="tkHead">
-        <div className={view === 'form' ? 'tkHeadIn tkHeadWraps' : 'tkHeadIn'}>
+        <div className={view === 'form' ? 'tkHeadIn tkHeadWraps' : 'tkHeadIn tkHeadTop'}>
           <Head draft={d} phase={phase} env={c.status?.env} />
         </div>
         {close}
@@ -215,7 +216,9 @@ function Head({ draft: d, phase, env }: { draft: TicketDraft; phase: Phase; env:
     return (
       <>
         <span className="tkTitle tkTitleBig">{phase.kind === 'sent' ? sentTitle(phase) : reviewHead(phase, d).title}</span>
-        <EnvTag env={'intent' in phase && phase.intent ? phase.intent.env : env} testID="ticket-env" />
+        <span className="tkHeadTag">
+          <EnvTag env={'intent' in phase && phase.intent ? phase.intent.env : env} testID="ticket-env" />
+        </span>
         <span className="grow" />
         {phase.kind === 'reviewed' || phase.kind === 'reviewing' ? <EditButton /> : null}
       </>

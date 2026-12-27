@@ -9,6 +9,7 @@ import { closeTicket, ticketOpen } from '../lib/nav'
 import { ticketPhase } from '../lib/orders'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
+import { useTextScale } from '../lib/textScale'
 import { EDGE, ticketCovers, ticketHeights, ticketRoom } from '../lib/ticketSheet'
 import { Glyph } from './Glyph'
 import { barInsets } from './Page'
@@ -32,7 +33,7 @@ export function TicketPlace() {
 /** Smaller differences are not worth a sheet that moves. */
 const STEP = 8
 
-/** A panel this wide and no higher than this has its figures in two columns. */
+/** A panel this wide, more with larger text, and no higher than this has its figures in two columns. */
 const LOW = { width: 520, height: 380 }
 
 /** Not modal: the chart behind it takes every touch the sheet does not. It opens as tall as what matters most, and can be pulled up for the rest (lib/ticketSheet.ts). */
@@ -72,6 +73,7 @@ function TicketPanel() {
   const shape = useStore(windowShape)
   const bars = useStore(barInsets)
   const keys = useKeyboardHeight()
+  const text = useTextScale()
   const { tab, panes: sizes, chartFullscreen: full } = useStore(ui)
   const rect = shape && panesIn(shape, tab, { ticket: true, full, sizes, insets: bars }).ticket
   if (!shape || !rect) return null
@@ -82,7 +84,7 @@ function TicketPanel() {
   const below = shape.height - rect.y - clear.top - height
   return (
     <div
-      className={width >= LOW.width && height < LOW.height ? 'ticketPanel ticketLow' : 'ticketPanel'}
+      className={width >= LOW.width * text && height < LOW.height ? 'ticketPanel ticketLow' : 'ticketPanel'}
       style={{ position: 'absolute', left: rect.x + clear.left, top: rect.y + clear.top, width, height, '--foot': '0px', '--below': `${below}px` }}
       data-testid="ticket-panel"
     >

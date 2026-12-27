@@ -83,6 +83,16 @@
 .tkHeadWraps {
   flex-wrap: wrap;
 }
+/* a name of several lines has all beside it on its first one */
+.tkHeadTop {
+  align-items: flex-start;
+}
+.tkHeadTag {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+}
 .ticketPanel .tkHead {
   min-height: 54px;
   padding: 6px 6px 4px var(--edge-l);
@@ -99,11 +109,15 @@
 }
 .tkTitleBig {
   font-size: min(calc(26px * var(--fs)), 38px);
+  line-height: min(calc(31px * var(--fs)), 44px);
+  padding-top: calc(22px - min(calc(15.5px * var(--fs)), 22px));
   letter-spacing: -0.5px;
 }
 /* beside its tag, Edit and the button that closes the panel */
 .ticketPanel .tkTitleBig {
   font-size: min(calc(21px * var(--fs)), 30px);
+  line-height: min(calc(26px * var(--fs)), 36px);
+  padding-top: calc(22px - min(calc(13px * var(--fs)), 18px));
   letter-spacing: -0.3px;
 }
 .tkHeadBtn {

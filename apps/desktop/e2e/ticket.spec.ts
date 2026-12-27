@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { clickOption, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, showTab, type Launched, type LaunchOptions } from './app'
+import { QF_ASK, QF_BID } from '../src/shared/ipc'
+import { occToStreamer } from '../src/shared/symbols'
+import { clickOption, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, results, showTab, type Launched, type LaunchOptions } from './app'
 import { dropProxy } from './dropProxy'
 import { startSimServer } from '../scripts/sim-server.mjs'
 
@@ -248,6 +250,108 @@ test('16: an option added after a close was sent does not take the position size
   await t.review.click()
   await expect(t.ticket.locator('.review-frozen')).toContainText(/Buy to Open 1 SPY/)
 })
+
+test('a Shift-click after sending an option starts with the clicked leg alone', async () => {
+  const page = await open()
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, 'SPY')
+  const t = ticketOf(page)
+  const first = await clickOption(page, chain, 'cAsk')
+  await expect(t.ticket.locator('.qs-name')).toContainText(`${first.strike}C`)
+  await t.price.fill('0.01')
+  await t.review.click()
+  await t.send.click()
+  await expect(t.ticket.locator('.ok-box')).toContainText('Sent')
+  await page.keyboard.down('Shift')
+  const next = await clickOption(page, chain, 'cBid', { rows: 2 })
+  await page.keyboard.up('Shift')
+  await expect(t.ticket.locator('.legs')).toContainText(`${next.strike}C`)
+  await expect(t.ticket.locator('.legs')).not.toContainText(`${first.strike}C`)
+  await expect(t.review).toContainText('SELL 1 SPY')
+})
+
+for (const when of ['sending', 'unknown'] as const) {
+  test(`an option added while a stock order is ${when} stands alone and leaves its result visible`, async () => {
+    const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+    try {
+      const page = await open({ server })
+      const t = ticketOf(page)
+      await pickSymbol(t.ticket, 'MSFT')
+      await expect(t.ticket.locator('.legs')).toContainText('MSFT')
+      await t.price.fill('1')
+      await t.review.click()
+      if (when === 'sending') await a.app.evaluate(() => void ((globalThis as any).__tastyTest.auth = 'wait'))
+      await t.send.click()
+      await expect(t.ticket).toContainText(when === 'sending' ? 'Sending…' : 'Outcome unknown')
+      await stageCalls(page, [{ strike: 0, side: 'buy' }], false)
+      await expect(t.ticket.locator('.legs')).toContainText('SPY')
+      await expect(t.ticket.locator('.legs')).not.toContainText('MSFT')
+      if (when === 'sending') {
+        await expect.poll(() => a.app.evaluate(() => !!(globalThis as any).__tastyTest.settle)).toBe(true)
+        await a.app.evaluate(() => (globalThis as any).__tastyTest.settle(true))
+      }
+      await expect(results(page)).toContainText(/MSFT.*Outcome unknown/)
+      await expect(t.review).toContainText('BUY 1 SPY')
+    } finally {
+      await server.stop()
+    }
+  })
+}
+
+test('a leg still joins a draft after Touch ID refused a quick send', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await page.evaluate(() => window.tasty.updateSettings({ confirmOrders: false }))
+  await stageCalls(page, [{ strike: 0, side: 'buy' }], true, 1)
+  await expect(t.send).toContainText('BUY 1 SPY')
+  await a.app.evaluate(() => void ((globalThis as any).__tastyTest.auth = 'deny'))
+  await t.send.click()
+  await expect(t.ticket.locator('.review.bad')).toContainText('Touch ID')
+  await stageCalls(page, [{ strike: 1, side: 'sell' }], false)
+  await expect(t.ticket.locator('table.legs tbody tr')).toHaveCount(2)
+})
+
+for (const debit of [true, false]) {
+  test(`a sent spread keeps its ${debit ? 'debit' : 'credit'} when the market crosses zero`, async () => {
+    const page = await open()
+    const t = ticketOf(page)
+    const calls = await stageCalls(page, [{ strike: 0, side: 'buy' }, { strike: 1, side: 'sell' }])
+    await expect(t.ticket.locator('table.legs tbody tr')).toHaveCount(2)
+    // Hold back streaming quotes and move just the bought call across the sold call.
+    await a.app.evaluate(({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents
+      const send = wc.send.bind(wc)
+      wc.send = (channel, ...args) => {
+        if (channel !== 'md:quotes') send(channel, ...args)
+      }
+      ;(globalThis as any).__quote = send
+    })
+    const quote = (buy: number) => a.app.evaluate((_e, q) => (globalThis as any).__quote('md:quotes', q), {
+      defs: calls.map((symbol, i) => [9000 + i, occToStreamer(symbol)]), ts: Date.now(),
+      data: [9000, QF_BID | QF_ASK, buy, buy, 9001, QF_BID | QF_ASK, 1, 1]
+    })
+    await quote(debit ? 1.1 : 0.9)
+    await expect(t.price).toHaveAttribute('placeholder', '0.10')
+    const terms = debit ? '0.10 DB' : '0.10 CR'
+    await expect(t.review).toContainText(terms)
+    await t.review.click()
+    await expect(t.send).toContainText(terms)
+    await quote(debit ? 0.7 : 1.3)
+    await expect(t.price).toHaveAttribute('placeholder', '0.30')
+    await expect(t.send).toContainText(terms)
+    await quote(debit ? 1.1 : 0.9)
+    await expect(t.price).toHaveAttribute('placeholder', '0.10')
+    await t.send.click()
+    await expect(t.ticket.locator('.ok-box')).toContainText('Sent')
+    await quote(debit ? 0.8 : 1.2)
+    await expect(t.price).toHaveAttribute('placeholder', '0.20')
+    await expect(t.ticket.locator('.ticket-actions')).toContainText('New order')
+    await expect(t.ticket.locator('.ticket-actions')).toContainText(terms)
+    await expect(t.ticket.locator('.ok-box')).toContainText('Sent')
+  })
+}
 
 test('10: changing a leg ratio or side drops the net price and its debit or credit', async () => {
   const page = await open()

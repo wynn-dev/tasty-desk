@@ -134,3 +134,12 @@ describe('tables at every text size and pane width', () => {
     expect(at(1.35).zoom).toBeGreaterThan(1.3)
   })
 })
+
+it('no sentence is wider than it is thought to be, so none is cut', () => {
+  // points across in the system's bold face at 13, measured on macOS
+  const drawn = { 'Offline since 18:45': 122.1, 'Offline 18:45': 84.5, 'Read only': 63.2, Connecting: 74.4, 'No quotes': 65.8, 'Refused by the server': 141.2, 'Sell 190, buy 195 call': 135.8 }
+  for (const [text, width] of Object.entries(drawn)) {
+    expect(ems(text) * 13, text).toBeGreaterThanOrEqual(width)
+    expect(ems(text) * 13, text).toBeLessThan(width * 1.1)
+  }
+})

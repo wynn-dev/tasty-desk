@@ -39,7 +39,7 @@ import './styles'
 import { useDark } from './theme'
 
 /** Points across, as in theme.css: the capsule's ends, the interval, Trade or what stands for it, and between any two. */
-const BAR = { left: 18, right: 6, interval: 46, trade: 72, readOnly: 106, readOnlyWords: 76, gap: 8 }
+const BAR = { left: 18, right: 6, interval: 46, trade: 72, readOnly: 106, readOnlyWords: 72, gap: 8 }
 
 export function SymbolBar() {
   const take = useStore(barTakes, firstTake)
@@ -66,6 +66,9 @@ function Following() {
   /** the one a drag is at: followed once the finger lifts */
   const [next, setNext] = useState<Instrument | undefined>()
   const away = !!words.trouble && words.trouble !== 'No quotes'
+  // a symbol with neither bars nor a price yet: its ticket would open on nothing
+  const priced = useFresh(symbol.streamerSymbol)
+  const empty = useLoading() && !priced
   const until = useRef(0)
   until.current = w - BAR.right - (words.readOnly ? 0 : BAR.trade + BAR.gap) - (away ? 0 : BAR.interval)
   const gesture = useGesture(
@@ -123,7 +126,7 @@ function Following() {
           Read only
         </span>
       ) : (
-        <button type="button" className="barTrade" style={{ width: BAR.trade }} disabled={away} data-testid="bar-trade" onClick={openTicket}>
+        <button type="button" className="barTrade" style={{ width: BAR.trade }} disabled={away || empty} data-testid="bar-trade" onClick={openTicket}>
           Trade
         </button>
       )}
@@ -209,6 +212,9 @@ function More({ inst, room }: { inst: Instrument; room: number }) {
   )
 }
 
+/** The chart waits for this symbol's bars. */
+const useLoading = () => useLong(useStore(chartHere, (c) => !!c?.loading))
+
 /** Bars that come at once show no spinner. */
 function useLong(on: boolean) {
   const [long, setLong] = useState(false)
@@ -223,7 +229,7 @@ function useLong(on: boolean) {
 function IntervalButton({ symbol }: { symbol: string }) {
   const interval = useInterval(symbol)
   const chart = useStore(chartHere)
-  const waiting = useLong(!!chart?.loading)
+  const waiting = useLoading()
   return (
     <UI.Menu.Root>
       <UI.Menu.Trigger className="barInterval" style={{ width: BAR.interval, fontSize: pt(15) }} aria-label={`Interval ${interval}`} data-testid="bar-interval">

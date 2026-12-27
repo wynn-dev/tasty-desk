@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, layoutMode, refixture, type, until } from './support/app'
+import { exists, fixture, layoutMode, refixture, scrollTicket, type, until } from './support/app'
 import { testServer } from './support/server'
 
 // The iPhone Duo poses (window shapes measured on the simulator) pick the
@@ -17,6 +17,7 @@ test(
     expect(await layoutMode(app)).toBe('compact')
     await until(app, exists(app, 'ticket-limit'), 'the ticket with an order')
     // a price of its own, so that the order after folding is this one
+    await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1.23')
 
     await refixture(app, { pose: 'flat' })

@@ -4,7 +4,7 @@ import { connWords } from '../lib/connWords'
 
 vi.mock('../lib/conn', () => ({ conn: { get: () => ({ state: 'ready' }), subscribe: () => () => {} } }))
 
-/** What the interval and Trade leave of the bar on the folded Duo; four less where it says read only. */
+/** What the interval and Trade, or "Read only", leave of the bar on the folded Duo. */
 const FOLDED = 132
 const TEXTS = [0.9, 1, 1.15, 1.3]
 const price = (last: string) => [`${last} +00.00%`, last, '']
@@ -27,7 +27,7 @@ it('writes a short symbol at full size, with the tag beside it', () => {
 it('keeps every name whole with the tag, inside its room and never below the floor', () => {
   const lines = [price('7.20'), price('679.01'), price('6,850.25'), said('offline', since), said('offline'), said('failed'), said('connecting'), ['No quotes', 'Stale']]
   for (const text of TEXTS)
-    for (const room of [FOLDED - 4, FOLDED, 160, 220, 500])
+    for (const room of [FOLDED, 160, 220, 500])
       for (const name of ['SPY', '/ESH7', PUT, LONG, 'SPXW 12/28/26 6850P', 'ESH7 03/19/27 6850P (E1AH7)'])
         for (const l of lines)
           for (const tags of [SIM, SANDBOX, undefined]) {
@@ -48,8 +48,10 @@ it('says it shorter only where the words would get too small', () => {
   const offline = said('offline', since)
   expect(offline).toEqual(['Offline since 17:09', 'Offline 17:09', '17:09', ''])
   expect(at('SPY', offline, SIM)).toEqual(['SPY', 'Offline since 17:09', 'SIM'])
-  expect(at(PUT, offline, SIM)).toEqual([PUT, 'Offline since 17:09', 'SIM'])
-  expect(at(PUT, offline, SIM, 1.3)).toEqual([PUT, 'Offline since 17:09', 'SIM'])
+  // the tag has its place on the second line there
+  expect(at(PUT, offline, SIM)).toEqual([PUT, 'Offline 17:09', 'SIM'])
+  expect(at(PUT, offline, SIM, 1.3)).toEqual([PUT, 'Offline 17:09', 'SIM'])
+  expect(at('AMZN 238.27', offline, SIM)).toEqual(['AMZN 238.27', 'Offline since 17:09', 'SIM'])
   expect(at(PUT, offline, SANDBOX)).toEqual([PUT, 'Offline 17:09', 'TEST'])
   expect(at(PUT, offline, SANDBOX, 1, 500)).toEqual([PUT, 'Offline since 17:09', 'SANDBOX'])
   // the whole contract is always there: its day goes to the second line, the day's change gives way

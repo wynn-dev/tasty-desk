@@ -15,6 +15,10 @@ import { pathOf } from '../lib/nav'
 import { ui } from '../lib/state'
 import '../app/styles'
 
+/** The runner opens a link and waits, for 5 seconds at most, until the screen stands still: it stands still first, then things happen. */
+const STAND = 1500
+const later = () => new Promise<void>((resolve) => setTimeout(resolve, STAND))
+
 /** One link is applied once, however often its route is drawn: a pairing code works a single time. */
 let last: { query: string; done: Promise<void> } | undefined
 
@@ -24,7 +28,7 @@ export default function Fixture() {
   const [status, setStatus] = useState('running')
   useEffect(() => {
     if (!TEST_HOOKS) return
-    if (last?.query !== query) last = { query, done: applyFixture(new URLSearchParams(query)) }
+    if (last?.query !== query) last = { query, done: later().then(() => applyFixture(new URLSearchParams(query))) }
     last.done.then(() => setStatus('done')).catch((e) => setStatus(`error: ${(e as Error).message}`))
   }, [query])
   if (!TEST_HOOKS) return null

@@ -80,8 +80,16 @@ export function editNames(symbols: string[], room: number): { names: string[]; f
   return { names: differ(full) ? full : symbols, fits: false }
 }
 
-/** The widest a bold character is drawn, as a share of its size: capitals, figures and signs, the rest. */
-const em = (c: string) => (/[MW%—]/.test(c) ? 0.92 : /[A-Z@&]/.test(c) ? 0.74 : /[\d×+$]/.test(c) ? 0.65 : c === '-' ? 0.47 : 0.33)
+/** How wide a bold character is drawn, as a share of its size: whole words come out as wide as the system's font or a little wider, one class of letters at a time. */
+const WIDTHS: [RegExp, number][] = [
+  [/[MWmw%—]/, 0.92],
+  [/[BEFJKLPRSTZ]/, 0.7],
+  [/[A-Z@&]/, 0.74],
+  [/[\d×+$]/, 0.65],
+  [/[abcdeghknopqsuvxyz]/, 0.6],
+  [/[-frt]/, 0.47]
+]
+const em = (c: string) => WIDTHS.find(([of]) => of.test(c))?.[1] ?? 0.33
 export const ems = (text: string) => [...text].reduce((n, c) => n + em(c), 0)
 
 /** The size at which `text` stands whole in `room` points, `most` at the largest. */

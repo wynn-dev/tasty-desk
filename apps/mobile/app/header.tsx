@@ -44,11 +44,13 @@ const none = () => []
 /**
  * What a screen of a tab puts in its navigation bar. While a chart has the full
  * screen that is on every tab the chart's buttons, and with them the way out:
- * no one has to know that a double tap leaves it too.
+ * no one has to know that a double tap leaves it too. It stands where it moves
+ * neither of the two: under them in a rail, else before them.
  */
 export function BarItems({ options }: { options?: Options }) {
   const full = useStore(ui, (s) => s.chartFullscreen)
   const chart = useChartItems()
+  const rail = useRail()
   const leave = {
     type: 'button' as const,
     label: 'Leave full screen',
@@ -67,7 +69,7 @@ export function BarItems({ options }: { options?: Options }) {
         unstable_headerRightItems: none,
         ...options,
         // each of them said every time: what is left out would stay as it was
-        ...(full ? { headerTitle: '', unstable_headerLeftItems: none, unstable_headerRightItems: () => [...chart, leave] } : null)
+        ...(full ? { headerTitle: '', unstable_headerLeftItems: none, unstable_headerRightItems: () => (rail ? [...chart, leave] : [leave, ...chart]) } : null)
       }}
     />
   )

@@ -127,11 +127,17 @@ test(
     const { orderId } = s.intents()[0]
     await until(app, async () => (await answer(app)).includes(`Sent, order ${orderId}`), 'sent')
     const told = await answer(app)
+    // unfolded, a notice stands over the chart, which only Options has at the left: elsewhere it is past this screen's edge
+    await refixture(app, { tab: 'options' })
     expect(await layoutMode(app)).toBe('compact')
+    expect(await answer(app)).toBe(told)
     await refixture(app, { pose: 'flat' })
     await until(app, async () => (await layoutMode(app)) === 'desk-3', 'unfolded')
     // longer than it takes to read it: it stays until it is closed
     await app.clock.advance(3000)
+    expect(await answer(app)).toBe(told)
+    await refixture(app, { pose: 'closed' })
+    await until(app, async () => (await layoutMode(app)) === 'compact', 'folded')
     expect(await answer(app)).toBe(told)
     await closeAnswer(app)
 
@@ -151,11 +157,15 @@ test(
     await confirm(app, 'cancel-send')
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId('cancel-review').count()) === 0, 'the sheet closed by itself')
-    await until(app, exists(app, 'answer-close'), 'its result')
-    expect((await answer(app)).includes('Cancel: cancelled')).toBe(true)
     expect(await exists(app, 'orders')()).toBe(true)
+    await refixture(app, { tab: 'options' })
+    await until(app, exists(app, 'answer-open'), 'its result')
+    expect((await answer(app)).includes('Cancel: cancelled')).toBe(true)
     await app.clock.advance(2500)
-    expect(await exists(app, 'answer-close')()).toBe(true)
+    expect(await exists(app, 'answer-open')()).toBe(true)
+    await refixture(app, { pose: 'closed' })
+    await until(app, exists(app, 'answer-close'), 'its result, folded')
+    expect((await answer(app)).includes('Cancel: cancelled')).toBe(true)
     await closeAnswer(app)
   },
   { targets: ['ios'] }

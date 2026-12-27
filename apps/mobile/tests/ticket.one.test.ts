@@ -147,9 +147,9 @@ test(
     expect(await shows(app, why)()).toBe(true)
     expect(s.audit(50).filter((a) => a.action === 'orders.submit').length).toBe(before)
 
-    // turn it off again (this device holds admin)
-    await refixture(app, { tab: 'portfolio' })
-    if (!(await exists(app, 'readonly')())) await app.getByRole('button', { name: 'Settings' }).tap()
+    // turn it off again (this device holds admin): Settings is still under the ticket
+    const head = app.getByTestId('ticket-review-result')
+    await app.swipe({ locator: head, x: 180, y: 2 }, { locator: head, x: 180, y: 420 }, { durationMs: 200 })
     await until(app, exists(app, 'readonly'), 'read-only control again')
     await app.getByTestId('readonly').tap()
     await until(app, async () => s.audit(50).filter((a) => a.action === 'server.setReadOnly').length === 2, 'read-only off')

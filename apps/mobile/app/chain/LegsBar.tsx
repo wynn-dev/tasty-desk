@@ -24,7 +24,7 @@ import { useSize } from '../size'
 /** Points across, as the symbol's bar has them. */
 const BAR = { left: 18, right: 6, trade: 72, undo: 64, gap: 8 }
 /** How long Undo offers the order a tap took the place of; the strategies' menu keeps it. */
-const UNDO_MS = 8000
+const UNDO_MS = 5000
 
 export function LegsBar() {
   const draft = useStore(ticket)

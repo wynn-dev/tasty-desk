@@ -388,12 +388,6 @@ export function moveText(v: number): string {
   return `±${v.toFixed(v >= 100 ? 0 : v >= 20 ? 1 : v >= 0.1 ? 2 : 4)}`
 }
 
-/** 2026-12-24 -> 12/24; with the year when it is not this one (01/15 '27). */
-export function expiryDate(date: string, today: string): string {
-  const d = `${date.slice(5, 7)}/${date.slice(8, 10)}`
-  return date.slice(0, 4) === today.slice(0, 4) ? d : `${d} \u2019${date.slice(2, 4)}`
-}
-
 /** The same in three figures, where there is little room: ±7.0, ±14.0, ±212. */
 const moveShort = (v: number) => (v >= 1 && v < 100 ? `±${v.toFixed(1)}` : moveText(v))
 

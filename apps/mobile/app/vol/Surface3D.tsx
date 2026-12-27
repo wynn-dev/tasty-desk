@@ -177,18 +177,18 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
   for (const t of [...ticks].sort((a, b) => Math.abs(a.pos) - Math.abs(b.pos))) {
     const u = (t.pos - m.left) / (m.right - m.left || 1)
     const q = push(p.at(u, nearV, 0), p.at(u, farV, 0), 13)
-    if (free(q, 28)) label(c, t.label, q[0], q[1], pal.muted, 9.5, 'center')
+    if (free(q, 28)) label(c, t.label, q[0], q[1], pal.muted, 11, 'center')
   }
   for (const r of [...m.rows].sort((a, b) => Number(b.key === selected) - Number(a.key === selected))) {
     const q = push(p.at(nearU, V(r.pos), 0), p.at(farU, V(r.pos), 0), 18)
     const on = r.key === selected
-    if (free(q, 46)) label(c, r.label, Math.min(q[0], w - 24), q[1], on ? pal.accent : pal.muted, 9.5, 'center', on ? 700 : 500)
+    if (free(q, 46)) label(c, r.label, Math.min(q[0], w - 24), q[1], on ? pal.accent : pal.muted, 11, 'center', on ? 700 : 500)
   }
   // IV on the left upright edge of the walls: nothing is ever drawn outside it
   const [su, sv] = p.at(farU, nearV, 0)[0] < p.at(nearU, farV, 0)[0] ? [farU, nearV] : [nearU, farV]
   for (const t of m.scale.ticks) {
     const q = p.at(su, sv, Z(t))
-    if (free([q[0] - 18, q[1]], 30)) label(c, pctLabel(t, m.scale.step), q[0] - 6, q[1], pal.muted, 9.5, 'right')
+    if (free([q[0] - 18, q[1]], 30)) label(c, pctLabel(t, m.scale.step), q[0] - 6, q[1], pal.muted, 11, 'right')
   }
 }
 

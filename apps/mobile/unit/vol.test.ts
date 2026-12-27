@@ -7,7 +7,7 @@ import { pickExpirations, pickStrikes } from '../../server/src/analytics/surface
 import { MockTransport } from '../../server/src/sim/transport'
 import { sampleStrip } from '../lib/chain'
 import { placeNames, rowOf } from '../lib/strikeScale'
-import { cellSelection, heatDeltas, heatReadout, missingSlice, namedRows } from '../lib/vol'
+import { cellSelection, heatDeltas, heatReadout, missingSlice, namedRows, volDate, volReadout } from '../lib/vol'
 
 let sim: MockTransport
 let api: TastyApi
@@ -41,7 +41,9 @@ describe('an expiration the surface does not have', () => {
     const all = (await api.equityChain('SPY')).expirations
     const gone = all.find((e) => !slices.some((s) => s.key === expirationKey(e)))!
     const shown = resolveSelection(slices, { expiry: expirationKey(gone) })!.slice
-    expect(missingSlice(gone, shown, '2026-12-22')).toMatch(/^No surface for \d\d\/\d\d.*\. Showing \d\d\/\d\d.*\.$/)
+    const said = missingSlice(gone, shown, '2026-12-22')!
+    for (const name of [said.chosen, said.nearest]) expect(name).toMatch(/^[A-Z][a-z]{2} \d+( ’\d\d)?$/)
+    expect(said.chosen).not.toBe(said.nearest)
     const there = all.find((e) => expirationKey(e) === slices[0].key)!
     expect(missingSlice(there, slices[0], '2026-12-22')).toBeUndefined()
   })
@@ -49,7 +51,28 @@ describe('an expiration the surface does not have', () => {
   it('tells the roots and settlements of one date apart', () => {
     const am = { date: '2027-01-15', root: 'SPX', settlement: 'AM' }
     const pm = { date: '2027-01-15', root: 'SPXW', settlement: 'PM' }
-    expect(missingSlice(am, pm, '2026-12-24')).toBe('No surface for 01/15 ’27 SPX AM. Showing 01/15 ’27 SPXW PM.')
+    expect(missingSlice(am, pm, '2026-12-24')).toEqual({ chosen: 'Jan 15 SPX AM', nearest: 'Jan 15 SPXW PM' })
+  })
+})
+
+describe('what is picked, in words', () => {
+  const today = '2026-12-22'
+  it('names a strike and gives its figures as the strikes do', async () => {
+    const slices = await slicesOf('SPY')
+    const slice = slices[2]
+    const [low, high] = [slice.pts[2], slice.pts[slice.pts.length - 3]]
+    const none = { cell: false }
+    const put = volReadout('smile', slices, slice, low, none, today)
+    expect(put.name).toBe(`${low.strike} put`)
+    expect(put.figures).toMatch(/^\d+\.\d%, delta −0\.\d\d, bid [\d.]+, ask [\d.]+$/)
+    const call = volReadout('surface', slices, slice, high, none, today)
+    expect(call.name).toBe(`${high.strike} call`)
+    expect(call.figures).toBe(`${(high.iv * 100).toFixed(1)}%, delta ${high.delta!.toFixed(2)}, ${volDate(slice.date, today)}`)
+    // over a date it is the date that is picked
+    for (const view of ['term', 'skew'] as const) expect(volReadout(view, slices, slice, high, none, today).name).toBe(volDate(slice.date, today))
+    expect(volReadout('heatmap', slices, slice, undefined, heatReadout(slice, undefined, 0.8, 390), today).name).toBe('20 delta put')
+    // nothing quoted there: no figure is made up
+    expect(volReadout('smile', slices, slice, undefined, none, today).figures).toBe('–')
   })
 })
 

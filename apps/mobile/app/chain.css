@@ -209,13 +209,27 @@
   color: var(--text-strong);
   padding-bottom: 2px;
 }
+.stats {
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  border: 0;
+  background-color: transparent;
+  overflow: hidden;
+}
+.stat {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
 .statK {
   font-size: calc(12px * var(--fs));
   color: var(--muted);
   white-space: nowrap;
-}
-.statK.accent {
-  color: var(--accent);
 }
 .statV {
   font-size: calc(15px * var(--fs));
@@ -227,44 +241,48 @@
 .statDim {
   color: var(--faint);
 }
-.volRead {
+/* what is picked in a volatility view, over its place in the drawing */
+.volSlot {
   flex: none;
-  min-height: calc(30px * var(--fs));
-  gap: 10px;
-  padding: 0 10px;
-  font-size: calc(12px * var(--fs));
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-  overflow: hidden;
+  position: relative;
 }
-.volNote {
-  flex: none;
-  min-height: calc(24px * var(--fs));
-  padding: 0 10px;
-  font-size: calc(11px * var(--fs));
-  color: var(--accent);
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.volHint {
+.volPick {
   position: absolute;
-  left: 10px;
-  top: 7px;
-  font-size: calc(10px * var(--fs));
-  color: var(--muted);
-  pointer-events: none;
-}
-.volKey {
-  flex: none;
-  min-height: calc(24px * var(--fs));
-  gap: 14px;
-  padding: 0 10px;
-  font-size: calc(10px * var(--fs));
-  color: var(--muted);
-  border-top: 1px solid var(--line);
+  top: 2px;
+  bottom: 0;
+  box-sizing: border-box;
+  padding: 0 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 10px;
+  background-color: var(--panel-2);
   white-space: nowrap;
   overflow: hidden;
+}
+.volPickLow {
+  flex-direction: row;
+  gap: 8px;
+}
+.volName {
+  font-size: calc(14px * var(--fs));
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.volFigures {
+  font-size: calc(12px * var(--fs));
+  color: var(--muted);
+}
+.volShow {
+  flex: none;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  background-color: transparent;
+  color: var(--accent);
+  font-size: calc(14px * var(--fs));
+  font-weight: 600;
 }
 .staged {
   background-color: var(--accent-dim);

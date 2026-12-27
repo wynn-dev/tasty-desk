@@ -82,10 +82,6 @@
 /* bars keep their height, so their text stops growing at 130% */
 .paneHead,
 .thead,
-.volRead,
-.volNote,
-.volKey,
-.volHint,
 .bar {
   --fs: var(--tb, 1);
 }

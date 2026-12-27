@@ -1,5 +1,6 @@
 // The flat volatility charts, painted with Skia. One rule for colour: greys
 // for the data, amber for the selected expiration and strike, nothing else.
+// Every line is named where it is drawn, so no key is needed.
 import {
   axisTicks,
   decimalsOf,
@@ -21,7 +22,7 @@ import {
 } from '@tasty-desk/core/options'
 import { heatDeltas, namedRows } from '../../lib/vol'
 import type { SkContext } from '../grid/CanvasGrid'
-import { box, dash, dashed, dot, label, line, polyline, ring, tag, type Points } from '../grid/ink'
+import { box, dash, dashed, dot, label, line, polyline, ring, type Points } from '../grid/ink'
 import type { GridPalette } from '../grid/textCache'
 import { px } from '../../lib/format'
 
@@ -32,7 +33,7 @@ export interface Plot {
   y1: number
 }
 
-export const plotOf = (w: number, h: number): Plot => ({ x0: 40, x1: w - 12, y0: 14, y1: h - 24 })
+export const plotOf = (w: number, h: number): Plot => ({ x0: 16, x1: w - 48, y0: 20, y1: h - 26 })
 
 const rgb = ([r, g, b]: readonly number[]) => `rgb(${r},${g},${b})`
 /** The IV ramp; on a light screen it runs the other way, so high IV stands out on both. */
@@ -52,7 +53,7 @@ function yAxis(c: SkContext, p: Plot, s: Scale, pal: GridPalette, text: (v: numb
   for (const t of s.ticks) {
     const y = Math.round(Y(t)) + 0.5
     line(c, p.x0, y, p.x1, y, pal.line)
-    label(c, text(t), p.x0 - 5, y, pal.muted, 10, 'right')
+    label(c, text(t), p.x1 + 6, y, pal.muted, 11)
   }
   return Y
 }
@@ -79,8 +80,7 @@ function timeAxis(c: SkContext, p: Plot, slices: readonly { days: number }[], pa
     const x = X(d)
     if (x < p.x0 || x > p.x1 || x - last < 34) continue
     last = x
-    line(c, x, p.y1, x, p.y1 + 4, pal.stale)
-    label(c, t, x, p.y1 + 13, pal.muted, 10, 'center')
+    label(c, t, x, p.y1 + 14, pal.muted, 11, 'center')
   }
   return X
 }
@@ -95,9 +95,11 @@ export interface SmileModel {
   scale: Scale
   /** neighbouring expirations, for context */
   others: Slice[]
+  /** their dates */
+  names: string[]
 }
 
-export function smileModel(slices: readonly Slice[], slice: Slice, prev?: Scale): SmileModel | undefined {
+export function smileModel(slices: readonly Slice[], slice: Slice, date: (s: Slice) => string, prev?: Scale): SmileModel | undefined {
   const pts = slice.pts
   if (pts.length < 2) return undefined
   const lo = pts[0].strike
@@ -110,7 +112,7 @@ export function smileModel(slices: readonly Slice[], slice: Slice, prev?: Scale)
   }
   const i = slices.indexOf(slice)
   const others = [slices[i - 1], slices[i + 1]].filter((s): s is Slice => !!s && s.pts.length > 1)
-  return { slice, fit: fitSlice(slice), lo, hi, scale: stableScale(prev, a, b, 4), others }
+  return { slice, fit: fitSlice(slice), lo, hi, scale: stableScale(prev, a, b, 4), others, names: others.map(date) }
 }
 
 export const smileX = (m: SmileModel, p: Plot) => (k: number) => p.x0 + 8 + ((k - m.lo) / (m.hi - m.lo)) * (p.x1 - p.x0 - 16)
@@ -127,17 +129,18 @@ export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefi
     const a = clampX(X(s.spot - s.expectedMove))
     const b = clampX(X(s.spot + s.expectedMove))
     box(c, a, p.y0, b - a, p.y1 - p.y0, pal.itm)
-    label(c, '1σ', a + 4, p.y1 - 9, pal.stale, 9.5)
+    label(c, '1σ', a + 5, p.y1 - 10, pal.muted, 11)
   }
   const Y = yAxis(c, p, m.scale, pal, (v) => pctLabel(v, m.scale.step))
   const inside = (v: number) => Math.min(p.y1, Math.max(p.y0, Y(v)))
   for (const t of axisTicks('strike', [m.lo, m.hi], Math.max(3, Math.floor((p.x1 - p.x0) / 62)))) {
-    label(c, t.label, X(t.pos), p.y1 + 13, pal.muted, 10, 'center')
-    line(c, X(t.pos), p.y1, X(t.pos), p.y1 + 4, pal.stale)
+    // the price stands among the strikes, and none is written into it
+    if (s.spot && Math.abs(X(t.pos) - X(s.spot)) < 42) continue
+    label(c, t.label, X(t.pos), p.y1 + 14, pal.muted, 11, 'center')
   }
   if (s.spot) {
-    dash(c, X(s.spot), p.y0, p.y1 - p.y0, true, pal.muted, 3, 3)
-    tag(c, px(s.spot), X(s.spot), p.y0 - 5, pal.text, pal.panel2, pal.line, 9.5, 600)
+    dash(c, X(s.spot), p.y0, p.y1 - p.y0, true, pal.stale, 3, 3)
+    label(c, px(s.spot), X(s.spot), p.y1 + 14, pal.accent, 11, 'center', 700)
   }
   // neighbours: curves only, cut to the plot
   for (const o of m.others) {
@@ -146,7 +149,7 @@ export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefi
     // the nearer one is named at its left end, the later one at its right, so the names never meet
     const left = o.days < s.days
     const end = (left ? pts : [...pts].reverse()).find((q) => q)
-    if (end) label(c, `${o.dte}d`, end[0] + (left ? 4 : -2), Math.max(p.y0 + 6, end[1] - 9), pal.muted, 9.5, left ? 'left' : 'right')
+    if (end) label(c, m.names[m.others.indexOf(o)], end[0] + (left ? 2 : -2), Math.max(p.y0 + 6, end[1] - 11), pal.muted, 11, left ? 'left' : 'right')
   }
   // bid to ask in volatility
   for (const q of s.pts) {
@@ -165,7 +168,7 @@ export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefi
   } else {
     polyline(c, s.pts.map((q) => [X(q.strike), Y(q.iv)] as const), pal.accent, 1.75)
   }
-  if (sel) line(c, X(sel.strike), p.y0, X(sel.strike), p.y1, pal.accent, 1, 0.55)
+  if (sel) line(c, X(sel.strike), 0, X(sel.strike), Y(sel.iv), pal.accent, 1, 0.55)
   for (const q of s.pts) {
     if (q.flag === SURFACE_FLAG.live) dot(c, X(q.strike), Y(q.iv), 2, pal.accent)
     else if (q.flag === SURFACE_FLAG.stale) ring(c, X(q.strike), Y(q.iv), 2, pal.stale, 1)
@@ -206,7 +209,7 @@ export function termModel(slices: readonly Slice[], o: { hv30?: number; earnings
     scale: stableScale(prev, r[0], r[1], 4),
     lines: [
       { name: 'Forward', width: 1.25, tone: 'muted', dashed: true, values: forward },
-      { name: 'ATM IV', width: 2, tone: 'text', dots: true, values: iv, flags: t.map((x) => x.flag) }
+      { name: 'At the money', width: 2, tone: 'text', dots: true, values: iv, flags: t.map((x) => x.flag) }
     ],
     level: o.hv30 !== undefined ? { value: o.hv30, label: 'HV 30' } : undefined,
     event: days >= 0 && days <= t[t.length - 1].days ? { days, label: 'Earnings' } : undefined
@@ -225,7 +228,7 @@ export function skewModel(slices: readonly Slice[], prev?: Scale): TimeModel | u
     zero: true,
     lines: [
       { name: 'Butterfly', width: 1.25, tone: 'muted', dashed: true, values: fly },
-      { name: '25Δ skew', width: 2, tone: 'text', dots: true, values: skew, flags: t.map((x) => x.flag) }
+      { name: 'Skew', width: 2, tone: 'text', dots: true, values: skew, flags: t.map((x) => x.flag) }
     ]
   }
 }
@@ -243,14 +246,14 @@ export function paintTime(c: SkContext, m: TimeModel, selected: string, w: numbe
   if (m.zero) line(c, p.x0, Y(0), p.x1, Y(0), pal.stale, 1)
   if (m.event) {
     dash(c, X(m.event.days), p.y0, p.y1 - p.y0, true, pal.muted, 3, 3)
-    tag(c, m.event.label, Math.min(p.x1 - 26, Math.max(p.x0 + 28, X(m.event.days))), p.y0 - 5, pal.text, pal.panel2, pal.line, 9.5, 600)
+    label(c, m.event.label, Math.min(p.x1 - 26, Math.max(p.x0 + 28, X(m.event.days))), p.y0 - 9, pal.muted, 11, 'center')
   }
   if (m.level) {
     dash(c, p.x0, Y(m.level.value), p.x1 - p.x0, false, pal.muted, 2, 3)
-    label(c, m.level.label, p.x1 - 2, Y(m.level.value) - 8, pal.muted, 9.5, 'right')
+    label(c, m.level.label, p.x0 + 2, Y(m.level.value) - 9, pal.muted, 11)
   }
   const at = m.days.findIndex((d) => d.key === selected)
-  if (at >= 0) line(c, X(m.days[at].days), p.y0, X(m.days[at].days), p.y1, pal.accent, 1, 0.55)
+  if (at >= 0) line(c, X(m.days[at].days), 0, X(m.days[at].days), p.y1, pal.accent, 1, 0.55)
   for (const l of m.lines) {
     const pts: Points = m.days.map((d, i) => (l.values[i] === undefined ? null : [X(d.days), Y(l.values[i]!)]))
     polyline(c, l.dashed ? dashed(pts) : pts, l.tone === 'text' ? pal.text : pal.muted, l.width)
@@ -263,6 +266,18 @@ export function paintTime(c: SkContext, m: TimeModel, selected: string, w: numbe
         } else dot(c, q[0], q[1], 3, pal.text)
       })
   }
+  // each line's name at its end, the upper one over it and the lower one under
+  const ends = m.lines
+    .map((l) => {
+      const i = l.values.findLastIndex((v) => v !== undefined)
+      return i < 0 ? undefined : { name: l.name, tone: l.tone, x: X(m.days[i].days), y: Y(l.values[i]!) }
+    })
+    .filter((e) => e !== undefined)
+    .sort((a, b) => a.y - b.y)
+  ends.forEach((e, i) => {
+    const y = i === 0 ? Math.max(8, e.y - 15) : Math.min(p.y1 - 8, e.y + 15)
+    label(c, e.name, Math.min(p.x1, e.x + 6), y, e.tone === 'text' ? pal.text : pal.muted, 11, 'right')
+  })
   if (at >= 0)
     for (const l of m.lines) {
       const v = l.values[at]
@@ -288,7 +303,7 @@ const deltaHead = (d: number) => {
   return v === 50 ? 'ATM' : v > 50 ? `${100 - v}P` : `${v}C`
 }
 
-export const HEAT = { left: 58, top: 22, pad: 8 }
+export const HEAT = { left: 70, top: 24, pad: 12 }
 
 export function heatModel(slices: readonly Slice[], at: (s: Slice, callDelta: number) => { iv: number; flag: number } | undefined, date: (s: Slice) => string, w: number): HeatModel | undefined {
   const deltas = heatDeltas(w)
@@ -328,18 +343,18 @@ export function heatGeometry(m: HeatModel, w: number, h: number) {
 export function paintHeat(c: SkContext, m: HeatModel, selected: string, selDelta: number | undefined, w: number, h: number, pal: GridPalette, dark: boolean) {
   frame(c, w, h, pal)
   const { cw, rh } = heatGeometry(m, w, h)
-  m.cols.forEach((col, i) => label(c, col.label, HEAT.left + (i + 0.5) * cw, HEAT.top - 10, col.label === 'ATM' ? pal.text : pal.muted, 9.5, 'center', 600))
+  m.cols.forEach((col, i) => label(c, col.label, HEAT.left + (i + 0.5) * cw, HEAT.top - 11, col.label === 'ATM' ? pal.text : pal.muted, 11, 'center', 600))
   const named = namedRows(m.rows.length, rh, m.rows.findIndex((x) => x.key === selected))
   m.rows.forEach((row, r) => {
     const y = HEAT.top + r * rh
     const on = row.key === selected
-    if (named(r)) label(c, row.label, HEAT.left - 8, y + rh / 2, on ? pal.accent : pal.text, 10.5, 'right', on ? 700 : 500)
+    if (named(r)) label(c, row.label, HEAT.left - 8, y + rh / 2, on ? pal.accent : pal.text, 11.5, 'right', on ? 700 : 500)
     m.cells[r].forEach((v, i) => {
       const x = HEAT.left + i * cw
       if (!v) return void line(c, x + cw / 2 - 3, y + rh / 2, x + cw / 2 + 3, y + rh / 2, pal.faint)
       const u = m.hi > m.lo ? (v.iv - m.lo) / (m.hi - m.lo) : 0.5
       box(c, x + 0.5, y + 0.5, cw - 1, rh - 1, rampCss(u, dark), v.stale ? 0.5 : 1)
-      if (rh >= 13) label(c, (v.iv * 100).toFixed(1), x + cw / 2, y + rh / 2, inkOn(u, dark), cw < 33 ? 9.5 : 10.5, 'center', 600)
+      if (rh >= 13) label(c, (v.iv * 100).toFixed(1), x + cw / 2, y + rh / 2, inkOn(u, dark), cw < 30 ? 10 : 11.5, 'center', 600)
     })
   })
   const r = m.rows.findIndex((x) => x.key === selected)

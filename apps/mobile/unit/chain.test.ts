@@ -10,7 +10,6 @@ import {
   chosenColumns,
   count,
   expirationLine,
-  expiryDate,
   fitColumns,
   headerStats,
   keptOffset,
@@ -219,10 +218,8 @@ describe('cells', () => {
     expect(count(4_560_000)).toBe('4.6M')
   })
 
-  it('writes moves and dates', () => {
+  it('writes moves', () => {
     expect([moveText(5.214), moveText(31.44), moveText(212.3)]).toEqual(['±5.21', '±31.4', '±212'])
-    expect(expiryDate('2026-12-24', '2026-12-22')).toBe('12/24')
-    expect(expiryDate('2027-01-15', '2026-12-22')).toBe('01/15 ’27')
   })
 })
 

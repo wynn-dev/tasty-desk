@@ -29,6 +29,7 @@ import { Empty } from './bits'
 import { ChainGrid, useChainMarks, type PriceAway } from './chain/Grid'
 import { OptionsHeader, OptionsTitle, riskShown, shownColumns, TITLE } from './chain/Header'
 import { LegsBar } from './chain/LegsBar'
+import { Nothing } from './chain/Nothing'
 import { OptionStats } from './chain/Stats'
 import { ExpirationStrip } from './chain/Strip'
 import { usePaneInsets, useRail } from './Page'
@@ -115,14 +116,6 @@ export function Chain({ testID = 'chain' }: { testID?: string }) {
         <Nothing title="Offline" symbol="wifi.slash" why={`Options for ${und.symbol} show when the server is back.`} height={height} />
       )}
       <Risk />
-    </div>
-  )
-}
-
-function Nothing({ title, symbol, why, height, onRetry }: { title: string; symbol: 'square.stack.3d.up.slash' | 'exclamationmark.triangle' | 'wifi.slash'; why?: string; height: number; onRetry?: () => void }) {
-  return (
-    <div data-testid="chain-nothing">
-      <iOS.ContentUnavailableView title={title} systemImage={symbol} description={why} actions={onRetry ? [{ id: 'retry', label: 'Try again' }] : []} onAction={onRetry} style={{ height }} />
     </div>
   )
 }
@@ -284,7 +277,7 @@ function Volatility({ und, exp, metrics, width, height, foot }: { und: Instrumen
         </iOS.Picker>
         {low ? <OptionStats underlying={und} exp={exp} width={width - names - 12} /> : null}
       </div>
-      <VolView und={und} view={view} width={width} exp={exp} metrics={metrics} low={low} line />
+      <VolView und={und} view={view} width={width} exp={exp} metrics={metrics} low={low} />
       {low ? null : <OptionStats underlying={und} exp={exp} width={width} />}
     </div>
   )

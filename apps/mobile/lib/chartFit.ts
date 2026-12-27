@@ -18,8 +18,8 @@ const LEAST = 120
 export const overSheet = (clear: Insets, height: number, covers: number): Insets =>
   clear.bottom && covers > clear.bottom && height - clear.top - covers >= LEAST ? { ...clear, bottom: covers } : clear
 
-/** The two buttons of the navigation bar, from the right edge, with room before them. */
-const BUTTONS = 124
+/** The two buttons of the navigation bar, from the right edge: they begin at 137 of the 18 Pro's points, and a little further in on wider phones. */
+const BUTTONS = 146
 /**
  * What of the right edge is under the navigation bar's buttons at the height of the legend, which begins at `top`: none
  * where the bar ends above it, or there is no bar over this chart.

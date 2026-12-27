@@ -1,11 +1,13 @@
 // Keeps the ticket started: what nobody wrote follows the symbol on the chart and
 // takes its first price from the market. Whatever somebody changed stays, and is
 // never replaced. Nothing here reviews or sends.
+import { account, positionQty } from './data'
 import { writeFor } from './draftAccount'
+import { isClosing } from './draftWords'
 import { closeTicket, ticketOpen } from './nav'
 import { editTicket, showTicketAccount, ticketPhase, wasSent } from './orders'
 import { freshTick, quoteTick } from './quotes'
-import { bothSides, firstDraft, priced, remember, startedDraft, untouched } from './startDraft'
+import { bothSides, firstDraft, priced, remember, startedDraft, untouched, withoutExits } from './startDraft'
 import { ticket, ui } from './state'
 import { draftOf, type TicketDraft } from './ticket'
 import { ticks } from './ticks'
@@ -55,6 +57,12 @@ function price() {
   if (next !== d) put(next)
 }
 for (const s of [quoteTick, freshTick, ticks]) s.subscribe(price)
+
+/** The positions came after it, or changed: exits nobody asked for go from an order that now only brings one down. */
+account.subscribe(() => {
+  const d = ticket.get()
+  if (untouched() && d.bracket && isClosing(d, positionQty)) put(withoutExits(d))
+})
 
 let out = false
 ticketPhase.subscribe(() => {

@@ -5,6 +5,8 @@
 import type { Instrument } from '@tasty-desk/core/types'
 import { entryOf } from './draftLines'
 import { conn } from './conn'
+import { positionQty } from './data'
+import { isClosing } from './draftWords'
 import { wasSent } from './orders'
 import { readJson, writeJson } from './persist'
 import { netPrices, withMid } from './pricing'
@@ -63,13 +65,16 @@ export function firstDraft(instrument: Instrument): TicketDraft {
   const d = draftOf([{ instrument, side: 'buy', ratio: 1 }])
   return priced({ ...d, quantity: lastOf(instrument.symbol)?.quantity ?? 1 })
 }
-/** At mid, once there is one, with the exits of the last order for it. */
+/** At mid, once there is one, with the exits of the last order for it, unless it only brings a position down: the server refuses exits there. */
 export function priced(d: TicketDraft): TicketDraft {
   const p = netPrices(d) ? withMid(d) : d
   if (p.limit === undefined) return d
+  if (isClosing(p, positionQty)) return withoutExits(p)
   const [takeProfit, stopLoss] = [lastExit(p, 'takeProfit'), lastExit(p, 'stopLoss')]
   return takeProfit || stopLoss ? { ...p, bracket: { takeProfit, stopLoss } } : p
 }
+
+export const withoutExits = (d: TicketDraft): TicketDraft => (d.bracket ? { ...d, bracket: undefined } : d)
 
 /** What is in the ticket is what was put there by itself. */
 export const untouched = () => ticket.get() === startedDraft.get()

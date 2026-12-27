@@ -55,6 +55,8 @@ const close = async () => {
 const editing: Phase = { kind: 'editing' }
 const sent = (outcome: string) => ({ kind: 'sent', intent: intentOf({ outcome } as never), label: 'Buy' }) as Phase
 const accounts = (...numbers: string[]) => applyAccounts(numbers.map((accountNumber) => ({ accountNumber, accounts: numbers.map((n) => ({ accountNumber: n })), positions: [], orders: [] }) as unknown as AccountSnapshot), undefined)
+const holding = (quantity: number) =>
+  applyAccounts([{ accountNumber: 'SIM0001', accounts: [{ accountNumber: 'SIM0001' }], positions: [{ symbol: 'NVDA', instrumentType: 'Equity', quantity }], orders: [] } as unknown as AccountSnapshot], undefined)
 
 beforeEach(async () => {
   await close()
@@ -133,6 +135,41 @@ describe('the ticket opened for the symbol on the chart', () => {
     await show(SPY)
     expect(ticket.get()).toMatchObject({ quantity: 1 })
     expect(ticket.get().bracket).toBeUndefined()
+  })
+
+  describe('with exits remembered from the last order', () => {
+    beforeEach(() => {
+      at.kept['td.lastOrders'] = { 'sim NVDA': { quantity: 12, target: 0.05, stop: 0.05 } }
+      at.quotes.NVDA = { bid: 100, ask: 100 }
+    })
+
+    it.each([
+      ['to buy more of what is held', 62, { takeProfit: 105, stopLoss: 95 }],
+      ['to buy back what is short', -62, undefined]
+    ])('%s', async (_, held, bracket) => {
+      holding(held)
+      await tick()
+      await open()
+      expect(ticket.get()).toMatchObject({ quantity: 12, limit: 100, legs: [{ side: 'buy' }] })
+      expect(ticket.get().bracket).toEqual(bracket)
+    })
+
+    it('loses them when the position it brings down arrives later, but never those somebody wrote', async () => {
+      await open()
+      expect(ticket.get().bracket).toEqual({ takeProfit: 105, stopLoss: 95 })
+      holding(-62)
+      await tick()
+      expect(ticket.get().bracket).toBeUndefined()
+      expect(ticket.get()).toMatchObject({ quantity: 12, limit: 100 })
+      expect(ticket.get()).toBe(startedDraft.get())
+
+      holding(0)
+      await tick()
+      editTicket((d) => ({ ...d, bracket: { takeProfit: 107 } }))
+      holding(-62)
+      await tick()
+      expect(ticket.get().bracket).toEqual({ takeProfit: 107 })
+    })
   })
 
   it('remembers nothing of an order that was refused', async () => {

@@ -14,5 +14,5 @@ it('sets a state after every render only when it changed', () => {
   )
   const measured = effects.filter((e) => e.sets.length)
   expect(measured.map((e) => e.f).sort()).toEqual(['Ticket.tsx', 'size.ts'])
-  for (const { f, sets } of measured) for (const line of sets) expect(line, f).toMatch(/^ *if \(.*!==.*\) set/)
+  for (const { f, sets } of measured) for (const line of sets) expect(line, f).toMatch(/^ *if \(.*(!==|Math\.abs).*\) set/)
 })

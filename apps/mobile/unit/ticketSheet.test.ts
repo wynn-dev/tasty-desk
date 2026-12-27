@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { sheetRoom } from '../lib/layout'
-import { graphHeight, PLOT, plotIn } from '../lib/riskFit'
-import { BAR_MAX } from '../lib/textScale'
+import { figuresHeight, GAP, graphHeight, PLOT, riskIn } from '../lib/riskFit'
+import { BAR_MAX, barText } from '../lib/textScale'
 import { EDGE, ticketHeights, ticketRoom } from '../lib/ticketSheet'
 import { DUO_POSES } from '../lib/testing'
 
@@ -36,17 +36,21 @@ describe('how tall the ticket is', () => {
 })
 
 describe("a spread's risk graph in the ticket", () => {
-  it('has the height that is left, and is whole or not there: never cut, which would hide what the order loses', () => {
-    for (const k of [0.9, 1, BAR_MAX])
-      for (let free = -200; free < 400; free++) {
-        const plot = plotIn(free, k)
-        expect(graphHeight(plot, k), `${free} at ${k}`).toBeLessThanOrEqual(Math.max(0, free))
-        expect(plot === 0 || (plot >= 64 && plot <= PLOT)).toBe(true)
+  it('has the room that is left, and is whole or not there: never cut, which would hide what the order loses', () => {
+    for (const text of [0.85, 1, BAR_MAX, 2])
+      for (let free = -200; free < 500; free++) {
+        const k = barText(text)
+        const { plot, figures } = riskIn(free, k, text)
+        const takes = figures ? GAP + figuresHeight(text) + graphHeight(plot, k) : 0
+        expect(takes, `${free} at ${text}`).toBeLessThanOrEqual(Math.max(0, free))
+        expect(plot === 0 || (figures && plot >= 64 && plot <= PLOT)).toBe(true)
       }
-    expect(plotIn(400, 1)).toBe(PLOT)
-    // the sentence of an offline phone takes a third of it
-    expect(plotIn(110, 1)).toBe(88)
-    expect(plotIn(80, 1)).toBe(0)
+    expect(riskIn(400, 1, 1)).toEqual({ plot: PLOT, figures: true })
+    // the sentence of an offline phone takes some of it
+    expect(riskIn(163, 1, 1)).toEqual({ plot: 88, figures: true })
+    // and the figures stay longer than the graph
+    expect(riskIn(130, 1, 1)).toEqual({ plot: 0, figures: true })
+    expect(riskIn(52, 1, 1)).toEqual({ plot: 0, figures: false })
   })
 
   it('counts on no more room than the sheet has, with the keyboard up too', () => {

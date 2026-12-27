@@ -18,7 +18,7 @@ import { editTicket, selectTicketAccount } from '../lib/orders'
 import { parsePrice, parseQuantity } from '../lib/priceText'
 import { atPrice, effectOf, withMid } from '../lib/pricing'
 import { useFresh, useQuote } from '../lib/quotes'
-import { PLOT } from '../lib/riskFit'
+import { PLOT, type RiskRoom } from '../lib/riskFit'
 import { SETTLING_WORDS, useSettling } from '../lib/settling'
 import { startFollowed } from '../lib/staging'
 import { lastExit, priced } from '../lib/startDraft'
@@ -56,9 +56,9 @@ interface FormProps {
   draft: TicketDraft
   /** measured, so that the sheet is as tall as what matters most */
   first: RefObject<HTMLDivElement | null>
-  /** how high a spread's risk graph can be there, 0 for not at all, and what is around it */
-  plot: number
-  graph: RefObject<HTMLDivElement | null>
+  /** what of a spread's risk there is room for in there, and what is around it */
+  risk: RiskRoom
+  riskBox: RefObject<HTMLDivElement | null>
   onTyping: (f: Typing) => void
   /** what is said above Review */
   after?: ReactNode
@@ -66,22 +66,22 @@ interface FormProps {
   foot?: ReactNode
 }
 
-export function TicketForm({ draft: d, first, plot, graph, onTyping, after, foot }: FormProps) {
+export function TicketForm({ draft: d, first, risk, riskBox, onTyping, after, foot }: FormProps) {
   const spread = d.legs.length > 1
   return (
     <>
       <div ref={first} className="tkPart">
         {spread ? <Spread draft={d} onTyping={onTyping} /> : <Single draft={d} onTyping={onTyping} />}
         <DurationRow draft={d} />
-        {spread ? <TicketRisk draft={d} plot={plot} box={graph} /> : null}
+        {spread && risk.figures ? <TicketRisk draft={d} plot={risk.plot} box={riskBox} /> : null}
         {after}
       </div>
       {foot}
       {d.legs.length ? <More draft={d} /> : null}
-      {/* with no room for it above, it is the last thing: out of view until somebody scrolls down to it */}
-      {spread && !plot ? (
+      {/* what has no room above is the last thing: out of view until somebody scrolls down to it */}
+      {spread && !risk.plot ? (
         <div className="tkPart">
-          <TicketRisk draft={d} plot={PLOT} bare />
+          <TicketRisk draft={d} plot={PLOT} bare={risk.figures} />
         </div>
       ) : null}
     </>

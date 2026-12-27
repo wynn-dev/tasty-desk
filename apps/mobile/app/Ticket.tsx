@@ -19,7 +19,7 @@ import { useKeyboardHeight } from '../lib/keyboard'
 import { tradable } from '../lib/openContract'
 import { review, ticketPhase } from '../lib/orders'
 import { useFresh, useQuote } from '../lib/quotes'
-import { PLOT, plotIn } from '../lib/riskFit'
+import { GAP, PLOT, riskIn } from '../lib/riskFit'
 import { aside, startFollowed, undoNewOrder, waiting } from '../lib/staging'
 import { ticket, ui } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -95,18 +95,18 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, 
   const part = useRef<HTMLDivElement | null>(null)
   const foot = useRef<HTMLDivElement | null>(null)
   const [headH, partH, footH] = [useSize(head).h, useSize(part).h, useSize(foot).h]
-  // a spread's risk graph takes what the rest leaves of it, or is not there (lib/riskFit.ts)
-  const graph = useRef<HTMLDivElement | null>(null)
+  // a spread's risk takes what the rest leaves of it, or is not there (lib/riskFit.ts)
+  const riskBox = useRef<HTMLDivElement | null>(null)
   const [rest, setRest] = useState(0)
   useLayoutEffect(() => {
-    // both at once: what is around the graph is as tall whatever the graph is
+    // both at once: what is around it is as tall whatever of it is there
     const h = (e: HTMLElement | null) => e?.getBoundingClientRect().height ?? 0
-    const now = Math.ceil(h(part.current) - h(graph.current))
-    // one that is set every time draws again without end (app/size.ts)
-    if (partH && now !== rest) setRest(now)
+    const now = Math.ceil(h(part.current) - (riskBox.current ? h(riskBox.current) + GAP : 0))
+    // one that is set every time draws again without end (app/size.ts), and a point more or less is only rounding
+    if (partH && Math.abs(now - rest) > 1) setRest(now)
   })
-  const k = barText(useTextScale())
-  const plot = room && rest ? plotIn(room - headH - rest - footH, k) : PLOT
+  const text = useTextScale()
+  const risk = room && rest ? riskIn(room - headH - rest - footH - 1, barText(text), text) : { plot: PLOT, figures: true }
   const needs = headH + partH + (view === 'form' ? footH : 0)
   useEffect(() => {
     if (headH && partH && open) onNeeds?.(needs)
@@ -138,7 +138,7 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, tight, 
         }}
       >
         {view === 'form' ? (
-          <TicketForm draft={d} first={part} plot={plot} graph={graph} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : bottom} />
+          <TicketForm draft={d} first={part} risk={risk} riskBox={riskBox} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : bottom} />
         ) : phase.kind === 'sent' ? (
           <TicketSent phase={phase} part={part} />
         ) : phase.kind !== 'editing' ? (
@@ -237,20 +237,24 @@ function HeadEnd({ draft: d }: { draft: TicketDraft }) {
   const { symbol } = useStore(ui)
   const before = waiting(useStore(aside), d)
   const [leg, ...others] = d.legs
-  if (before?.legs.length)
+  if (before?.legs.length) {
+    const back = `Back to ${underlyingSymbol(before.legs[0].instrument.symbol)}`
     return (
       <button
         type="button"
         className="tkHeadBtn"
+        aria-label={back}
         data-testid="ticket-undo"
         onClick={() => {
           haptic.select()
           undoNewOrder()
         }}
       >
-        {`Back to ${underlyingSymbol(before.legs[0].instrument.symbol)}`}
+        {/* beside a spread's longer name, its height goes to the order's risk */}
+        {others.length ? 'Back' : back}
       </button>
     )
+  }
   if (leg && underlyingSymbol(leg.instrument.symbol) !== underlyingSymbol(symbol.symbol))
     return (
       <button

@@ -2,7 +2,7 @@
 // first expiration in amber over its green and red ground, today dashed. Under
 // it the most they lose, the most they make and where they break even.
 import * as UI from 'one/ui'
-import { useMemo, useRef, type RefObject } from 'react'
+import { useMemo, useRef } from 'react'
 import { px } from '../lib/format'
 import { riskCurve, type RiskCurve, type RiskMarket } from '../lib/options'
 import { riskInputOf } from '../lib/risk'
@@ -17,12 +17,11 @@ import type { SkContext } from './grid/CanvasGrid'
 import { box, dashed, label, line, polygon, polyline, textWidth, type Points } from './grid/ink'
 import { ACCENT, type GridPalette } from './grid/textCache'
 
-/** `plot`: its height where there is less room for it (lib/riskFit.ts), 0 for the figures alone. `bare`: without them. `box`: around the graph, for whoever measures it. */
-export function RiskGraph({ draft, spot, market, plot = PLOT, bare, box }: { draft: TicketDraft; spot?: number; market: RiskMarket; plot?: number; bare?: boolean; box?: RefObject<HTMLDivElement | null> }) {
+/** `plot`: its height where there is less room for it (lib/riskFit.ts), 0 for the figures alone. `bare`: without them. */
+export function RiskGraph({ draft, spot, market, plot = PLOT, bare }: { draft: TicketDraft; spot?: number; market: RiskMarket; plot?: number; bare?: boolean }) {
   const pal = usePalette()
   const k = barText(useTextScale())
-  const own = useRef<HTMLDivElement | null>(null)
-  const host = box ?? own
+  const host = useRef<HTMLDivElement | null>(null)
   const { w } = useSize(host)
   const curve = useMemo<RiskCurve | null>(() => {
     const input = riskInputOf(draft, spot, market)

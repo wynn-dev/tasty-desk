@@ -3,14 +3,14 @@ import { useMemo, type RefObject } from 'react'
 import { useSpot } from '../lib/analytics'
 import { chains } from '../lib/chains'
 import { riskMarketOf } from '../lib/options'
-import { graphHeight } from '../lib/riskFit'
+import { figuresHeight, graphHeight } from '../lib/riskFit'
 import { useQuoteSubs } from '../lib/subs'
 import { barText, useTextScale } from '../lib/textScale'
 import type { TicketDraft } from '../lib/ticket'
 import { Empty } from './bits'
 import { RiskGraph } from './RiskGraph'
 
-/** The legs keep their own underlying when another symbol is followed. `plot`, `bare`, `box`: as RiskGraph takes them. */
+/** The legs keep their own underlying when another symbol is followed. `plot` and `bare`: as RiskGraph takes them. `box`: around all of it, for whoever measures it. */
 export function TicketRisk({ draft, plot, bare, box }: { draft: TicketDraft; plot: number; bare?: boolean; box?: RefObject<HTMLDivElement | null> }) {
   const market = useMemo(() => riskMarketOf(draft.legs, chains.values()), [draft.legs])
   const streamer = typeof market === 'string' ? undefined : market.streamer
@@ -20,11 +20,11 @@ export function TicketRisk({ draft, plot, bare, box }: { draft: TicketDraft; plo
   // as tall before its prices as with them: the graph, and two lines of figures
   const graph = graphHeight(plot, barText(text))
   return (
-    <div className="tkRisk" style={{ minHeight: graph + (bare ? 0 : 6 + 37 * text) }}>
+    <div ref={box} className="tkRisk" style={{ minHeight: graph + (bare ? 0 : figuresHeight(text)) }}>
       {typeof market !== 'string' ? (
-        <RiskGraph draft={draft} spot={spot} market={market} plot={plot} bare={bare} box={box} />
+        <RiskGraph draft={draft} spot={spot} market={market} plot={plot} bare={bare} />
       ) : plot ? (
-        <div ref={box} style={{ height: graph }}>
+        <div style={{ height: graph }}>
           <Empty>{market}</Empty>
         </div>
       ) : null}

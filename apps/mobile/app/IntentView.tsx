@@ -6,7 +6,6 @@ import { One } from 'one'
 import * as UI from 'one/ui'
 import { everyOrder } from '../lib/data'
 import { biometry } from '../lib/device'
-import { money } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { intents, outcomeOf } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
@@ -17,27 +16,6 @@ import { ActButton } from './ActButton'
 import { Glyph } from './Glyph'
 
 const TONE = { ok: 'up', wait: 'accent', bad: 'down' } as const
-
-/** A passing review: every leg and setting the server will send, warnings, and what a dry run said of buying power and fees (a cancel has none). */
-export function IntentReview({ intent: i }: { intent: OrderIntent }) {
-  const r = i.dryRun
-  return (
-    <>
-      <div data-testid="review-summary">
-        <Summary intent={i} />
-      </div>
-      {r ? (
-        <div className="row" style={{ gap: 18, flexWrap: 'wrap' }}>
-          <Kv k="BP effect" v={money(r.buyingPowerChange)} />
-          <Kv k="New BP" v={money(r.newBuyingPower)} />
-          <Kv k="Fees" v={money(r.fees)} />
-          {r.marginChange !== undefined ? <Kv k="Margin" v={money(r.marginChange)} /> : null}
-        </div>
-      ) : null}
-      <Warnings intent={i} />
-    </>
-  )
-}
 
 /** What the server stored, line by line, with every contract by its name: the words that are signed say it the same. A cancel lists whole orders, each over several lines, so those stand further apart. */
 export function Summary({ intent: i }: { intent: OrderIntent }) {
@@ -108,17 +86,6 @@ export function IntentOutcome({ intent, testID }: { intent: OrderIntent; testID?
   return (
     <span className={TONE[o.tone]} style={{ fontSize: pt(12.5), fontWeight: 600 }} data-testid={testID}>
       {o.text}
-    </span>
-  )
-}
-
-function Kv({ k, v }: { k: string; v: string }) {
-  return (
-    <span className="col">
-      <span className="lbl">{k}</span>
-      <span className="strong" data-testid={`review-${k.toLowerCase().replace(/\s+/g, '-')}`}>
-        {v}
-      </span>
     </span>
   )
 }

@@ -3,7 +3,7 @@
 // Touch ID signs exactly the reviewed change.
 import { namedLeg, unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
-import type { Order } from '@tasty-desk/core/types'
+import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { One } from 'one'
 import * as UI from 'one/ui'
 import { useEffect, useState } from 'react'
@@ -17,18 +17,19 @@ import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
 import { commaRefused, parsePrice, USE_POINT } from '../lib/priceText'
+import { changeWords, orderHead } from '../lib/reviewWords'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
-import { changeHeadline, orderPrice, orderWords, plainWords } from '../lib/ticket'
+import { changeHeadline, orderPrice, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { stepOf, tickAt } from '../lib/ticks'
-import { pt, useTextScale } from '../lib/textScale'
+import { useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
-import { EnvTag } from './bits'
-import { IntentOutcome, IntentReview, SendButton, Summary } from './IntentView'
+import { IntentOutcome, SendButton, Summary } from './IntentView'
 import { PriceBox } from './PriceBox'
 import { windowShape } from './reserve'
-import { SheetBody, SheetTitle } from './SheetBody'
+import { SheetBody } from './SheetBody'
+import { Alert, Figures, Row, SheetHead } from './TicketParts'
 import { SaysOutcome } from './visible'
 
 /** `price`: where the line was dragged to. */
@@ -69,76 +70,136 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const stored = shown ?? (phase.kind === 'sent' ? phase.intent : undefined)
   // until there is a review, what keeps it off comes first
   const why = (stored ? undefined : gate.previewReason) ?? gate.modifyReason
+  const head = orderHead(o)
 
   // with large text the box takes a line of its own, and the steps stand under it, both whole
   const large = useTextScale() > 1.3
-  const field = <PriceBox value={text} onChange={edit} label="New price" testID="change-input" style={{ ...(large ? {} : { flex: 1 }), minWidth: 0, textAlign: 'center' }} />
+  const field = <PriceBox value={text} onChange={edit} label="New price" testID="change-input" className="tkNewIn" style={{ textAlign: 'center' }} />
+  const step = (to: typeof down, sign: string, name: string, id: string) => (
+    <button type="button" className="tkBy" disabled={!to} aria-label={`${name} one tick${to ? `, ${exactPx(to.by)}` : ''}`} data-testid={id} onClick={() => to && edit(String(to.to))}>
+      {sign}
+      {to ? exactPx(to.by) : ''}
+    </button>
+  )
+  const less = step(down, '−', 'Down', 'change-down')
+  const more = step(up, '+', 'Up', 'change-up')
 
   return (
     <UI.Sheet.Root open onOpenChange={(v) => !v && closeOrderSheet()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody testID="change-price" style={{ padding: 16, gap: 12, maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
+          <SheetBody testID="change-price" style={{ maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
             <SaysOutcome />
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <SheetTitle>Change price</SheetTitle>
-              <EnvTag env={stored?.env ?? c.status?.env} />
-              <span className="grow" />
-              <span className="muted" style={{ fontSize: pt(12) }}>
-                #{stored?.targetOrderId ?? o.id} · account {tail(stored?.accountNumber ?? o.accountNumber)}
-              </span>
-            </div>
-            {shown ? (
-              <IntentReview intent={shown} />
-            ) : phase.kind === 'sent' ? (
-              <>
-                <Summary intent={phase.intent} />
-                <IntentOutcome intent={phase.intent} testID="change-outcome" />
-              </>
-            ) : (
-              <>
-                <span className="strong">{orderWords(o)}{unconfirmedText(o)}</span>
-                {large ? field : null}
-                <div className="row" style={{ gap: 8 }}>
-                  <button type="button" className="btn" style={large ? { flex: 1 } : undefined} disabled={!down} aria-label={`Down one tick${down ? `, ${exactPx(down.by)}` : ''}`} data-testid="change-down" onClick={() => down && edit(String(down.to))}>
-                    −{down ? exactPx(down.by) : ''}
-                  </button>
-                  {large ? null : field}
-                  <button type="button" className="btn" style={large ? { flex: 1 } : undefined} disabled={!up} aria-label={`Up one tick${up ? `, ${exactPx(up.by)}` : ''}`} data-testid="change-up" onClick={() => up && edit(String(up.to))}>
-                    +{up ? exactPx(up.by) : ''}
-                  </button>
-                </div>
-                {commaRefused(text, next) ? <span className="down">{USE_POINT}</span> : null}
-              </>
-            )}
-            {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="down">{plainWords(m)}</span>) : null}
-            {'note' in phase && phase.note ? <span className="accent">{plainWords(phase.note)}</span> : null}
-            {!working && phase.kind !== 'sent' ? <span className="accent">This order is no longer working.</span> : null}
-            {why ? <span className="bannerWarn">{why}</span> : null}
-            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" text={changeHeadline(phase.intent)} /> : null}
-            <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="change-keep">
-                {phase.kind === 'sent' ? 'Close' : shown ? 'Do not change' : `Keep ${exactPx(old)}`}
-              </button>
-              {!shown && phase.kind !== 'sent' ? (
-                <button
-                  type="button"
-                  className="btn btnPrimary"
-                  style={{ flex: 2, minHeight: 48 }}
-                  disabled={!working || !canChangeOrder(o) || !gate.canPreview || !(next >= 0) || next === old || phase.kind === 'reviewing'}
-                  data-testid="change-review"
-                  onClick={() => {
-                    One.Keyboard.dismiss()
-                    void reviewChange(o, next)
-                  }}
-                >
-                  {phase.kind === 'reviewing' ? 'Reviewing…' : 'Review change'}
+            <SheetHead title="Change price" env={stored?.env ?? c.status?.env}>
+              {canSend(phase) ? (
+                <button type="button" className="tkHeadBtn" onClick={editChange} data-testid="change-edit">
+                  Edit
                 </button>
               ) : null}
+            </SheetHead>
+            <div className="tkPart tkAsk">
+              {stored ? (
+                <Stored intent={stored} />
+              ) : (
+                <>
+                  <span className="tkOrder">
+                    {head.title}
+                    {unconfirmedText(o)}
+                  </span>
+                  <span className="tkTerms2">{head.terms}</span>
+                  {phase.kind === 'reviewing' ? (
+                    <Asked order={o} was={head.terms} />
+                  ) : (
+                    <>
+                      <div className="tkNew">
+                        {large ? null : less}
+                        {field}
+                        {large ? null : more}
+                      </div>
+                      {large ? (
+                        <div className="tkRow">
+                          {less}
+                          {more}
+                        </div>
+                      ) : null}
+                      {commaRefused(text, next) ? <span className="tkSaid down">{USE_POINT}</span> : null}
+                    </>
+                  )}
+                </>
+              )}
+              {phase.kind === 'sent' ? <IntentOutcome intent={phase.intent} testID="change-outcome" /> : null}
+              {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="tkSaid down">{plainWords(m)}</span>) : null}
+              {'note' in phase && phase.note ? <Alert text={phase.note} /> : null}
+              {shown?.warnings.map((w, n) => <Alert key={n} text={w.message} />)}
+              {!working && phase.kind !== 'sent' ? <Alert text="This order is no longer working." /> : null}
+              {why ? <span className="tkWhy">{why}</span> : null}
+              {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" text={changeHeadline(phase.intent)} /> : null}
+              <div className="tkRow">
+                <button type="button" className="tkMain tkPlain" disabled={sending} onClick={closeOrderSheet} data-testid="change-keep">
+                  {phase.kind === 'sent' ? 'Close' : shown ? 'Do not change' : `Keep ${exactPx(old)}`}
+                </button>
+                {!shown && phase.kind !== 'sent' ? (
+                  <button
+                    type="button"
+                    className="tkMain"
+                    disabled={!working || !canChangeOrder(o) || !gate.canPreview || !(next >= 0) || next === old || phase.kind === 'reviewing'}
+                    data-testid="change-review"
+                    onClick={() => {
+                      One.Keyboard.dismiss()
+                      void reviewChange(o, next)
+                    }}
+                  >
+                    {phase.kind === 'reviewing' ? 'Reviewing…' : 'Review change'}
+                  </button>
+                ) : null}
+              </div>
             </div>
           </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>
+  )
+}
+
+/** The order as the server has it, and what it becomes; in the server's own lines where those cannot be told apart (lib/reviewWords.ts). */
+function Stored({ intent: i }: { intent: OrderIntent }) {
+  const w = changeWords(i)
+  return (
+    <>
+      {w ? <span className="tkOrder">{w.title}</span> : null}
+      <div className="tkRows">
+        <div data-testid="review-summary">
+          {w ? (
+            <>
+              <Row k="Now" v={w.now} />
+              <Row k="Becomes" v={w.becomes} cls="tkBecomes" />
+              {w.notes.map((n) => (
+                <span key={n} className="tkSaid">
+                  {n}
+                </span>
+              ))}
+            </>
+          ) : (
+            <Summary intent={i} />
+          )}
+        </div>
+        <Figures intent={i} />
+        {w ? <Row k={`Order #${i.targetOrderId}`} v={w.account} /> : null}
+      </div>
+    </>
+  )
+}
+
+/** The same rows before their figures came. */
+function Asked({ order: o, was }: { order: Order; was: string }) {
+  const bar = <span className="tkBar" />
+  return (
+    <div className="tkRows">
+      <Row k="Now" v={was} />
+      {['Becomes', 'Buying power', 'New buying power', 'Fees'].map((k) => (
+        <Row key={k} k={k} v={bar} />
+      ))}
+      <Row k={`Order #${o.id}`} v={tail(o.accountNumber)} />
+    </div>
   )
 }

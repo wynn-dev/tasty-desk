@@ -515,3 +515,74 @@
   min-height: 62px;
   border-radius: 31px;
 }
+
+/* ------------------------------------------- a change or a cancel of an order */
+.tkAsk {
+  --edge-l: 20px;
+  --edge-r: 20px;
+}
+.tkPart.tkAsk {
+  gap: 12px;
+  padding-bottom: 12px;
+}
+.tkOrder {
+  color: var(--text-strong);
+  font-size: calc(18px * var(--fs));
+  font-weight: 600;
+}
+.tkOrder + .tkTerms2 {
+  margin-top: -8px;
+}
+.tkBecomes {
+  font-weight: 700;
+}
+/* the new price, with a tick either way beside it */
+.tkNew {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: calc(68px * var(--fs));
+  border-radius: 24px;
+  background-color: var(--quiet);
+}
+.tkNewIn {
+  flex: 1;
+  min-width: 0;
+  min-height: 60px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text-strong);
+  text-align: center;
+  font-size: calc(30px * var(--fs));
+  font-weight: 600;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.tkBy {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(76px * var(--fs));
+  min-height: 48px;
+  padding: 0 14px;
+  border: 0;
+  background-color: transparent;
+  color: var(--accent);
+  font-size: calc(16px * var(--fs));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tkBy:disabled {
+  color: var(--faint);
+}
+.tkRow .tkBy {
+  flex: 1;
+  border-radius: 24px;
+  background-color: var(--quiet);
+}
+.tkAsking {
+  min-height: 64px;
+}

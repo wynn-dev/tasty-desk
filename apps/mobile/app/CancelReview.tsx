@@ -11,16 +11,14 @@ import { intents, outcomeOf, unknownCancels } from '../lib/intents'
 import { sheetRoom } from '../lib/layout'
 import { cancelPhase, reviewCancel, sendCancel, type CancelTarget } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
-import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
-import { pt } from '../lib/textScale'
 import { cancelHeadline, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
-import { EnvTag } from './bits'
 import { IntentNotice } from './IntentNotice'
-import { IntentOutcome, IntentReview, SendButton } from './IntentView'
+import { IntentOutcome, SendButton, Summary } from './IntentView'
 import { windowShape } from './reserve'
-import { SheetBody, SheetTitle } from './SheetBody'
+import { SheetBody } from './SheetBody'
+import { Alert, SheetHead } from './TicketParts'
 import { SaysOutcome } from './visible'
 
 export function CancelReview({ target }: { target: CancelTarget }) {
@@ -52,35 +50,44 @@ export function CancelReview({ target }: { target: CancelTarget }) {
     <UI.Sheet.Root open onOpenChange={(v) => !v && closeOrderSheet()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody testID="cancel-review" style={{ padding: 16, gap: 12, maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
+          <SheetBody testID="cancel-review" style={{ maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
             <SaysOutcome />
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <SheetTitle>{target.after ? 'Cancel again' : target.complexOrderId ? 'Cancel bracket' : 'Cancel order'}</SheetTitle>
-              <EnvTag env={canSend(phase) || sending ? phase.intent.env : c.status?.env} />
-              <span className="grow" />
-              <span className="muted" style={{ fontSize: pt(12) }}>
-                account {tail(target.accountNumber)}
-              </span>
-            </div>
-            {phase.kind === 'reviewing' ? <span className="muted">Asking the server what is open…</span> : null}
-            {canSend(phase) || sending ? <IntentReview intent={phase.intent} /> : null}
-            {phase.kind === 'failed' ? phase.messages.map((m, n) => <span key={n} className="down">{plainWords(m)}</span>) : null}
-            {'note' in phase && phase.note ? <span className="accent" data-testid="cancel-note">{plainWords(phase.note)}</span> : null}
-            {sent && !unknown.includes(sent) ? <IntentOutcome intent={sent} testID="cancel-outcome" /> : null}
-            {unknown.map((i) => (
-              <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} />
-            ))}
-            {gate.modifyReason ? <span className="bannerWarn">{gate.modifyReason}</span> : null}
-            {canSend(phase) || sending ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendCancel()} testID="cancel-send" text={cancelHeadline(phase.intent)} /> : null}
-            <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="cancel-close">
-                {canSend(phase) || sending ? 'Do not cancel' : 'Close'}
-              </button>
-              {over ? (
-                <button type="button" className="btn btnPrimary" style={{ flex: 1, minHeight: 48 }} disabled={!gate.canModify} onClick={() => void reviewCancel(target)} data-testid="cancel-review-again">
-                  Review again
-                </button>
+            <SheetHead title={target.after ? 'Cancel again' : target.complexOrderId ? 'Cancel bracket' : 'Cancel order'} env={canSend(phase) || sending ? phase.intent.env : c.status?.env} account={target.accountNumber} />
+            <div className="tkPart tkAsk">
+              {phase.kind === 'reviewing' ? (
+                <div className="tkRow tkAsking">
+                  <UI.Spinner size="regular" />
+                  <span className="tkNote">Asking the server what is open</span>
+                </div>
               ) : null}
+              {canSend(phase) || sending ? (
+                <>
+                  <div data-testid="review-summary">
+                    <Summary intent={phase.intent} />
+                  </div>
+                  {phase.intent.warnings.map((w, n) => (
+                    <Alert key={n} text={w.message} />
+                  ))}
+                </>
+              ) : null}
+              {phase.kind === 'failed' ? phase.messages.map((m, n) => <span key={n} className="tkSaid down">{plainWords(m)}</span>) : null}
+              {'note' in phase && phase.note ? <Alert text={phase.note} testID="cancel-note" /> : null}
+              {sent && !unknown.includes(sent) ? <IntentOutcome intent={sent} testID="cancel-outcome" /> : null}
+              {unknown.map((i) => (
+                <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} />
+              ))}
+              {gate.modifyReason ? <span className="tkWhy">{gate.modifyReason}</span> : null}
+              {canSend(phase) || sending ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendCancel()} testID="cancel-send" text={cancelHeadline(phase.intent)} /> : null}
+              <div className="tkRow">
+                <button type="button" className="tkMain tkPlain" disabled={sending} onClick={closeOrderSheet} data-testid="cancel-close">
+                  {canSend(phase) || sending ? 'Do not cancel' : 'Close'}
+                </button>
+                {over ? (
+                  <button type="button" className="tkMain" disabled={!gate.canModify} onClick={() => void reviewCancel(target)} data-testid="cancel-review-again">
+                    Review again
+                  </button>
+                ) : null}
+              </div>
             </div>
           </SheetBody>
         </UI.Sheet.Popup>

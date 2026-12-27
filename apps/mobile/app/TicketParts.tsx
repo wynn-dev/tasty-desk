@@ -1,8 +1,11 @@
 // What the ticket, a review, a change and a cancel are laid out with.
 import type { OrderIntent } from '@tasty-desk/core/types'
+import * as UI from 'one/ui'
 import type { ReactNode } from 'react'
 import { money } from '../lib/format'
-import { plainWords } from '../lib/ticket'
+import { tail } from '../lib/orderFlow'
+import { plainWords, type ShownEnv } from '../lib/ticket'
+import { EnvTag } from './bits'
 import { Glyph } from './Glyph'
 
 export function Row({ k, v, cls = '', testID }: { k: string; v: ReactNode; cls?: string; testID?: string }) {
@@ -46,5 +49,20 @@ export function Why({ text }: { text: string }) {
     <span className="tkWhy" data-testid="trade-disabled-reason">
       {text}
     </span>
+  )
+}
+
+/** The head of a sheet that changes or cancels an order. */
+export function SheetHead({ title, env, account, children }: { title: string; env: ShownEnv; account?: string; children?: ReactNode }) {
+  return (
+    <div className="tkAsk tkHead">
+      <UI.Sheet.Title style={{ margin: 0, padding: 0 }}>
+        <span className="tkTitle">{title}</span>
+      </UI.Sheet.Title>
+      <EnvTag env={env} />
+      <span className="grow" />
+      {account ? <span className="tkNote">{`Account ${tail(account)}`}</span> : null}
+      {children}
+    </div>
   )
 }

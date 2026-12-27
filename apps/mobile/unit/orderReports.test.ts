@@ -19,7 +19,7 @@ const permissions = vi.hoisted(() => ({ now: ['modify'], readOnly: false }))
 vi.mock('one', () => ({ One: {} }))
 vi.mock('one/ios', () => ({ iOS: { ContentUnavailableView: () => null, Gauge: () => null, Picker: () => null, Text: () => null } }))
 vi.mock('one/ui', () => ({
-  Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' },
+  Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' },
   Scroll: ({ children }: { children: ReactNode }) => children,
   Swipeable: { Root: 'section', Actions: ({ children }: { children: ReactNode }) => createElement('aside', {}, children), Action: ({ children }: { children: string }) => createElement('button', {}, children) }
 }))
@@ -33,7 +33,7 @@ vi.mock('../lib/orders', () => ({ bracketMates: () => [], ticketPhase: { get: ()
 vi.mock('../lib/openContract', () => ({}))
 vi.mock('../lib/quotes', () => ({ useQuoteBook: () => ({ quote: () => undefined, fresh: () => false }), useQuote: () => undefined, useFresh: () => false, quoteTick: {}, freshTick: {} }))
 vi.mock('../lib/subs', () => ({ useTicks: () => undefined, useQuoteSubs: () => {} }))
-vi.mock('../app/SheetBody', () => ({ SheetBody: ({ children }: { children: ReactNode }) => children, SheetTitle: 'h2' }))
+vi.mock('../app/SheetBody', () => ({ SheetBody: ({ children }: { children: ReactNode }) => children }))
 vi.mock('../app/visible', async () => ({ ScreenShown: (await import('react')).createContext(true), SaysOutcome: () => null, useVisible: () => true }))
 vi.mock('../app/PriceBox', () => ({ PriceBox: () => null }))
 vi.mock('../app/reserve', () => ({ windowShape: { get: () => null } }))

@@ -32,8 +32,9 @@ it('sets, moves and removes an alert on the server, and says once what was reach
     await expect(setAlert(SPY, a.from.price * 0)).rejects.toThrow('That is not a price.')
     await removeAlerts([a.id])
     await poll(() => alerts.get()).toEqual([])
-    // the simulator's next trades cross one of these, whichever way they go
-    const near = await Promise.all([0.01, -0.01].map((d) => setAlert(SPY, Number((a.from.price + d).toFixed(2)))))
+    // the simulator's next trades cross some of these, whichever way they go; one it stands at by now is refused
+    const tried = await Promise.allSettled([0.3, 0.1, 0.02, -0.02, -0.1, -0.3].map((d) => setAlert(SPY, Number((a.from.price + d).toFixed(2)))))
+    const near = tried.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
     await poll(() => reachedAlerts.get().length).toBeGreaterThan(0)
     await removeAlerts(alerts.get().filter((x) => !x.reached).map((x) => x.id))
     await poll(() => alerts.get().length > 0 && alerts.get().every((x) => x.reached)).toBe(true)

@@ -390,3 +390,52 @@ it('while an order is being sent, nothing says that it was not', async () => {
   await wait(3000)
   expect(heading()).toBe('Being sent · outcome not known yet')
 })
+
+it('a request cannot be answered offline, only rejected in read-only, and waits again on return', async () => {
+  const { conn } = await import('../lib/conn')
+  const original = conn.get()
+  try {
+    await show(createElement(ApprovalSheet))
+    await act(async () => approvals.set([ask('a')]))
+    await wait(1100)
+    await act(async () => conn.set({ ...original, state: 'idle' }))
+    await wait(1100)
+    await tap('approval-approve')
+    await tap('approval-reject')
+    expect(did.answered).toEqual([])
+    await act(async () => conn.set({ ...original, status: { ...original.status!, readOnly: true } }))
+    await wait(1100)
+    expect(under('approval-reject').props.disabled).toBe(false)
+    await tap('approval-approve')
+    await act(async () => conn.set(original))
+    await wait(300)
+    await tap('approval-approve')
+    expect(did.answered).toEqual([])
+    await wait(1000)
+    await tap('approval-approve')
+    expect(did.answered).toEqual(['a approved'])
+  } finally {
+    await act(async () => conn.set(original))
+  }
+})
+
+it('turning the phone resets both the approval button and swipe wait', async () => {
+  const { windowShape } = await import('../app/reserve')
+  const { DUO_POSES } = await import('../lib/testing')
+  try {
+    await act(async () => windowShape.set(DUO_POSES.closed))
+    await show(createElement(ApprovalSheet))
+    await act(async () => approvals.set([ask('a')]))
+    await wait(1100)
+    await act(async () => windowShape.set(DUO_POSES.closedLeft))
+    await wait(300)
+    expect(screen!.root.findAll((x) => !!x.props.nativeSheet)[0].props.nativeSheet.interactiveDismissDisabled).toBe(true)
+    await tap('approval-approve')
+    expect(did.answered).toEqual([])
+    await wait(1000)
+    await tap('approval-approve')
+    expect(did.answered).toEqual(['a approved'])
+  } finally {
+    await act(async () => windowShape.set(null))
+  }
+})

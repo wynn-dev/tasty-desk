@@ -26,6 +26,7 @@ import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
 import { Warnings } from './IntentView'
 import { SheetBody, SheetTitle } from './SheetBody'
+import { windowShape } from './reserve'
 import { useVisible } from './visible'
 
 export function LockCover() {
@@ -68,7 +69,11 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [])
-  const cannot = useStore(conn, tradeKeyReason)
+  const connection = useStore(conn)
+  const cannot = tradeKeyReason(connection)
+  const offline = connection.state !== 'ready'
+  const readOnly = connection.status?.readOnly
+  const shape = useStore(windowShape)
   // The request does not carry the review's warnings; the stored intent does.
   // Nothing is approved before they are on screen.
   const known = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
@@ -79,7 +84,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     if (missing) approvalReview(a.intentId!).then(setLoaded, (e: Error) => setError(`Its warnings could not be loaded, so it cannot be approved here: ${e.message}`))
   }, [missing, a.intentId])
   const left = Math.max(0, Math.round((a.expiresAt - now) / 1000))
-  const noApprove = missing || left === 0 || !!cannot
+  const noApprove = missing || left === 0 || !!cannot || offline || readOnly
   const respond = async (approved: boolean) => {
     if (answering.current) return
     answering.current = true
@@ -95,10 +100,11 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
       answering.current = false
     }
   }
-  // All that is answered here.
-  const terms = [a.id, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
+  // A turn or fold starts a new second for both a tap and a swipe.
+  const layout = shape && [shape.width, shape.height, shape.hinge?.status, shape.segments.length].join('/')
+  const terms = [layout, a.id, a.accountNumber, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
   // a tap beside it, or a swipe, rejects: that too takes a request that was seen
-  const { rule: dismiss, ready } = usePress(terms, useVisible(sheet) && !busy)
+  const { rule: dismiss, ready } = usePress(terms, useVisible(sheet) && !busy && !offline)
   const dismissed = async () => {
     const at = performance.now()
     // it ends here, but counts from when the finger went down; not known: it does not count
@@ -110,7 +116,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   // this to the native sheet, but its type does not list it.
   const hold = { interactiveDismissDisabled: !ready } as object
   return (
-    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void dismissed())}>
+    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && !offline && (cannot ? setAside(a.id) : void dismissed())}>
       <UI.Sheet.Viewport nativeSheet={hold}>
         <UI.Sheet.Popup>
           <SheetBody sheet={sheet} testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
@@ -125,6 +131,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
                 {left}s
               </span>
             </div>
+            {offline || readOnly ? <span className="accent">{offline ? 'Offline' : 'Read only'}</span> : null}
             {cannot ? <CannotApprove id={a.id} why={cannot} /> : null}
             <span className="strong" style={{ fontSize: pt(17) }}>
               {plainWords(a.title)}
@@ -140,7 +147,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{plainWords(error)}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <ActButton terms={terms} className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onAct={() => void respond(false)} data-testid="approval-reject">
+              <ActButton terms={terms} className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy || offline} onAct={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </ActButton>
               <ActButton terms={terms} className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onAct={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">

@@ -5,7 +5,7 @@
 import { easternDateOf, type ExpirationView } from '@tasty-desk/core/options'
 import * as UI from 'one/ui'
 import { memo, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
-import { expirationLine, moveText, stripFirst, stripFit, twinName } from '../../lib/chain'
+import { chipWords, expirationLine, moveText, stripFirst, stripFit, twinName } from '../../lib/chain'
 import { ivPct } from '../../lib/format'
 import { haptic } from '../../lib/haptics'
 import { dateWords } from '../../lib/legWords'
@@ -68,6 +68,7 @@ function Chips({ views, selected, width, onSelect }: StripProps) {
       {more(-1)}
       <UI.Scroll
         axis="x"
+        showsHorizontalScrollIndicator={false}
         ref={scroller}
         style={{ flex: 'none', width: count * cell, height: high }}
         snapOffsets={Array.from({ length: last + 1 }, (_, i) => i * cell)}
@@ -86,6 +87,7 @@ function Chips({ views, selected, width, onSelect }: StripProps) {
 
 function Chip({ v, width, today, twin, on, onSelect }: { v: ExpirationView; width: number; today: string; twin?: string; on: boolean; onSelect: (key: string) => void }) {
   const date = dateWords(v.date, today)
+  const [day, line] = chipWords(v, date)
   const events = [v.earnings && 'earnings', v.dividend && 'ex-dividend'].filter(Boolean).join(' and ')
   const pick = () => {
     if (!on) haptic.select()
@@ -104,12 +106,12 @@ function Chip({ v, width, today, twin, on, onSelect }: { v: ExpirationView; widt
           onClick={pick}
         >
           <span className="row" style={{ gap: 4 }}>
-            <span className="expDate">{date}</span>
+            <span className="expDate">{day}</span>
             {twin ? <span className="expTwin">{twin}</span> : null}
             {v.earnings ? <span className="expMark">E</span> : null}
             {v.dividend ? <span className="expMark">D</span> : null}
           </span>
-          <span className="expLine">{expirationLine(v)}</span>
+          <span className="expLine">{line}</span>
         </button>
       </UI.ContextMenu.Trigger>
       <UI.ContextMenu.Popup>
@@ -149,8 +151,11 @@ function ExpirationMenu({ views, selected, onSelect }: StripProps) {
   return (
     <div className="row bar" style={{ flex: 'none', height: Math.round(46 * k), padding: `0 ${PAD}px` }}>
       <UI.Menu.Root>
-        <UI.Menu.Trigger className="exp expOn" aria-label={`Expiration ${v ? words(v) : ''}`} data-testid="chain-expiration">
-          <span className="expDate">{v ? words(v) : 'Expiration'}</span>
+        <UI.Menu.Trigger className="exp expOn" style={{ padding: '0 10px' }} aria-label={`Expiration ${v ? words(v) : ''}`} data-testid="chain-expiration">
+          <span className="row" style={{ gap: 4 }}>
+            <span className="expDate">{v ? words(v) : 'Expiration'}</span>
+            <Sign name="chevron.up.chevron.down" size={11} tone="accent" />
+          </span>
           {v ? <span className="expLine">{expirationLine(v)}</span> : null}
         </UI.Menu.Trigger>
         <UI.Menu.Popup>

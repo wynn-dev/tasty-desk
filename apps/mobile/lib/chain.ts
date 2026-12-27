@@ -407,8 +407,20 @@ export function twinName(v: ExpirationView, all: readonly ExpirationView[]): str
   return differ('root') ? v.root : differ('settlement') ? v.settlement : [v.root, v.settlement].filter(Boolean).join(' ')
 }
 
+/**
+ * What stands in the strip for an expiration: the date, and under it the days and
+ * the move. So far out that the date needs its year, the year stands for the
+ * days, and with three figures of days the move has no decimals: one wide date
+ * would take the room of another from every row.
+ */
+export function chipWords(v: ExpirationView, date: string): [date: string, line: string] {
+  const [day, year] = date.split(', ')
+  const move = v.move === undefined ? undefined : v.dte >= 100 && v.move >= 10 ? `±${v.move.toFixed(0)}` : moveShort(v.move)
+  return [day!, [year ?? `${v.dte}d`, move].filter(Boolean).join(' ')]
+}
+
 /** Points of a date's own padding, both sides, and the least at each end of the strip, where a sign says there are more. */
-const DATE = { pad: 16, end: 20 }
+const DATE = { pad: 6, end: 16 }
 
 /**
  * The strip of dates `width` points wide: as many as stand in it whole, all as
@@ -419,9 +431,10 @@ export function stripFit(views: readonly ExpirationView[], width: number, text: 
   const need = views.reduce((most, v) => {
     const twin = twinName(v, views)
     const marks = [v.earnings, v.dividend].filter(Boolean).length
-    const date = ems(words(v.date)) * 15 + (twin ? 4 + ems(twin) * 11 : 0) + marks * 18
+    const [day, under] = chipWords(v, words(v.date))
+    const date = ems(day) * 15 + (twin ? 4 + ems(twin) * 11 : 0) + marks * 18
     // room for a move that is not known yet, or gets a figure longer: no price moves the dates
-    const line = Math.max(ems(expirationLine(v)), ems(`${v.dte}d ±00.0`)) * 12
+    const line = Math.max(ems(under), ems(chipWords({ ...v, move: v.dte < 100 ? 88.8 : 888 }, words(v.date))[1])) * 12
     return Math.max(most, date, line)
   }, 0)
   const room = Math.max(0, width - 2 * DATE.end)

@@ -8,6 +8,7 @@ import {
   CHAIN_ROW,
   chainText,
   chainWindow,
+  chipWords,
   chosenColumns,
   count,
   expirationLine,
@@ -326,19 +327,28 @@ describe('the strip of dates', () => {
   const words = () => 'Dec 24'
 
   it.each([
-    ['18 Pro', 402],
-    ['folded Duo', 382],
-    ['open Duo', 520],
-    ['narrowest pane', 330]
-  ])('shows whole dates only, %s', (_, width) => {
+    ['18 Pro', 402, 5, 4],
+    ['folded Duo', 382, 5, 3],
+    ['open Duo', 520, 6, 5],
+    ['narrowest pane', 330, 4, 3]
+  ])('shows whole dates only, %s', (_, width, usual, large) => {
     for (const text of [1, 1.3]) {
       const { count, cell, ends } = stripFit(views, width, text, words)
-      expect(count).toBeGreaterThan(1)
+      expect(count).toBeGreaterThanOrEqual(text > 1 ? large : usual)
       expect(count * cell + 2 * ends).toBeCloseTo(width)
-      expect(ends).toBeGreaterThanOrEqual(20)
+      expect(ends).toBeGreaterThanOrEqual(16)
       // the widest there is stands in one
-      expect(cell).toBeGreaterThan(ems('351d ±20.0') * 12 * text)
+      expect(cell).toBeGreaterThan(ems('351d ±120') * 12 * text)
     }
+  })
+
+  it('says the year of a date far out in place of its days, so that no date is wider than the others', () => {
+    const v = { ...views[0], date: '2028-01-21', dte: 390, move: 101.6 } as View
+    expect(chipWords(v, 'Jan 21, 2028')).toEqual(['Jan 21', '2028 ±102'])
+    expect(chipWords({ ...v, dte: 120, move: 55.4 }, 'Apr 16')).toEqual(['Apr 16', '120d ±55'])
+    expect(chipWords({ ...v, dte: 120, move: 4.25 }, 'Apr 16')).toEqual(['Apr 16', '120d ±4.3'])
+    expect(chipWords({ ...v, dte: 8, move: 15.4 }, 'Jan 4')).toEqual(['Jan 4', '8d ±15.4'])
+    expect(stripFit([...views, v], 402, 1, (d) => (d === v.date ? 'Jan 21, 2028' : 'Dec 24')).count).toBe(5)
   })
 
   it('is as wide before the expected moves are known and as they change', () => {

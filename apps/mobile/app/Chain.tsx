@@ -28,7 +28,8 @@ import type { TicketDraft } from '../lib/ticket'
 import { volExpiration } from '../lib/vol'
 import { Empty } from './bits'
 import { ChainGrid, useChainMarks, type PriceAway } from './chain/Grid'
-import { OptionsHeader, OptionsTitle, riskShown, shownColumns, TITLE } from './chain/Header'
+import { OptionsHeader, OptionsTitle, shownColumns, TITLE } from './chain/Header'
+import { riskShown } from './chain/Strategies'
 import { LegsBar } from './chain/LegsBar'
 import { Nothing } from './chain/Nothing'
 import { OptionStats } from './chain/Stats'
@@ -106,7 +107,7 @@ export function Chain({ testID = 'chain' }: { testID?: string }) {
       <OptionsHeader und={und} chain={chain ?? undefined} exp={exp} />
       {rail && width > 0 ? (
         <div style={{ paddingLeft: 16, flex: 'none' }}>
-          <OptionsTitle inst={und} room={width - 28} />
+          <OptionsTitle inst={und} room={width - 28} strategies={{ und, chain: chain ?? undefined, exp }} />
         </div>
       ) : null}
       {width <= 0 ? null : chain && exp ? (

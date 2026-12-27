@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, refixture, shows, until } from './support/app'
+import { exists, fixture, refixture, until } from './support/app'
 import { start } from './support/server'
 
 test(
@@ -18,11 +18,12 @@ test(
     expect(await exists(app, 'day-pl-stale')()).toBe(true)
 
     await refixture(app, { tab: 'orders' })
-    await until(app, exists(app, 'done-101'), 'filled orders')
-    expect(await shows(app, 'Buy open 10 AMD')()).toBe(true)
-    expect(await shows(app, '–')()).toBe(true)
-    expect(await shows(app, '0.00')()).toBe(false)
-    expect(await shows(app, '690.00')()).toBe(true)
+    await until(app, exists(app, 'done-row-101'), 'filled orders')
+    const missing = await text('done-row-101')
+    expect(missing.includes('Buy open 10 AMD')).toBe(true)
+    expect(missing.endsWith('–')).toBe(true)
+    expect(missing.includes('0.00')).toBe(false)
+    expect((await text('done-row-102')).endsWith('690.00')).toBe(true)
   },
   { targets: ['ios'] }
 )

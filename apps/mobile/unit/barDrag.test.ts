@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { along, barDrag } from '../lib/barDrag'
+
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => void vi.useRealTimers())
 
 const bar = () => {
   const to = { claim: vi.fn(), step: vi.fn(), pull: vi.fn(), done: vi.fn() }
@@ -7,14 +10,32 @@ const bar = () => {
 }
 
 describe('a finger on the bar', () => {
-  it('goes one symbol on with a short swipe left, and through the list as it keeps sliding', () => {
+  it.each([70, 100, 220])('goes one symbol on with a flick of %i points', (far) => {
     const { to, drag } = bar()
     drag.down(120, 20)
-    for (let x = 119; x >= 20; x--) drag.moved(x, 21)
-    expect(to.claim).toHaveBeenCalledTimes(1)
-    expect(to.step.mock.calls.map((c) => c[0])).toEqual([1, 2, 3])
+    for (let d = 0; d <= far; d += 10) drag.moved(120 - d, 21)
     drag.up(true)
+    expect(to.claim).toHaveBeenCalledTimes(1)
+    expect(to.step.mock.calls).toEqual([[1]])
     expect(to.done).toHaveBeenCalledWith(true)
+  })
+  it('stays at one while a slow finger goes no further than a flick', () => {
+    const { to, drag } = bar()
+    drag.down(120, 20)
+    for (let d = 0; d <= 100; d++) {
+      vi.advanceTimersByTime(20)
+      drag.moved(120 - d, 21)
+    }
+    expect(to.step.mock.calls).toEqual([[1]])
+  })
+  it('runs through the list while the finger keeps sliding', () => {
+    const { to, drag } = bar()
+    drag.down(120, 20)
+    for (let d = 0; d <= 200; d++) {
+      vi.advanceTimersByTime(5)
+      drag.moved(120 - d, 21)
+    }
+    expect(to.step.mock.calls.map((c) => c[0])).toEqual([1, 2, 3, 4])
   })
   it('goes back with a swipe right, and to where it began when the finger returns', () => {
     const { to, drag } = bar()

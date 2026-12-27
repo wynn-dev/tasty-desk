@@ -5,8 +5,10 @@
 
 /** Points before a finger is dragging. */
 const START = 12
-/** Points for each symbol after the first. */
-const STEP = 36
+/** A flick is one symbol, however hard. A finger still sliding after this long, and this far, runs through the list. */
+const FLICK = { ms: 350, points: 100 }
+/** Points for each symbol from there. */
+const STEP = 40
 /** Points up before it counts as a pull. */
 const PULL = 28
 
@@ -25,6 +27,7 @@ export function barDrag(until: () => number, to: BarDragTo) {
   let doing: 'waiting' | 'step' | null = null
   let from = { x: 0, y: 0 }
   let last = 0
+  let began = 0
   return {
     down(x: number, y: number) {
       from = { x, y }
@@ -36,6 +39,7 @@ export function barDrag(until: () => number, to: BarDragTo) {
       if (doing === 'waiting' && Math.hypot(dx, dy) >= START) {
         if (Math.abs(dx) > Math.abs(dy)) {
           doing = 'step'
+          began = Date.now()
           to.claim()
         } else if (dy > 0) doing = null
         else if (-dy >= PULL) {
@@ -45,7 +49,8 @@ export function barDrag(until: () => number, to: BarDragTo) {
         }
       }
       if (doing !== 'step') return
-      const n = Math.abs(dx) < START ? 0 : (dx < 0 ? 1 : -1) * (1 + Math.floor((Math.abs(dx) - START) / STEP))
+      const run = Date.now() - began < FLICK.ms ? 0 : Math.max(0, Math.ceil((Math.abs(dx) - FLICK.points) / STEP))
+      const n = Math.abs(dx) < START ? 0 : (dx < 0 ? 1 : -1) * (1 + run)
       if (n !== last) to.step((last = n))
     },
     up(kept: boolean) {

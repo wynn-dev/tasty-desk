@@ -18,7 +18,7 @@ const { act, create } = createRequire(new URL('../../desktop/package.json', impo
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true })
 
 const SENT = vi.hoisted(() => [{ id: 'i1', serverId: 'home', env: 'production', deviceId: 'dev_1', sentAt: 1_800_000_000_000 }])
-vi.mock('one', () => ({ One: { AppState: { current: () => 'active' } }, useWindowSize: () => ({ width: 0, height: 0 }), useSystemScheme: () => 'dark' }))
+vi.mock('one', () => ({ One: { AppState: { current: () => 'active', subscribe: () => () => {} } }, useWindowSize: () => ({ width: 0, height: 0 }), useSystemScheme: () => 'dark' }))
 vi.mock('one/ui', () => ({ Glass: 'aside', Drawing: {} }))
 vi.mock('one/ios', () => ({ iOS: { Image: 'i' } }))
 vi.mock('one/gestures', () => ({ Gestures: 'div', useGesture: () => ({}) }))

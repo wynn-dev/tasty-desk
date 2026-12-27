@@ -166,8 +166,12 @@ async function confirm(operation: Operation, answer: Partial<OrderIntent>, durin
 }
 /** The ticket, or the sheet of a change or a cancel, is in front of its owner for `ms`. */
 async function see(operation: Operation, ms = 1000) {
-  // one that went as asked closes its sheet, and its order shows the rest
-  if (operation === 'replace' && app.changePhase.get().kind === 'sent') app.closeAnswered()
+  // one that went as asked closes its sheet, and a notice says what was done
+  const p = app.changePhase.get()
+  if (operation === 'replace' && p.kind === 'sent' && p.intent.outcome === 'accepted') {
+    app.closeAnswered()
+    app.answerLeaves(p.intent, { orders: [], intents: app.intents.get() })
+  }
   const away = operation === 'place' ? app.showInTicket(app.ticketPhase.get()) : app.showInSheet()
   await vi.advanceTimersByTimeAsync(ms)
   away()

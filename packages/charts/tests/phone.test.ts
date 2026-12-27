@@ -122,6 +122,21 @@ describe('the phone look', () => {
     expect(paint().left).toContain('50 short')
   })
 
+  it('puts such a tag below the buttons beside the legend where they reach further down', () => {
+    // the iPhone 18 Pro in full screen
+    const { chart, p, paint } = phone({ insets: { top: 58, right: 0, bottom: 0, left: 0 } })
+    chart.resize(402, 874)
+    chart.setPositions([{ id: 'p', price: chart.mainScale.fromY(-40), quantity: -50, words: () => '50 short' }])
+    const tag = () => {
+      paint()
+      const op = p.overlay.ops.find((o) => o.op === 'text' && o.text === '50 short ↑')!
+      return 'y' in op ? op.y : 0
+    }
+    expect(tag()).toBeLessThan(116)
+    chart.setLegendRoom(124, 116)
+    expect(tag()).toBeGreaterThan(116)
+  })
+
   it('takes the legend away while a line in hand is where it stands', () => {
     const { chart, paint, at } = phone()
     chart.setOrders([stop(at(-0.5))])
@@ -359,7 +374,7 @@ describe('the phone look', () => {
   })
 
   it('puts the handle beside the words where they stand in the middle', () => {
-    const place = { left: 0, width: 466, plotW: 382, axisW: 50, top: 14, bottom: 570, ground: '#000' }
+    const place = { left: 0, width: 466, plotW: 382, axisW: 50, top: 14, tagsFrom: 0, bottom: 570, ground: '#000' }
     const line = { id: 's', kind: 'order' as const, y: 300, text: 'A tag as wide as half of the plot', price: '1', color: 'c', fill: 'c', ink: 'i', dash: [], active: true, handle: true }
     const boxes = paintLines(new RecordingPainter(3), place, [line, { ...line, id: 't', y: 306, text: 'Next', active: false, handle: false }], 1)
     const handle = boxes.find((b) => b.kind === 'handle')!

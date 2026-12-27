@@ -155,8 +155,9 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
 
   useEffect(() => engine.setTheme(chartTheme(dark, online)), [engine, dark, online])
   useEffect(() => engine.setInsets(clear), [engine, clear])
-  const room = legendRoom(clear.top, useHeaderHeight(), full || rail)
-  useEffect(() => engine.setLegendRoom(room), [engine, room])
+  const header = useHeaderHeight()
+  const room = legendRoom(clear.top, header, rail)
+  useEffect(() => engine.setLegendRoom(room, room && header), [engine, room, header])
   // the bar would shine through it, as through the bar's own sheets
   const open = shown && !!sheet
   useEffect(() => {

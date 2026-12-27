@@ -263,6 +263,7 @@ export class ChartEngine {
   private zones: readonly PriceZone[] = []
   private levels: readonly PriceLevel[] = []
   private legendRoom = 0
+  private legendFoot = 0
 
   // options
   theme: ChartTheme
@@ -1192,7 +1193,7 @@ export class ChartEngine {
               if (t < a) a = t
               if (t > b) b = t
             }
-            sc.marginTop = Math.min(0.3, PHONE.headroom / pane.height)
+            sc.marginTop = Math.min(0.3, (this.tagsFrom() + 4 - this.mainPane.top) / pane.height)
             sc.marginBottom = Math.min(0.3, PHONE.footroom / pane.height)
           } else sc.marginBottom = this.showVolume && !this.opts.volumeOverlay ? 0.2 : 0.08
           const { min, max } = sc
@@ -1311,11 +1312,12 @@ export class ChartEngine {
     this.invalidate(LAYER_OVERLAY)
   }
 
-  /** Phone look: this much of the right edge is under buttons at the legend's height: the legend wraps before them. */
-  setLegendRoom(room: number): void {
-    if (this.legendRoom === room) return
+  /** Phone look: this much of the right edge is under buttons at the legend's height, down to `foot`: the legend wraps before them, and tags stand below them. */
+  setLegendRoom(room: number, foot = 0): void {
+    if (this.legendRoom === room && this.legendFoot === foot) return
     this.legendRoom = room
-    this.invalidate(LAYER_OVERLAY)
+    this.legendFoot = foot
+    this.invalidate(LAYER_ALL)
   }
 
   /** Phone look: the line in hand, which shows a handle and can be dragged. */
@@ -2080,7 +2082,7 @@ export class ChartEngine {
 
   private phonePlace(): PhonePlace {
     const { top, bottom } = this.mainPane
-    return { left: this.insets.left, plotW: this.plotWidth, axisW: this.axisWidth, width: this.width, top, bottom, ground: this.theme.background }
+    return { left: this.insets.left, plotW: this.plotWidth, axisW: this.axisWidth, width: this.width, top, tagsFrom: this.tagsFrom(), bottom, ground: this.theme.background }
   }
 
   private lastClose(): number | undefined {
@@ -2129,9 +2131,14 @@ export class ChartEngine {
     return lines
   }
 
+  /** Tags of lines out of view stand from here down: below the legend, and below the buttons beside it. */
+  private tagsFrom(): number {
+    return Math.max(this.mainPane.top + PHONE.headroom - 4, this.legendFoot)
+  }
+
   /** From here down no words of the legend are in a line's way. */
   private legendEnd(): number {
-    return this.mainPane.top + (this.legend === 'always' ? LEGEND_FOOT + 8 : 0)
+    return this.legend === 'always' ? this.tagsFrom() : this.mainPane.top
   }
 
   private paintPhonePrices(p: Painter): void {

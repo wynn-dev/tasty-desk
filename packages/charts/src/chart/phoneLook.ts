@@ -46,6 +46,8 @@ export interface PhonePlace {
   axisW: number
   width: number
   top: number
+  /** Nothing of a line stands above it: the legend is there, and buttons. */
+  tagsFrom: number
   bottom: number
   ground: string
 }
@@ -242,7 +244,7 @@ export function paintPrices(p: Painter, g: PhonePlace, lines: readonly PhoneLine
     const own = list.length > EDGE_TAGS ? list.slice(0, EDGE_TAGS - 1) : list
     const more = list.slice(own.length)
     const rows = [...own.map((l) => ({ ids: [l.id], text: l.edge!, color: l.color })), ...(more.length ? [{ ids: more.map((l) => l.id), text: `${more.length} more`, color: more[0]!.color }] : [])]
-    let y = up ? g.top + PHONE.headroom - 4 : g.bottom - 3 - h
+    let y = up ? g.tagsFrom : g.bottom - 3 - h
     for (const r of rows) {
       const text = `${r.text} ${up ? '↑' : '↓'}`
       edges.push({ ...r, text, x: right - Math.ceil(p.measureText(text)) - 2 * PAD, y })
@@ -329,7 +331,7 @@ export function paintMeasure(p: Painter, g: PhonePlace, m: PhoneMeasure, scale: 
   const h = 28 * scale
   const w = widths.reduce((sum, v) => sum + v + 9, 15)
   const x = Math.max(g.left + 8, Math.min(g.plotW - w - 4, (m.a.x + m.b.x - w) / 2))
-  const y = g.top + LEGEND_ROWS * LEGEND_ROW + 6
+  const y = g.tagsFrom
   roundRect(p, x, y, w, h, h / 2)
   p.setFillColor(m.panel)
   p.fill()

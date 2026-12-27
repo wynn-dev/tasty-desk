@@ -6,13 +6,13 @@ import { useSpot } from '../../lib/analytics'
 import { chains } from '../../lib/chains'
 import { conn } from '../../lib/conn'
 import { connWords } from '../../lib/connWords'
-import { money, pnl, px } from '../../lib/format'
 import { ems } from '../../lib/gridFit'
 import { haptic } from '../../lib/haptics'
 import { legWords, lineSize, priceWords } from '../../lib/legWords'
 import { openLegs } from '../../lib/orderEntry'
 import { riskCurve, riskMarketOf } from '../../lib/options'
 import { chanceOf, chanceStrikes, expirationOf, riskInputOf, thetaOf, zonesOf } from '../../lib/risk'
+import { figuresIn, oddsFigures, riskFigures } from '../../lib/riskFigures'
 import { getQuote, isFresh } from '../../lib/quotes'
 import { aside, undoNewOrder, waiting } from '../../lib/staging'
 import { ticket, ui } from '../../lib/state'
@@ -97,7 +97,7 @@ export function LegsBar() {
 
 const fresh = (streamer: string) => (isFresh(streamer) ? getQuote(streamer) : undefined)
 
-/** What the legs can make and lose, how likely they gain, and what a day does to them: as many of the figures as fit. */
+/** What the legs can lose and make, how likely they gain, and what a day does to them: as many of the figures as fit. */
 function Outcome({ draft, room }: { draft: TicketDraft; room: number }) {
   const market = useMemo(() => riskMarketOf(draft.legs, chains.values()), [draft.legs])
   const exp = useMemo(() => expirationOf(draft.legs, chains.values()), [draft.legs])
@@ -109,26 +109,15 @@ function Outcome({ draft, room }: { draft: TicketDraft; room: number }) {
   useQuoteSubs([streamer, ...around.flatMap((s) => [s.callStreamer, s.putStreamer])])
   if (!input || !r || typeof market === 'string') return null
   const chance = exp && spot !== undefined ? chanceOf(zonesOf(input, r.breakevens), exp, spot, fresh) : undefined
-  const limit = (v?: number | null) => (v === null ? 'No limit' : v === undefined ? '–' : money(Math.abs(v), 0))
   const theta = thetaOf(draft, market.multiplier, fresh)
-  const figures: [string, string][] = [
-    ['Most you make', limit(r.maxProfit)],
-    ['Most you lose', limit(r.maxLoss)],
-    ['Breakeven', r.breakevens.map((b) => px(b)).join(' and ') || '–'],
-    ['Chance', chance === undefined ? '–' : `${Math.round(chance * 100)}%`],
-    ['Theta', theta === undefined ? '–' : pnl(theta, 0)]
-  ]
-  let left = room
   return (
     <>
-      {figures
-        .filter(([k, v]) => (left -= Math.max(ems(k) * 12, ems(v.replace(/\d/g, '0')) * 13.5) + 24) >= 0)
-        .map(([k, v]) => (
-          <span key={k} className="barLines">
-            <span className="barKey">{k}</span>
-            <span className="barPrice">{v}</span>
-          </span>
-        ))}
+      {figuresIn(room, [...riskFigures(r), ...oddsFigures(chance, theta)]).map((f) => (
+        <span key={f.name} className="barLines">
+          <span className="barKey">{f.name}</span>
+          <span className="barPrice">{f.value}</span>
+        </span>
+      ))}
     </>
   )
 }

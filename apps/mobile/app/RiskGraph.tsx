@@ -1,11 +1,12 @@
 // What the picked legs make or lose over the price of what they are on: at the
 // first expiration in amber over its green and red ground, today dashed. Under
-// it the most they make, the most they lose and where they break even.
+// it the most they lose, the most they make and where they break even.
 import * as UI from 'one/ui'
 import { useMemo, useRef, type RefObject } from 'react'
-import { money, px } from '../lib/format'
+import { px } from '../lib/format'
 import { riskCurve, type RiskCurve, type RiskMarket } from '../lib/options'
 import { riskInputOf } from '../lib/risk'
+import { riskFigures } from '../lib/riskFigures'
 import { AXIS, graphHeight, PLOT } from '../lib/riskFit'
 import { barText, pt, useTextScale } from '../lib/textScale'
 import type { TicketDraft } from '../lib/ticket'
@@ -15,8 +16,6 @@ import { usePalette } from './theme'
 import type { SkContext } from './grid/CanvasGrid'
 import { box, dashed, label, line, polygon, polyline, textWidth, type Points } from './grid/ink'
 import { ACCENT, type GridPalette } from './grid/textCache'
-
-const limit = (v?: number | null) => (v === null ? 'No limit' : v === undefined ? '–' : money(Math.abs(v), 0))
 
 /** `plot`: its height where there is less room for it (lib/riskFit.ts), 0 for the figures alone. `bare`: without them. `box`: around the graph, for whoever measures it. */
 export function RiskGraph({ draft, spot, market, plot = PLOT, bare, box }: { draft: TicketDraft; spot?: number; market: RiskMarket; plot?: number; bare?: boolean; box?: RefObject<HTMLDivElement | null> }) {
@@ -30,11 +29,6 @@ export function RiskGraph({ draft, spot, market, plot = PLOT, bare, box }: { dra
     return input && riskCurve(input)
   }, [draft, spot, market])
   const h = graphHeight(plot, k)
-  const figures: [string, string, string][] = [
-    ['Most you make', curve ? limit(curve.maxProfit) : '–', 'up'],
-    ['Most you lose', curve ? limit(curve.maxLoss) : '–', 'down'],
-    ['Breakeven', curve?.breakevens.map((b) => px(b)).join(' and ') || '–', '']
-  ]
   return (
     <div className="col bar" style={{ flex: 'none' }} data-testid="risk-graph">
       {plot ? (
@@ -50,7 +44,7 @@ export function RiskGraph({ draft, spot, market, plot = PLOT, bare, box }: { dra
       ) : null}
       {bare ? null : (
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, paddingTop: 6 }}>
-          {figures.map(([name, value, tone]) => (
+          {riskFigures(curve).map(({ name, value, tone }) => (
             <div key={name} className="col" style={{ gap: 1 }}>
               <span className="muted" style={{ fontSize: pt(12) }}>
                 {name}

@@ -17,6 +17,7 @@ import { ensureSparks, sparklines } from '../lib/sparks'
 import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
+import { noCanvas } from '../lib/testing'
 import { useTextScale } from '../lib/textScale'
 import type { ScrollHandle } from './grid/openAt'
 import { ListSheet, ListTitle, listMenu, type ListSheetOf } from './ManageLists'
@@ -141,15 +142,19 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
   const first = bookmark && bookmark.listName === listName ? bookmark.first : ''
   const top = useRef(first)
   const history = useStore(sparklines)
+  const still = useStore(noCanvas)
   useEffect(() => {
-    const load = () => ensureSparks(streamers, streamers.indexOf(bySymbol.get(top.current)?.streamerSymbol ?? ''))
+    if (still) return
+    const load = () => ensureSparks(streamers, items.findIndex(item => item.symbol === top.current))
     load()
     const t = setInterval(load, 10_000)
     return () => clearInterval(t)
-  }, [streamers, online, bySymbol])
+  }, [streamers, online, items, still])
   // One patches native props independently. Keep the 92 historical samples
   // per symbol off the bridge while the live prices change.
-  const histories = useMemo(() => streamers.map(s => history.get(s) ?? { start: 0, line: [], gaps: [] }), [streamers, history])
+  // In the simulator suite, canvas=0 suppresses the sparkline and price
+  // flash so the runner can settle. The live text and native list remain.
+  const histories = useMemo(() => streamers.map(s => (still ? undefined : history.get(s)) ?? { start: 0, line: [], gaps: [] }), [streamers, history, still])
   const book = useQuoteBook()
   const rows = useMemo(() => items.map(({ symbol, streamerSymbol }) => {
     const q = book.quote(streamerSymbol)
@@ -157,11 +162,11 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
     return {
       symbol, label: nameOfSymbol(symbol), name, detail: sub ?? '',
       spread: sub ? '' : `${px(q?.bid)} × ${px(q?.ask)}`,
-      last: q?.last ?? null, base: q?.prevClose ?? null,
+      last: still ? null : q?.last ?? null, base: q?.prevClose ?? null,
       price: px(q?.last), points: signed(dayChange(q)), percent: pct(dayChangePct(q)),
       fresh: online && book.fresh(streamerSymbol), loading: online && !q
     }
-  }), [items, online, book])
+  }), [items, online, book, still])
   return (
     <WatchEditor
       style={{ flex: 1 }}
@@ -176,7 +181,7 @@ export function WatchRows({ items, listName, onSelect, editing = false, onRemove
       first={first}
       onScroll={first => {
         top.current = first
-        ensureSparks(streamers, items.findIndex(item => item.symbol === first))
+        if (!still) ensureSparks(streamers, items.findIndex(item => item.symbol === first))
         if (listName) writeJson('td.listTop', { listName, first })
       }}
       onSelect={symbol => {

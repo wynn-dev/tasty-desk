@@ -6,6 +6,7 @@ import { account, applyAccounts, chooseAccount } from '../lib/data'
 import { putIntents } from '../lib/intents'
 import { signedWords } from '../lib/orderFlow'
 import { answerApproval, approvalReview, cancelPhase, changePhase, editCancel, editTicket, newTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
+import { ticket } from '../lib/state'
 import { emptyDraft } from '../lib/ticket'
 import { canSend, type Sent } from '../lib/ticketMachine'
 import { intentOf } from './intents'
@@ -129,6 +130,30 @@ it('a bracket: the entry and both exits, each with its own price and time in for
   expect(ticketPhase.get()).toMatchObject({ kind: 'reviewed', label: words })
   await send()
   expect(prompts).toEqual([`${words} · account …0001`])
+})
+
+it.each(['refused', 'rejected', 'expired', 'denied'] as const)('an order that was %s can be reviewed again as it stands: a review and a signature of its own', async (outcome) => {
+  prompts.length = 0
+  const request = { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1', 'price-effect': 'Debit', legs: [{ 'instrument-type': 'Equity', symbol: 'JPM', quantity: 1, action: 'Buy to Open' }] }
+  let n = 0
+  call.mockReset().mockImplementation(async (method: string) => (method === 'orders.preview' ? intentOf({ id: `try-${++n}`, request }) : null))
+  editTicket(() => ({ ...emptyDraft(), legs: [{ instrument: { symbol: 'JPM', instrumentType: 'Equity', streamerSymbol: 'JPM' }, side: 'buy', ratio: 1 }], limit: 1 }))
+  const draft = ticket.get()
+  await review()
+  answers.push({ outcome })
+  await send()
+  expect(ticketPhase.get()).toMatchObject({ kind: 'sent', intent: { id: 'try-1', outcome } })
+  expect(ticket.get()).toEqual(draft)
+  // sending again without a review does nothing
+  await send()
+  expect(prompts).toHaveLength(1)
+  await review()
+  expect(ticketPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: 'try-2' } })
+  const asked = call.mock.calls.filter(([m]) => m === 'orders.preview').map(([, p]) => (p as { clientRequestId: string }).clientRequestId)
+  expect(new Set(asked).size).toBe(2)
+  await send()
+  expect(prompts).toHaveLength(2)
+  newTicket()
 })
 
 it.each<[string, Partial<OrderIntent>]>([

@@ -52,13 +52,20 @@ export function auditScreen(shape: LayoutInput): string[] {
     const layer = s.position === 'sticky' ? root + 0.5 : root
     for (const c of kids) walk(c, inner, scrollsX || byX, scrollsY || byY, layer)
   }
-  // the desk and each open sheet
-  Array.from(document.querySelectorAll('.td')).forEach((e, i) => walk(e, screen, false, false, i))
+  // The desk and each open sheet. iOS does not say where a sheet stands: its
+  // content is given beside the window. So it is read within its own edges.
+  const sheets = new Set<number>()
+  Array.from(document.querySelectorAll('.td')).forEach((e, i) => {
+    const sheet = /\bsheetBody\b/.test(String((e as HTMLElement).className ?? ''))
+    if (sheet && e.getAttribute('data-audit') !== 'skip') sheets.add(i)
+    walk(e, sheet ? rectOf(e) : screen, false, false, i)
+  })
   if (!boxes.length) return ['nothing on the screen']
   // the home indicator, as wide as iOS draws it
   const home = shape.insets.bottom ? [{ x: shape.width / 2 - 88, y: shape.height - 15, width: 176, height: 10 }] : []
-  return faults(
-    boxes,
-    [...shape.occlusions, ...home].map((o) => ({ ...o, y: o.y + above }))
-  )
+  const covers = [...shape.occlusions, ...home].map((o) => ({ ...o, y: o.y + above }))
+  // an open sheet of which nothing was read was not checked
+  const unread = [...sheets].filter((i) => !boxes.some((b) => Math.floor(b.root) === i && meet(b, b.clip).height > 0 && meet(b, b.clip).width > 0))
+  const inSheet = (b: Box) => sheets.has(Math.floor(b.root))
+  return [...faults(boxes.filter((b) => !inSheet(b)), covers), ...faults(boxes.filter(inSheet), []), ...unread.map(() => 'nothing read in an open sheet')]
 }

@@ -26,7 +26,18 @@ const result = createStore('idle')
 /** `sheet`: the open one it stands in; none in the app under them. */
 export function FixtureControl({ sheet }: { sheet?: OpenSheet }) {
   const cmd = useStore(command)
+  const run = (what: string) => {
+    result.set('running')
+    // `audit` answers with what cannot be read on the screen now (lib/audit.ts)
+    const done = what === 'audit' ? read(shape) : applyFixture(new URLSearchParams(what)).then(() => `done ${what}`)
+    done.then((r) => result.set(r)).catch((e) => result.set(`error ${(e as Error).message}`))
+  }
   const said = useStore(result)
+  // a command ends in ";" and needs no button: a sheet moves for the keyboard, and a tap on one could miss it
+  const typed = (text: string) => {
+    command.set(text)
+    if (text.endsWith(';')) run(text.slice(0, -1))
+  }
   const here = useStore(openSheets, (open) => uncovered(open, sheet))
   const shape = useWindowShape()
   const watching = useStore(auditing)
@@ -54,22 +65,7 @@ export function FixtureControl({ sheet }: { sheet?: OpenSheet }) {
   if (!here) return null
   return (
     <div data-audit="skip" style={{ position: 'absolute', left: 0, top: sheet ? 60 : 300 }}>
-      <input data-testid="fixture-cmd" aria-label="fixture" value={cmd} onChange={(e) => command.set((e.target as HTMLInputElement).value)} style={{ ...tiny, left: 0, top: 0 }} />
-      <button
-        type="button"
-        data-testid="fixture-apply"
-        style={{ ...tiny, left: 0, top: 20 }}
-        onClick={() => {
-          result.set('running')
-          // `audit` answers with what cannot be read on the screen now (lib/audit.ts)
-          const run = cmd === 'audit' ? read(shape) : applyFixture(new URLSearchParams(cmd)).then(() => `done ${cmd}`)
-          run
-            .then((r) => result.set(r))
-            .catch((e) => result.set(`error ${(e as Error).message}`))
-        }}
-      >
-        apply
-      </button>
+      <input data-testid="fixture-cmd" aria-label="fixture" value={cmd} onChange={(e) => typed((e.target as HTMLInputElement).value)} style={{ ...tiny, left: 0, top: 0 }} />
       <button type="button" data-testid="fixture-result" style={{ ...tiny, left: 0, top: 40 }}>
         {said}
       </button>

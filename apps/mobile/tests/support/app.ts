@@ -6,12 +6,12 @@ import type { Tab } from '../../lib/nav'
 type App = Awaited<ReturnType<typeof open>>
 
 /** Poll `fn` while the app runs (advances the clock between checks). */
-export async function until(app: App, fn: () => Promise<boolean>, what: string, ms = 15_000): Promise<void> {
+export async function until(app: App, fn: () => Promise<boolean>, what: string, ms = 15_000, seen?: () => string): Promise<void> {
   if (process.env.TD_TEST_LOG) console.log(`… ${what}`)
   const t0 = Date.now()
   for (;;) {
     if (await fn().catch(() => false)) return
-    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`)
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}${seen ? `, saw ${seen()}` : ''}`)
     await app.clock.advance(250)
   }
 }
@@ -75,16 +75,19 @@ export async function layoutMode(app: App): Promise<string> {
 /** Apply more fixtures inside the running app (the iOS runner allows one open() per test). */
 export async function refixture(app: App, params: Record<string, string>): Promise<void> {
   const q = new URLSearchParams(params).toString()
-  await app.getByTestId('fixture-cmd').fill(q)
-  await app.getByTestId('fixture-apply').tap()
+  await app.getByTestId('fixture-cmd').fill(`${q};`)
+  let t = 'nothing'
   await until(
     app,
     async () => {
-      const t = await app.getByTestId('fixture-result').text()
+      t = 'no control'
+      t = await app.getByTestId('fixture-result').text()
       if (t.startsWith('error')) throw new Error(t)
       return t === `done ${q}`
     },
-    `refixture ${q}`
+    `refixture ${q}`,
+    15_000,
+    () => t
   )
   await app.clock.advance(500)
 }

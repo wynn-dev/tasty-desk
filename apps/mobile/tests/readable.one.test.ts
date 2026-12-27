@@ -15,10 +15,8 @@ async function audit(app: App): Promise<string> {
   let found = ''
   for (let i = 0; i < 3; i++) {
     await app.clock.advance(500)
-    await app.getByTestId('fixture-cmd').fill('audit')
-    await app.getByTestId('fixture-apply').tap()
-    await until(app, async () => (await app.getByTestId('fixture-result').text()) !== 'running', 'audit')
-    found = await app.getByTestId('fixture-result').text()
+    await app.getByTestId('fixture-cmd').fill('audit;')
+    await until(app, async () => !/^(running|done)/.test((found = await app.getByTestId('fixture-result').text())), 'audit')
     if (found === 'readable') return found
   }
   return found

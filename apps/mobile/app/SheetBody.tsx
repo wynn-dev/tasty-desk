@@ -55,7 +55,7 @@ export function SheetBody({ testID, style, tall, open = true, sheet, children }:
       ? { '--left': `${clear.left}px`, '--right': `${clear.right}px`, '--deep': `${clear.deep}px`, '--end': `${Math.max(clear.foot, keyboard)}px` }
       : { paddingLeft: pad + clear.left, paddingRight: pad + clear.right, paddingBottom: pad + clear.foot }
   return (
-    <div ref={ref} className={useDark() ? 'td sheetBody' : 'td td-light sheetBody'} style={{ ...style, ...own }} data-testid={testID}>
+    <div ref={ref} className={useDark() ? 'td sheetBody' : 'td td-light sheetBody'} style={{ ...style, ...own }} data-testid={testID} data-audit={open ? undefined : 'skip'}>
       <InSheet.Provider value={self}>{children}</InSheet.Provider>
       {inSheets.controls ? <inSheets.controls sheet={self} /> : null}
     </div>

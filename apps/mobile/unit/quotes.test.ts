@@ -3,7 +3,8 @@ import type { Position } from '@tasty-desk/core/types'
 import { viewOf } from '../lib/pnl'
 import { TastyDeskClient } from '@tasty-desk/protocol'
 import { expect, it, vi } from 'vitest'
-import { applyBatch, getQuote, isFresh, markAllStale, releaseQuotes, seedQuotes } from '../lib/quotes'
+import { applyBatch, getQuote, isFresh, markAllStale, releaseQuotes, seedQuotes, subscribeSymbol } from '../lib/quotes'
+import { noCanvas } from '../lib/testing'
 
 vi.mock('one/values', () => ({ Values: { value: () => ({ get: () => 0, set() {} }) } }))
 
@@ -85,4 +86,31 @@ it('dims a last trade from before a feed drop or resubscription, even after a li
   expect(isFresh('AAPL')).toBe(false)
   update(QF_LAST, 105)
   expect(isFresh('AAPL')).toBe(true)
+})
+
+it('leaves a simulator suite a quiet moment between two prices, and loses none', async () => {
+  // the tests above leave one on its way
+  await new Promise((r) => setTimeout(r, 50))
+  vi.useFakeTimers()
+  noCanvas.set(true)
+  const seen: (number | undefined)[] = []
+  const off = subscribeSymbol('QQQ', () => seen.push(getQuote('QQQ')?.last))
+  try {
+    const last = (v: number, defs?: [number, string][]) => applyBatch({ defs, ts: Date.now(), data: Float64Array.of(4, QF_LAST, v) })
+    vi.advanceTimersByTime(5000)
+    last(500, [[4, 'QQQ']])
+    vi.advanceTimersByTime(20)
+    expect(seen).toEqual([500])
+    for (let i = 1; i <= 10; i++) {
+      last(500 + i)
+      vi.advanceTimersByTime(100)
+    }
+    expect(seen).toEqual([500])
+    vi.advanceTimersByTime(600)
+    expect(seen).toEqual([500, 510])
+  } finally {
+    off()
+    noCanvas.set(false)
+    vi.useRealTimers()
+  }
 })

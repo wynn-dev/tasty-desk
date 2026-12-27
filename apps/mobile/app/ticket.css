@@ -104,6 +104,8 @@
 }
 .tkHeadBtn {
   flex: none;
+  display: flex;
+  align-items: center;
   min-height: 44px;
   padding: 0 2px 0 12px;
   border: 0;
@@ -300,7 +302,11 @@
   color: var(--muted);
   font-weight: 500;
 }
+/* nothing to tap: only as high as its line, between the label and what it comes to */
 .tkValue {
+  top: calc(28px * var(--fs));
+  height: calc(28px * var(--fs));
+  padding-top: 0;
   display: flex;
   align-items: center;
   white-space: nowrap;

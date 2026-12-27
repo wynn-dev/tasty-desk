@@ -9,10 +9,12 @@ import { intentOf } from './intents'
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
 
 const AT = Date.parse('2026-12-28T15:00:00Z')
+/** The server's time, when it is known to the moment. */
+const at = (from: number, to = from) => ({ from, to })
 const held = (x: Partial<Position> = {}) => ({ key: 'k', accountNumber: 'SIM0001', symbol: 'NVDA', instrumentType: 'Equity', underlying: 'NVDA', quantity: 100, streamerSymbol: 'NVDA', ...x }) as Position
 const order = (x: Partial<Order> = {}) => ({ id: '31', accountNumber: 'SIM0001', status: 'Live', orderType: 'Limit', underlying: 'NVDA', legs: [{ symbol: 'NVDA', instrumentType: 'Equity', quantity: 100, action: 'Sell to Close' }], ...x }) as Order
 const snap = (positions: Position[], orders: Order[] = []) => ({ accountNumber: 'SIM0001', accounts: [], positions, orders }) as AccountSnapshot
-const facts = (x: Partial<CloseFacts> = {}): CloseFacts => ({ serverId: 's1', env: 'production', account: snap([held()]), live: true, intents: [], listed: true, sends: [], now: AT, ...x })
+const facts = (x: Partial<CloseFacts> = {}): CloseFacts => ({ serverId: 's1', env: 'production', account: snap([held()]), live: true, intents: [], listed: true, sends: [], now: at(AT), ...x })
 const intent = (x: Partial<OrderIntent>) => intentOf({ env: 'production', ...x })
 const T = closeTarget(held(), facts())!
 const SHORT = closeTarget(held({ quantity: -62 }), facts())!
@@ -56,11 +58,13 @@ describe('refused, for as long as it is true', () => {
     ['two rows of the stock', { account: snap([held(), held({ key: 'k2' })]) }, SAY.changed],
     ['a fill the position does not have yet', { account: snap([held({ stale: true })]) }, SAY.updating],
     ['no time from the server', { now: undefined }, SAY.clock],
-    ['before the open', { now: Date.parse('2026-12-28T14:29:59Z') }, SAY.closed],
-    ['after the close', { now: Date.parse('2026-12-28T21:00:00Z') }, SAY.closed],
-    ['a holiday', { now: Date.parse('2027-03-26T15:00:00Z') }, SAY.closed],
-    ['after an early close', { now: Date.parse('2027-11-26T18:00:00Z') }, SAY.closed],
-    ['a year without a calendar', { now: Date.parse('2029-01-03T15:00:00Z') }, SAY.noCalendar]
+    ['before the open', { now: at(Date.parse('2026-12-28T14:29:59Z')) }, SAY.closed],
+    ['after the close', { now: at(Date.parse('2026-12-28T21:00:00Z')) }, SAY.closed],
+    ['a holiday', { now: at(Date.parse('2027-03-26T15:00:00Z')) }, SAY.closed],
+    ['after an early close', { now: at(Date.parse('2027-11-26T18:00:00Z')) }, SAY.closed],
+    ['perhaps before the open', { now: at(Date.parse('2026-12-28T14:29:59Z'), Date.parse('2026-12-28T14:30:01Z')) }, SAY.closed],
+    ['perhaps after the close', { now: at(Date.parse('2026-12-28T20:59:59Z'), Date.parse('2026-12-28T21:00:00Z')) }, SAY.closed],
+    ['a year without a calendar', { now: at(Date.parse('2029-01-03T15:00:00Z')) }, SAY.noCalendar]
   ])('%s', (_, x, why) => expect(whyNotClose(T, facts(x))).toBe(why))
 
   it.each<[string, Partial<Order>]>([
@@ -113,15 +117,17 @@ describe('refused, for as long as it is true', () => {
     expect(whyNotClose(T, facts({ intents: [sent()], account: snap([held()], [order({ id: '50' })]) }))).toBe(SAY.working)
     expect(whyNotClose(T, facts({ intents: [sent()], account: snap([held()], [order({ id: '50', status: 'Filled' })]) }))).toBeUndefined()
     expect(whyNotClose(T, facts({ intents: [sent({ dispatchedAt: AT - 600_000 })] }))).toBeUndefined()
+    // as long as it can be a moment ago
+    expect(whyNotClose(T, facts({ intents: [sent({ dispatchedAt: AT - 600_000 })], now: at(AT - 1, AT) }))).toBe(SAY.arriving)
     expect(whyNotClose(T, facts({ intents: [sent({ request: placed('SPY') })] }))).toBeUndefined()
   })
   it('the simulator has no hours, and every other rule', () => {
     const sim = { ...T, env: 'mock' as const }
     const night = Date.parse('2026-12-27T03:00:00Z')
-    expect(whyNotClose(sim, facts({ env: 'mock', now: night }))).toBeUndefined()
+    expect(whyNotClose(sim, facts({ env: 'mock', now: at(night) }))).toBeUndefined()
     expect(whyNotClose(sim, facts({ env: 'mock', now: undefined }))).toBe(SAY.clock)
-    expect(whyNotClose(sim, facts({ env: 'mock', now: night, account: snap([held()], [order()]) }))).toBe(SAY.working)
-    expect(whyNotClose({ ...T, env: 'sandbox' }, facts({ env: 'sandbox', now: night }))).toBe(SAY.closed)
+    expect(whyNotClose(sim, facts({ env: 'mock', now: at(night), account: snap([held()], [order()]) }))).toBe(SAY.working)
+    expect(whyNotClose({ ...T, env: 'sandbox' }, facts({ env: 'sandbox', now: at(night) }))).toBe(SAY.closed)
   })
 })
 

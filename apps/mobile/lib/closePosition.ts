@@ -19,6 +19,7 @@ import { partsOf } from '@tasty-desk/core/orderWords'
 import type { AccountSnapshot, Env, Order, OrderIntent, OrderRequest, Position, Quote } from '@tasty-desk/core/types'
 import type { SentAction } from './sent'
 import { unanswered } from './intents'
+import type { Span } from './serverClock'
 import { stepPrice, type Ticked, type TickTable } from './ticks'
 import { usSession } from './usSession'
 
@@ -46,8 +47,8 @@ export interface CloseFacts {
   /** what became of every action so far has arrived */
   listed: boolean
   sends: readonly SentAction[]
-  /** the server's time; undefined while it is not known, or not this phone's (lib/serverClock.ts) */
-  now?: number
+  /** the server's time is between these; undefined while it is not known, or not this phone's (lib/serverClock.ts) */
+  now?: Span
 }
 
 export const SAY = {
@@ -123,11 +124,12 @@ export function whyNotClose(t: CloseTarget, f: CloseFacts): string | undefined {
   if (unanswered([...f.sends], [...f.intents], f.serverId, f.env).length) return SAY.unknown
   const { now } = f
   if (now === undefined) return SAY.clock
-  if (known.some((i) => i.outcome === 'accepted' && i.operation !== 'cancel' && now - (i.dispatchedAt ?? i.updatedAt) < ARRIVES_MS && !arrived(i, a.orders) && mayTouch(i, t, a.orders))) return SAY.arriving
+  if (known.some((i) => i.outcome === 'accepted' && i.operation !== 'cancel' && now.from - (i.dispatchedAt ?? i.updatedAt) < ARRIVES_MS && !arrived(i, a.orders) && mayTouch(i, t, a.orders))) return SAY.arriving
   // the simulator trades around the clock, with money of its own
   if (t.env === 'mock') return undefined
-  const session = usSession(now)
-  return session === 'open' ? undefined : session === 'closed' ? SAY.closed : SAY.noCalendar
+  // whatever time of these it is
+  const sessions = [usSession(now.from), usSession(now.to)]
+  return sessions.includes('closed') ? SAY.closed : sessions.includes('unknown') ? SAY.noCalendar : undefined
 }
 
 /**

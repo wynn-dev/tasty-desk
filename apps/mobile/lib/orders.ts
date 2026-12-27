@@ -27,7 +27,7 @@ import { withGtd } from './gtd'
 import { createOrderFlow, isLostAnswer, tail, type OrderApi, type OrderFlow } from './orderFlow'
 import { pinEffect } from './pricing'
 import { getQuote, isFresh } from './quotes'
-import { forgetServerTime, madeBetween, noteServerTime, serverNow } from './serverClock'
+import { forgetServerTime, moment, serverNow, type Trip } from './serverClock'
 import { dropSent, isSent, noteNotSent, noteSent, noteTold, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
 import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
@@ -92,7 +92,7 @@ onServer('left', () => {
   clearTimeout(asking)
   for (const flow of flows) flow.leave()
   reviewedFrom = ''
-  changing = cancelling = closing = undefined
+  changing = cancelling = closing = closeTrip = undefined
   forgetServerTime()
   noRecord.set([])
   unseen.set([])
@@ -430,10 +430,12 @@ export async function sendCancel(): Promise<void> {
 export const closePhase = closeFlow.phase
 
 let closing: CloseTarget | undefined
+/** When its review was asked for and answered: how late it can be at the server by now. */
+let closeTrip: Trip | undefined
 
 const known = (env: ConnectionStatus['env'] | undefined) => (env === 'unknown' ? undefined : env)
-/** All that decides about a Close, as it is known now. */
-export const closeFacts = (): CloseFacts => ({
+/** All that decides about a Close, as it is known now. `trip`: of the review that would be sent. */
+export const closeFacts = (trip?: Trip): CloseFacts => ({
   serverId: getClient()?.server?.id,
   env: known(conn.get().status?.env),
   account: account.get(),
@@ -441,19 +443,22 @@ export const closeFacts = (): CloseFacts => ({
   intents: intents.get(),
   listed: intentsListed.get(),
   sends: sent.get(),
-  now: serverNow()
+  now: serverNow(trip)
 })
 /** Throws while this Close may not be. */
-function mustClose(t: CloseTarget | undefined) {
-  const why = t ? whyNotClose(t, closeFacts()) : SAY.changed
+function mustClose(t: CloseTarget | undefined, trip?: Trip) {
+  const why = t ? whyNotClose(t, closeFacts(trip)) : SAY.changed
   if (why) throw new Error(why)
 }
-const stillCloses = () => mustClose(closing)
+function stillCloses() {
+  if (!closeTrip) throw new Error(SAY.clock)
+  mustClose(closing, closeTrip)
+}
 
 /** Drop the review of a close (its sheet closed). One being sent is answered first. */
 export function editClose() {
   if (closePhase.get().kind === 'sending') return
-  closing = undefined
+  closing = closeTrip = undefined
   closeFlow.edit()
 }
 
@@ -461,6 +466,7 @@ export function editClose() {
 export async function reviewClose(target: CloseTarget): Promise<void> {
   if (closePhase.get().kind === 'sending') return
   closing = target
+  closeTrip = undefined
   await closeFlow.review(target, describeIntent)
   checkClose()
 }
@@ -472,20 +478,20 @@ async function previewClose(t: CloseTarget): Promise<OrderIntent> {
   await learnTick({ symbol }, (input) => call('symbols.resolve', { input }))
   mustClose(t)
   const order = closeOrder(t, getQuote(t.streamerSymbol), isFresh(t.streamerSymbol), { symbol })
-  const asked = Date.now()
+  const asked = moment()
   const i = await api.preview({ accountNumber, operation: 'place', order, closes: true, clientRequestId: requestId() })
-  if (!madeBetween(i.createdAt, asked, Date.now())) throw new Error(SAY.clock)
-  noteServerTime(i.createdAt, asked)
+  const trip = { server: i.createdAt, asked, answered: moment() }
   const why = whyNotReviewed(i, t, order)
   if (why) throw new Error(why)
-  mustClose(t)
+  mustClose(t, trip)
+  closeTrip = trip
   return i
 }
 
 /** Anything that no longer allows it drops its review, and says why. */
 function checkClose() {
   if (!closing || !inReview(closePhase.get())) return
-  const why = whyNotClose(closing, closeFacts())
+  const why = whyNotClose(closing, closeFacts(closeTrip))
   if (why) closeFlow.fail([why])
 }
 for (const s of [account, accountLive, intents, intentsListed, sent]) s.subscribe(checkClose)

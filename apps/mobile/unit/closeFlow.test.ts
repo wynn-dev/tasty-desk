@@ -27,6 +27,8 @@ const h = vi.hoisted(() => ({
   stored: {} as object,
   answer: undefined as (() => object) | undefined,
   resolve: undefined as (() => object) | undefined,
+  /** while the server reviews */
+  reviewing: undefined as (() => void) | undefined,
   listeners: [] as [string, () => void][],
   serverId: 's1',
   env: 'production',
@@ -52,9 +54,11 @@ vi.mock('../lib/conn', () => {
       if (method !== 'orders.preview') return null
       const { order, accountNumber } = p as (typeof h.previews)[0]
       h.previews.push(p)
+      const now = Date.now()
+      h.reviewing?.()
       const [l] = order.legs
       const effects = [{ symbol: l.symbol, action: l.action, quantity: l.quantity, position: l.action === 'Sell to Close' ? l.quantity : -l.quantity, effect: 'closes' }]
-      return { ...intentOf({ id: `c${h.previews.length}`, env: h.env as never, accountNumber, createdAt: Date.now(), expiresAt: Date.now() + 120_000, updatedAt: Date.now(), request: toApiSingle(order), effects: effects as never }), ...h.stored }
+      return { ...intentOf({ id: `c${h.previews.length}`, env: h.env as never, accountNumber, createdAt: now, expiresAt: Date.now() + 120_000, updatedAt: Date.now(), request: toApiSingle(order), effects: effects as never }), ...h.stored }
     },
     onServer: (name: string, fn: () => void) => h.listeners.push([name, fn]),
     conn: { get: () => ({ state: 'ready', status: { env: h.env }, device: { id: 'dev_1' } }), subscribe: () => () => {} },
@@ -93,7 +97,7 @@ const refused = (why: string) => {
 
 beforeEach(async () => {
   vi.useFakeTimers()
-  Object.assign(h, { previews: [], out: [], prompts: 0, atPrompt: undefined, stored: {}, answer: undefined, resolve: undefined, serverId: 's1', env: 'production', quote: { bid: 185.88, ask: 185.92 }, fresh: true })
+  Object.assign(h, { previews: [], out: [], prompts: 0, atPrompt: undefined, stored: {}, answer: undefined, resolve: undefined, reviewing: undefined, serverId: 's1', env: 'production', quote: { bid: 185.88, ask: 185.92 }, fresh: true })
   orderSheet.set(null)
   closePhase.set({ kind: 'editing' })
   clearIntents()
@@ -193,6 +197,52 @@ it('the session ends while the review is open, and while Face ID is up', async (
   await sendClose()
   refused(SAY.closed)
   expect(h.prompts).toBe(1)
+})
+
+/** A quote batch that was on its way for `late` ms, on a phone whose clock is `behind` the server's. */
+const quoteFrom = (late: number, behind = 0) => noteServerTime(Date.now() + behind - late)
+it.each([
+  ['16:00', '2026-12-28T20:59:50Z'],
+  ['an early close', '2027-11-26T17:59:50Z']
+])('a quote that came late does not make it earlier again, at %s', async (_, utc) => {
+  // this phone's clock is right, and then 20 s slow: only the review says what time it is there
+  for (const behind of [0, 20_000]) {
+    vi.setSystemTime(Date.parse(utc) - behind)
+    quoteFrom(0, behind)
+    h.stored = { createdAt: Date.now() + behind }
+    h.prompts = 0
+    await tap()
+    expect(closePhase.get().kind).toBe('reviewed')
+    vi.advanceTimersByTime(9000)
+    h.atPrompt = () => {
+      vi.advanceTimersByTime(1500)
+      quoteFrom(2000, behind)
+    }
+    await sendClose()
+    refused(SAY.closed)
+    expect(h.prompts).toBe(1)
+    h.atPrompt = undefined
+    closeOrderSheet()
+  }
+})
+it('a review whose answer took long is counted from when it was asked for', async () => {
+  // made at 15:59:57 by the server, and asked for 5 s before its answer: it can be 16:00:02 there by now
+  at('2026-12-28T20:59:50Z')
+  h.stored = { createdAt: Date.now() + 7000 }
+  h.reviewing = () => vi.advanceTimersByTime(5000)
+  await tap()
+  refused(SAY.closed)
+  expect(h.prompts).toBe(0)
+})
+it('in time by every reckoning it goes out, also with a late quote', async () => {
+  at('2026-12-28T20:59:50Z')
+  await tap()
+  h.atPrompt = () => {
+    vi.advanceTimersByTime(8000)
+    quoteFrom(2000)
+  }
+  await sendClose()
+  expect(h.out).toHaveLength(1)
 })
 
 it.each([

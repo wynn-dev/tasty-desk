@@ -70,6 +70,19 @@ it('gives the native title the screen name and exact balance, keeping one copy o
   expect(body).toContain('>$6,543<')
 })
 
+it('keeps the four account digits visible when the title drops today or puts the day below the total', () => {
+  for (const [netLiq, realizedDayGain] of [[92285, 1707], [1234567, 98765]]) {
+    account.set({
+      accountNumber: 'A0001', accounts: [{ accountNumber: 'A0001' }, { accountNumber: 'B0002' }],
+      positions: [], orders: [], balances: { netLiq }, closedToday: { complete: true, gains: [{ symbol: 'ABC', realizedDayGain }] }
+    })
+    const title = renderToStaticMarkup(createElement(AccountTitle, { room: 266, onDetails: () => {} }))
+    expect(title).toContain('>…0001</span>')
+    if (netLiq === 92285) expect(title).not.toContain('>today<')
+    else expect(title).toMatch(/>\$1,234,567<.*>\+\$98,765</)
+  }
+})
+
 it('dims an incomplete profit on both account buttons while the live day result is known', () => {
   const p: Position = { key: 'p', accountNumber: 'one', symbol: 'ABC', underlying: 'ABC', streamerSymbol: 'PRICED', instrumentType: 'Equity', quantity: 10, multiplier: 1, closePrice: 15, dayOpenPrice: 13, realizedDayGain: 0 }
   const onDetails = () => {}

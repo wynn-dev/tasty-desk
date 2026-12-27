@@ -25,15 +25,22 @@ export function titleRoom(shape: LayoutInput, several: boolean, scale: number) {
 export function titleFigures(room: number, several: boolean, scale: number, net?: number, day?: number) {
   const total = money(net, 0)
   const change = daySlot(day, net)
-  const caption = Math.min(14, 12 * scale)
-  const label = (several ? 6.25 : 3) * caption
-  const stacked = ems(total) * 24 * scale + slotWidth(change, 15 * scale) + label + 12 > room
-  const daily = stacked ? nameSize(change.widest, Math.floor(room - label - 4), Math.min(16, 15 * scale)) : 15 * scale
+  const caption = Math.max(11, Math.min(14, 12 * scale))
+  // Keep the ellipsis and four tabular digits even when “today” has to go.
+  const account = several ? Math.ceil(3.75 * caption) + 4 : 0
+  const today = Math.ceil(ems('today') * caption) + 4
+  const inline = room - Math.ceil(ems(total) * 24 * scale) - 8
+  const stacked = slotWidth(change, 15 * scale) + account + (several ? 0 : today) > inline
+  const available = (stacked ? room : inline) - account
+  const size = stacked ? Math.min(16, 15 * scale) : 15 * scale
+  const showToday = !several || slotWidth(change, size) + today <= available
+  const daily = Math.max(11, nameSize(change.widest, available - (showToday ? today : 0), size))
   return {
     stacked,
     total: stacked ? nameSize(total, room, Math.min(23, 22 * scale)) : 24 * scale,
     daily,
     caption,
+    showToday,
     slot: slotWidth(change, daily)
   }
 }

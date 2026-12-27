@@ -26,6 +26,8 @@ it('uses the phone title only where the totals fit and can stay fixed', () => {
   expect(titleRoom(iphone, false, 1)).toBe(width + 44)
   const short = titleFigures(width, true, 1, 92065, 3921)
   expect(short.stacked).toBe(false)
+  expect(short.showToday).toBe(false)
+  expect(titleFigures(width + 20, true, 1, 92065, 3921).showToday).toBe(true)
   expect(titleFigures(width, true, 1, 92065, -12)).toEqual(short)
   expect(titleFigures(width, true, 1, 1234567, 123456).stacked).toBe(true)
 })
@@ -33,10 +35,11 @@ it('uses the phone title only where the totals fit and can stay fixed', () => {
 it('keeps the whole total and day line inside the title at each phone width', () => {
   for (const width of [320, 375, 402, 440]) for (const several of [true, false]) for (const scale of [0.9, 1, 1.15, 1.3]) {
     const room = titleRoom({ ...DUO_POSES.iphone, width }, several, scale)!
-    for (const [net, day] of [[undefined, undefined], [92065, 3921], [1234567, 123456], [-12345678, -9876543]]) {
+    for (const [net, day] of [[undefined, undefined], [92285, 1707], [1234567, 98765], [1234567, 123456], [-12345678, -9876543]]) {
       const fit = titleFigures(room, several, scale, net, day)
       const total = ems(money(net, 0)) * fit.total
-      const change = fit.slot + 4 + fit.caption * (several ? 6.25 : 3)
+      const change = fit.slot + (several ? 4 + fit.caption * 3.75 : 0) + (fit.showToday ? 4 + ems('today') * fit.caption : 0)
+      expect(Math.min(fit.caption, fit.daily)).toBeGreaterThanOrEqual(11)
       expect(fit.slot).toBeGreaterThanOrEqual(ems(pnl(day, 0)) * fit.daily)
       expect(fit.stacked ? Math.max(total, change) : total + 8 + change).toBeLessThanOrEqual(room)
       expect((fit.total + (fit.stacked ? fit.daily : 0)) * 1.1).toBeLessThanOrEqual(44)

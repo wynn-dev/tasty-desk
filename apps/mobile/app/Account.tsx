@@ -16,7 +16,7 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { alarms, cancelOf, intents, isOpen, replacementOf, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { changePrice, cancelOrder, cancelBracket, openPosition, positionOffer } from '../lib/orderEntry'
+import { changePrice, cancelOrder, cancelBracket, closePosition, openPosition, positionOffer, useWhyNoClose } from '../lib/orderEntry'
 import { SETTLING_WORDS, useSettling } from '../lib/settling'
 import { sent, sentTo } from '../lib/sent'
 import { openContract } from '../lib/openContract'
@@ -71,11 +71,11 @@ export function AccountTitle({ room, onDetails }: Pick<HeadProps, 'onDetails'> &
   const live = useStore(accountLive)
   const { day, stale } = totals(usePositions(), a?.closedToday)
   const net = a?.balances?.netLiq
-  const suffix = a?.accountNumber && a.accounts.length > 1 ? ' ' + tail(a.accountNumber) : ''
+  const suffix = a?.accountNumber && a.accounts.length > 1 ? tail(a.accountNumber) : ''
   const fit = titleFigures(room, !!suffix, useTextScale(), net, day)
   const old = stale || !live
   const dark = useDark()
-  const label = 'Portfolio' + suffix + ', net liquidation ' + value(money(net)) + ', ' + profit(day) + ' today' + (old ? ', stale' : '')
+  const label = 'Portfolio' + (suffix ? ' ' + suffix : '') + ', net liquidation ' + value(money(net)) + ', ' + profit(day) + ' today' + (old ? ', stale' : '')
   return (
     <button
       type="button"
@@ -90,7 +90,8 @@ export function AccountTitle({ room, onDetails }: Pick<HeadProps, 'onDetails'> &
         <span className={live ? '' : 'muted'} style={{ fontSize: fit.total, fontWeight: 600 }} data-testid="net-liq">{dollars(net)}</span>
         <div className="row" style={{ gap: 4 }}>
           <span className={tone(day, old)} style={{ fontSize: fit.daily, minWidth: fit.slot, textAlign: fit.stacked ? 'left' : 'right', fontWeight: 600 }}>{profit(day)}</span>
-          <span className="muted" style={{ fontSize: fit.caption }}>today{suffix}</span>
+          {fit.showToday ? <span className="muted" style={{ fontSize: fit.caption }}>today</span> : null}
+          {suffix ? <span className="muted" style={{ fontSize: fit.caption, flex: 'none' }}>{suffix}</span> : null}
         </div>
       </div>
     </button>
@@ -250,9 +251,10 @@ function Positions({ positions, width }: { positions: PositionView[]; width: num
     </div>
   )
 }
-function PositionDetail({ row, working, exits, id }: { row: PositionView; working: readonly Order[]; exits: Exit[]; id: string }) {
+export function PositionDetail({ row, working, exits, id }: { row: PositionView; working: readonly Order[]; exits: Exit[]; id: string }) {
   const { p } = row
   const offered = positionOffer(p, working)
+  const whyNoClose = useWhyNoClose(p)
   const c = useStore(conn)
   const live = useStore(accountLive)
   const gate = tradeGate(c)
@@ -283,11 +285,15 @@ function PositionDetail({ row, working, exits, id }: { row: PositionView; workin
       }) : null}
       {c.tradeKey === 'setup' ? <span className="muted">Turn on the trade key</span> : null}
       <div className="row pfWrap" style={{ gap: 7 }}>
-        {offered.kind !== 'orders' ? (
+        {offered.kind === 'orders' ? null : whyNoClose === undefined ? (
+          <button type="button" className="pfAction accent" data-testid={id + '-close'} onClick={() => closePosition(p)}>
+            Close {nameOf(p.symbol, p.instrumentType)}
+          </button>
+        ) : (
           <button type="button" className="pfAction" disabled={!live || !gate.canPreview || offered.kind === 'updating'} data-testid={id + '-trade'} onClick={() => openPosition(p, working)}>
             Trade {nameOf(p.symbol, p.instrumentType)}
           </button>
-        ) : null}
+        )}
         <button type="button" className="pfAction" disabled={!instrument} data-testid={id + '-chart'} onClick={() => instrument && selectSymbol(instrument, 'chart')}>Chart</button>
         <button type="button" className="pfAction" disabled={!instrument && !isOption(p.instrumentType)} data-testid={id + '-options'} onClick={options}>Options</button>
       </div>

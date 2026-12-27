@@ -14,6 +14,8 @@ vi.mock('../lib/perf', () => ({ budgets: () => ({}), perf: { get: () => ({ resum
 vi.mock('../lib/quotes', () => ({ stats: {} }))
 vi.mock('../lib/state', () => ({ settings: { get: () => ({}) } }))
 vi.mock('../lib/textScale', () => ({ pt: (n: number) => n }))
+vi.mock('../app/SettingMenu', () => ({ SettingMenu: () => null }))
+vi.mock('../lib/connWords', () => ({ lastReady: { get: () => undefined }, connWords: () => ({ trouble: 'Offline' }) }))
 vi.mock('../app/ActButton', () => ({ ActButton: () => null }))
 vi.mock('../app/bits', () => ({ EnvTag: () => null, Seg: () => null }))
 vi.mock('../app/SheetBody', () => ({}))

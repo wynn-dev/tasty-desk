@@ -58,6 +58,7 @@ vi.mock('../lib/conn', async () => {
 vi.mock('../lib/orderSheet', () => ({ closeOrderSheet() {}, closeAnswered() {}, orderSheet: { get: () => null, subscribe: () => () => {} } }))
 vi.mock('../app/reserve', async () => ({ windowShape: (await import('../lib/store')).createStore(null) }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 0, h: 0 }) }))
+vi.mock('../app/SettingMenu', () => ({ SettingMenu: () => null }))
 vi.mock('../app/IntentNotice', () => ({ IntentNotice: () => null }))
 vi.mock('../lib/orders', async () => {
   const { createStore } = await import('../lib/store')

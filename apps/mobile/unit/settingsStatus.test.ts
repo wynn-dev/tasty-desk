@@ -1,36 +1,67 @@
 import { createElement } from 'react'
 import { createRequire } from 'node:module'
 import { expect, it, vi } from 'vitest'
+import { Diagnostics } from '../app/Diagnostics'
 import { Settings } from '../app/Settings'
 
 const { renderToStaticMarkup } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-dom/server')
-const world = vi.hoisted(() => ({ conn: {} as object }))
+const world = vi.hoisted(() => ({ conn: {} as object, copy: vi.fn(), press: () => {} }))
+vi.mock('one', () => ({ One: { Clipboard: { setString: world.copy } } }))
+vi.mock('one/ios', () => ({ iOS: {
+  Form: ({ children }: any) => children,
+  Section: ({ children, title, footer }: any) => [title, children, footer],
+  Text: ({ text }: any) => text,
+  LabeledContent: ({ label, value }: any) => label + ' ' + value,
+  Button: ({ label, children, onPress }: any) => {
+    if (label === 'Copy diagnostics') world.press = onPress
+    return label ?? children
+  },
+  HStack: 'div', Slot: 'div', Spacer: 'i', Image: () => null, Picker: () => null
+} }))
+vi.mock('../app/theme', () => ({ useDark: () => true }))
 vi.mock('../lib/conn', () => ({ APP_VERSION: '1', conn: { get: () => world.conn } }))
 vi.mock('../lib/store', () => ({ useStore: (s: { get(): unknown }) => s.get() }))
 vi.mock('../lib/device', () => ({ biometry: () => ({ name: 'Face ID', state: 'ready' }) }))
 vi.mock('../lib/haptics', () => ({}))
 vi.mock('../lib/lock', () => ({}))
 vi.mock('../lib/perf', () => ({ budgets: () => ({}), perf: { get: () => ({ resumes: [] }) } }))
-vi.mock('../lib/quotes', () => ({ stats: {} }))
+vi.mock('../lib/quotes', () => ({ stats: { updates: 35, flushes: 22, batches: 4 } }))
 vi.mock('../lib/state', () => ({ settings: { get: () => ({}) } }))
-vi.mock('../lib/textScale', () => ({ pt: (n: number) => n }))
-vi.mock('../app/SettingMenu', () => ({ SettingMenu: () => null }))
+vi.mock('../lib/textScale', () => ({ pt: (n: number) => n, useTextScale: () => 1 }))
 vi.mock('../lib/connWords', () => ({ lastReady: { get: () => undefined }, connWords: () => ({ trouble: 'Offline' }) }))
 vi.mock('../app/ActButton', () => ({ ActButton: () => null }))
-vi.mock('../app/bits', () => ({ EnvTag: () => null, Seg: () => null }))
-vi.mock('../app/SheetBody', () => ({}))
 
-const status = { api: 'connected', marketData: 'connected', account: 'connected', env: 'simulator' }
-const screen = (state: string) => {
-  world.conn = { state, status, features: [], device: { permissions: [] }, pairing: {}, tradeKey: 'ready' }
+const status = { api: 'connected', marketData: 'connected', account: 'connected', env: 'mock', hasCredentials: true }
+const screen = (state: string, changes = {}) => {
+  world.conn = { state, status: { ...status, ...changes }, device: { permissions: ['read', 'preview', 'trade', 'modify'] }, pairing: {}, tradeKey: 'ready' }
   return renderToStaticMarkup(createElement(Settings))
 }
 
 it.each(['idle', 'connecting', 'failed'])('while %s, the last known tastytrade status is not shown as current', (state) => {
-  expect(screen(state)).not.toMatch(/API connected|quotes connected|account connected/)
-  expect(screen(state)).toContain('Unknown while the server is not connected')
+  expect(screen(state)).not.toContain('Connected')
+  expect(screen(state)).toContain('Status Offline')
 })
 
-it('while connected it is', () => {
-  expect(screen('ready')).toContain('<span class="up">API connected</span><span class="up">quotes connected</span><span class="up">account connected</span>')
+it('summarises healthy connections once and names only parts in trouble', () => {
+  expect(screen('ready').match(/Connected/g)).toHaveLength(1)
+  const trouble = screen('ready', { marketData: 'connecting', account: 'error' })
+  expect(trouble).toContain('Quotes Connecting')
+  expect(trouble).toContain('Account Error')
+  expect(trouble).not.toContain('Connected')
+  expect(screen('ready', { api: 'disconnected' })).toContain('tastytrade API Disconnected')
+})
+
+it('keeps device ID and performance details in Diagnostics and copies only the displayed facts', () => {
+  const page = screen('ready')
+  expect(page).toContain('Diagnostics')
+  expect(page).not.toMatch(/Cold start|Device ID|Batches/)
+  world.conn = { device: { id: 'test-device' }, pairing: { url: 'private-address' } }
+  world.copy.mockResolvedValue(true)
+  const diagnostics = renderToStaticMarkup(createElement(Diagnostics))
+  expect(diagnostics).toContain('Device ID test-device')
+  world.press()
+  const text = world.copy.mock.calls[0][0]
+  expect(text).toContain('Device ID: test-device')
+  expect(text).toContain('Batches: 4')
+  expect(text).not.toContain('private-address')
 })

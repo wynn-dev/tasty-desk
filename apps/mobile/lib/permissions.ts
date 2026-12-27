@@ -1,12 +1,24 @@
 // What this device may do, and what read-only does, in words.
 import type { DevicePermission } from '@tasty-desk/core/types'
 
-const ALL: readonly DevicePermission[] = ['read', 'preview', 'trade', 'modify', 'admin']
-
-/** The device's permissions, and the ones it was not given. */
-export function permissionWords(has: readonly DevicePermission[]): { has: string; not?: string } {
-  const not = ALL.filter((p) => !has.includes(p))
-  return { has: ALL.filter((p) => has.includes(p)).join(', ') || 'none', not: not.length ? `not ${not.join(', ')}` : undefined }
+/** Granted capabilities only. Changing a price or placing an order also needs a preview. */
+export function permissionWords(has: readonly DevicePermission[]): string {
+  const abilities = []
+  if (has.includes('read')) abilities.push('view accounts')
+  if (has.includes('admin')) abilities.push('manage devices')
+  const sentences = []
+  if (abilities.length) sentences.push('Can ' + abilities.join(' and ') + '.')
+  const orders = []
+  if (has.includes('preview')) {
+    orders.push('preview')
+    if (has.includes('trade')) orders.push('place')
+    if (has.includes('modify')) orders.push('change')
+  }
+  if (has.includes('modify')) orders.push('cancel')
+  const last = orders.pop()
+  if (last) sentences.push('Can ' + (orders.length ? orders.join(', ') + ' and ' : '') + last + ' orders.')
+  if (has.includes('read') && has.includes('trade') && !has.includes('preview')) sentences.push('Can approve agent trades.')
+  return sentences.join(' ') || 'No access granted.'
 }
 
 /** What turning read-only on means, before it is on. */

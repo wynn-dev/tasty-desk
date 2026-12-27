@@ -45,7 +45,11 @@ vi.mock('one', () => ({
   onUserSchemeChange: () => () => {}
 }))
 vi.mock('one/ui', () => ({ Glass: 'div', Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' }, DateField: 'input', Spinner: 'i', Menu: { Root: 'div', Trigger: 'div', Popup: () => null, RadioGroup: 'div', RadioItem: 'div', Item: 'div' } }))
-vi.mock('one/ios', () => ({ iOS: { Image: 'i' } }))
+vi.mock('one/ios', () => ({ iOS: {
+  Image: 'i', Form: 'div', Section: 'section', LabeledContent: 'span', Text: 'span', HStack: 'div', Slot: 'div', Spacer: 'i', Picker: 'select',
+  Button: ({ testID, onPress, swiftStyle }: { testID?: string; onPress?: () => void; swiftStyle?: { disabled?: boolean } }) =>
+    createElement('button', { 'data-testid': testID, onClick: onPress, disabled: swiftStyle?.disabled })
+} }))
 vi.mock('../app/TicketRisk', () => ({ TicketRisk: () => null }))
 vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
@@ -64,7 +68,6 @@ vi.mock('../app/reserve', async () => ({ windowShape: (await import('../lib/stor
 vi.mock('../app/Page', async () => ({ barInsets: (await import('../lib/store')).createStore({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 vi.mock('../app/size', () => ({ useSize: () => ({ w: 0, h: 0 }) }))
 vi.mock('../app/LiveChart', () => ({ LiveChart: 'canvas' }))
-vi.mock('../app/SettingMenu', () => ({ SettingMenu: () => null }))
 vi.mock('../app/IntentNotice', () => ({ IntentNotice: () => null }))
 vi.mock('../lib/orders', async () => {
   const { createStore } = await import('../lib/store')

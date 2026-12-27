@@ -236,7 +236,7 @@ private final class CoverWindow: UIWindow {
 }
 
 private final class CoverScreen: UIViewController {
-  private let mark = UILabel()
+  private let mark = UIImageView(image: UIImage(named: "Splash"))
   private let state = UILabel()
   private let button = UIButton(configuration: .filled())
   private let message = UILabel()
@@ -253,11 +253,13 @@ private final class CoverScreen: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.accessibilityIdentifier = "lock-cover"
-    mark.attributedText = NSAttributedString(string: "TASTY DESK", attributes: [.kern: 2.6])
+    mark.contentMode = .scaleAspectFit
+    mark.isAccessibilityElement = true
     mark.accessibilityLabel = "Tasty Desk"
-    state.text = "Locked"
-    for (label, size, weight) in [(mark, 11, .bold), (state, 12, .regular), (message, 13, .regular)] as [(UILabel, CGFloat, UIFont.Weight)] {
-      label.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: size, weight: weight))
+    state.text = "Tasty Desk is locked"
+    state.accessibilityTraits = .header
+    for (label, size, weight) in [(state, 22, .semibold), (message, 15, .regular)] as [(UILabel, CGFloat, UIFont.Weight)] {
+      label.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: size, weight: weight), maximumPointSize: size * 2)
       label.adjustsFontForContentSizeCategory = true
       label.textAlignment = .center
       label.numberOfLines = 0
@@ -268,7 +270,7 @@ private final class CoverScreen: UIViewController {
     let stack = UIStackView(arrangedSubviews: [mark, state, button, message])
     stack.axis = .vertical
     stack.alignment = .center
-    stack.spacing = 18
+    stack.spacing = 22
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
     let across = stack.centerXAnchor.constraint(equalTo: view.centerXAnchor)
@@ -280,8 +282,10 @@ private final class CoverScreen: UIViewController {
       down,
       stack.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -48),
       stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
-      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
-      button.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
+      mark.widthAnchor.constraint(equalToConstant: 64),
+      mark.heightAnchor.constraint(equalToConstant: 60),
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
+      button.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
     ])
   }
 
@@ -305,6 +309,7 @@ private final class CoverScreen: UIViewController {
   /// Not locked is the plain cover shown while the app is away.
   func show(_ look: Look, locked: Bool) {
     loadViewIfNeeded()
+    mark.isAccessibilityElement = !locked
     state.isHidden = !locked
     button.isHidden = !locked
     message.isHidden = !locked || look.message.isEmpty
@@ -313,16 +318,19 @@ private final class CoverScreen: UIViewController {
     self.look = look
     // the colors of app/theme.css
     let color = { (dark: Int, light: Int) in UIColor(rgb: look.dark ? dark : light) }
-    view.backgroundColor = color(0x0B0B0B, 0xF2F2F0)
-    mark.textColor = color(0x8C8C8C, 0x6B6B6B)
-    state.textColor = mark.textColor
-    message.textColor = color(0xF0444F, 0xD02C38)
+    view.backgroundColor = color(0x0B0B0C, 0xFFFFFF)
+    state.textColor = color(0xF2F2F2, 0x111111)
+    message.textColor = color(0xF0444F, 0xCC2834)
     message.text = look.message
     var c = UIButton.Configuration.filled()
-    c.attributedTitle = AttributedString(look.button, attributes: AttributeContainer([.font: UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14, weight: .semibold))]))
-    c.baseBackgroundColor = color(0xE0A336, 0xB97C12)
-    c.baseForegroundColor = color(0x111111, 0xFFFFFF)
-    c.background.cornerRadius = 3
+    let title = look.busy ? look.button : look.message.isEmpty ? "Unlock" : "Try again"
+    c.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 17, weight: .semibold), maximumPointSize: 34)]))
+    c.image = UIImage(systemName: look.button.contains("Touch ID") ? "touchid" : "faceid")
+    c.imagePadding = 8
+    c.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 22, bottom: 12, trailing: 22)
+    c.baseBackgroundColor = UIColor(rgb: 0xE8A93A)
+    c.baseForegroundColor = UIColor(rgb: 0x120D02)
+    c.cornerStyle = .capsule
     button.configuration = c
     button.isEnabled = !look.busy
     setNeedsStatusBarAppearanceUpdate()

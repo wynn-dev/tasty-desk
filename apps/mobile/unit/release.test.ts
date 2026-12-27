@@ -14,7 +14,7 @@ async function bundle(testHooks: boolean) {
   const { output } = await build({
     input: fileURLToPath(new URL('../app/App.tsx', import.meta.url)),
     external: [/^one(\/|$)/, /^react(\/|$)/],
-    moduleTypes: { '.css': 'empty' },
+    moduleTypes: { '.css': 'empty', '.png': 'dataurl' },
     tsconfig: false, // one that One generates
     transform: { define: { __TD_TEST_HOOKS__: String(testHooks) } },
     write: false,

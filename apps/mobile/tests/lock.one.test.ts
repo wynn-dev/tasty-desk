@@ -17,15 +17,16 @@ const tapUnlock = (app: App) =>
 
 /** Locked: the first prompt was cancelled, the second finds no match, the third does. */
 async function unlockInThree(app: App) {
-  await until(app, shows(app, 'Locked'), 'the lock screen')
+  await until(app, shows(app, 'Tasty Desk is locked'), 'the lock screen')
   await app.clock.advance(800)
   // the runner still counts the desk beneath: the lock's own window hides it from iOS (see the README)
   expect(await app.getByText('Password').count()).toBe(0)
   await tapUnlock(app)
   await until(app, shows(app, 'Not recognized. Try again.'), 'no match')
-  expect(await app.getByText('Locked').count()).toBe(1)
+  expect(await app.getByText('Tasty Desk is locked').count()).toBe(1)
+  expect(await app.getByText('Try again').count()).toBe(1)
   await tapUnlock(app)
-  await until(app, async () => (await app.getByText('Locked').count()) === 0, 'unlocked')
+  await until(app, async () => (await app.getByText('Tasty Desk is locked').count()) === 0, 'unlocked')
 }
 
 // Face ID / Touch ID lock with stubbed biometrics (test builds only). Once the
@@ -37,20 +38,32 @@ test(
     // the lock screen covers the fixture control: it locks a little after it was asked to
     await refixture(app, { biometry: 'fail,wrong,pass', lockin: '3000' })
     await unlockInThree(app)
-    await until(app, exists(app, 'tab-watch'), 'the desk')
+    await until(app, exists(app, 'page-lists'), 'the desk')
   },
   { targets: ['ios'] }
 )
 
 test(
-  'lock: an open sheet is still open after it',
+  'lock: Settings stays open through a lock',
   async () => {
     const app = await desk()
-    await refixture(app, { biometry: 'fail,wrong,pass', lockin: '8000' })
+    await refixture(app, { tab: 'portfolio', biometry: 'fail,wrong,pass', lockin: '8000' })
     await app.getByTestId('open-settings').tap()
     await until(app, exists(app, 'settings-conn'), 'Settings')
     await unlockInThree(app)
     await until(app, exists(app, 'settings-conn'), 'Settings, still open')
+  },
+  { targets: ['ios'] }
+)
+
+test(
+  'lock: an open ticket sheet is still open after it',
+  async () => {
+    const app = await desk()
+    await refixture(app, { biometry: 'fail,wrong,pass', lockin: '8000', tab: 'ticket' })
+    await until(app, exists(app, 'ticket-sheet'), 'the ticket sheet')
+    await unlockInThree(app)
+    await until(app, exists(app, 'ticket-sheet'), 'the same ticket sheet')
   },
   { targets: ['ios'] }
 )

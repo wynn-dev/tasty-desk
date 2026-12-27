@@ -4,6 +4,7 @@
 // On iOS the cover lies beneath the lock window, which hides the sheets too
 // (lib/lock.ts): it is there from the first frame, before that window is up.
 import type { AgentApproval, OrderIntent } from '@tasty-desk/core/types'
+import mark from '../assets/splash.png'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { openSheets, type OpenSheet } from '../lib/answers'
@@ -35,14 +36,12 @@ export function LockCover() {
   if (!s.locked) return null
   return (
     <div className="cover" data-testid="lock-cover" style={{ zIndex: 50 }}>
-      <span className="brandMark">Tasty Desk</span>
-      <span className="muted" style={{ fontSize: pt(12) }}>
-        Locked
-      </span>
-      <button type="button" className="btn btnPrimary" style={{ minHeight: 48, minWidth: 220 }} disabled={s.prompting} onClick={() => void unlock()} data-testid="unlock">
-        {s.prompting ? `${bio.name}…` : `Unlock with ${bio.name}`}
+      <img src={mark} alt="" style={{ width: 64, height: 60 }} />
+      <span className="strong" role="heading" style={{ fontSize: pt(22), textAlign: 'center' }}>Tasty Desk is locked</span>
+      <button type="button" className="btn btnPrimary" style={{ minHeight: 50, minWidth: 180, fontSize: pt(17) }} disabled={s.prompting} onClick={() => void unlock()} data-testid="unlock">
+        {s.prompting ? `${bio.name}…` : s.message ? 'Try again' : 'Unlock'}
       </button>
-      {s.message ? <span className="down" style={{ fontSize: pt(12) }}>{s.message}</span> : null}
+      {s.message ? <span className="down" style={{ fontSize: pt(15), maxWidth: '90%', textAlign: 'center' }}>{s.message}</span> : null}
     </div>
   )
 }

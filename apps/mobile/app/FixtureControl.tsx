@@ -40,6 +40,14 @@ export function FixtureControl({ sheet }: { sheet?: OpenSheet }) {
   }
   const here = useStore(openSheets, (open) => uncovered(open, sheet))
   const shape = useWindowShape()
+  // the next test starts in this same process: one that says what the last one said has to be heard too
+  useEffect(() => {
+    if (sheet) return
+    return () => {
+      command.set('')
+      result.set('idle')
+    }
+  }, [])
   const watching = useStore(auditing)
   useEffect(() => {
     if (!watching || !here) return

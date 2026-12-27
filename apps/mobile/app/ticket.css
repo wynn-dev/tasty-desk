@@ -3,34 +3,33 @@
   /* a sheet longer than its room would squeeze it to this height, under its own words */
   flex: none;
   min-height: 62px;
-  padding: 8px 14px;
+  padding: 9px 22px;
   border-radius: 31px;
   border: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  color: #ffffff;
-  font-weight: 700;
-  font-size: calc(15px * var(--fs));
-  text-align: center;
-}
-.sendBuy {
-  background-color: var(--buy);
-}
-.sendSell {
-  background-color: var(--sell);
-}
-.sendChange {
+  gap: 2px;
   background-color: var(--accent-fill);
   color: var(--accent-ink);
+  text-align: center;
 }
 .sendOff {
   background-color: var(--panel-3);
   color: var(--muted);
 }
+.sendDoes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: calc(24px * var(--fs));
+  font-size: calc(17px * var(--fs));
+  font-weight: 700;
+}
+/* all that is signed, whole however many lines it takes */
 .sendSub {
-  font-size: calc(12px * var(--fs));
-  font-weight: 600;
+  font-size: calc(12.5px * var(--fs));
+  font-weight: 500;
 }

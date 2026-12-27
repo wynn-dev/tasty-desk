@@ -3,6 +3,7 @@
 import { plainWords } from '@tasty-desk/core/orderWords'
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { One } from 'one'
+import * as UI from 'one/ui'
 import { everyOrder } from '../lib/data'
 import { biometry } from '../lib/device'
 import { money } from '../lib/format'
@@ -13,6 +14,7 @@ import { useStore } from '../lib/store'
 import type { Phase } from '../lib/ticketMachine'
 import { pt } from '../lib/textScale'
 import { ActButton } from './ActButton'
+import { Glyph } from './Glyph'
 
 const TONE = { ok: 'up', wait: 'accent', bad: 'down' } as const
 
@@ -62,29 +64,38 @@ export function Warnings({ intent, shown }: { intent: OrderIntent; shown?: reado
   )
 }
 
+const SIGNS = { 'Face ID': 'faceid', 'Touch ID': 'touchid', 'Optic ID': 'opticid' } as const
+/** What the press does, by what is signed. */
+const DOES: Record<OrderIntent['operation'], string> = { place: 'Send', bracket: 'Send', replace: 'Change', cancel: 'Confirm' }
+
 /**
- * Signs and sends what was reviewed. It says every part of it, in the words
- * Face ID / Touch ID shows, and stands right under the review in the same
- * scroll area: whoever reaches it has the review in view or scrolled past it.
- * `text` replaces those words where the review itself already lists them.
+ * Signs and sends what was reviewed. Under what it does it says every part of
+ * it, in the words Face ID / Touch ID shows, and stands right under the review
+ * in the same scroll area: whoever reaches it has the review in view or
+ * scrolled past it. `text` replaces those words where the review itself
+ * already lists them. Buying and selling are told apart by the words.
  */
 export function SendButton({ phase, canSend, onSend, testID, text }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string; text?: string }) {
   const { label, intent } = phase
-  const tone = !canSend ? 'sendOff' : label.startsWith('BUY') ? 'sendBuy' : label.startsWith('SELL') ? 'sendSell' : 'sendChange'
+  const sending = phase.kind === 'sending'
+  const { name } = biometry()
   return (
     <ActButton
       terms={`${intent.id} ${text ?? label}`}
       data-testid={testID}
-      className={`sendBtn ${tone}`}
-      disabled={!canSend || phase.kind === 'sending'}
+      className={canSend ? 'sendBtn' : 'sendBtn sendOff'}
+      disabled={!canSend || sending}
       onAct={() => {
         haptic.tap('medium')
         One.Keyboard.dismiss()
         onSend()
       }}
     >
-      <span>{text ?? label}</span>
-      <span className="sendSub">{phase.kind === 'sending' ? 'Sending…' : canSend ? `Confirm with ${biometry().name} · account ${tail(intent.accountNumber)}` : 'Trading disabled'}</span>
+      <span className="sendDoes">
+        {sending ? <UI.Spinner size="regular" /> : canSend ? <Glyph name={name in SIGNS ? SIGNS[name as keyof typeof SIGNS] : 'lock.fill'} size={18} tone="ink" /> : null}
+        <span>{sending ? 'Sending' : canSend ? `${DOES[intent.operation]} with ${name}` : 'Trading is off'}</span>
+      </span>
+      <span className="sendSub">{`${(text ?? label).replaceAll(' · ', ', ')}, account ${tail(intent.accountNumber)}`}</span>
     </ActButton>
   )
 }

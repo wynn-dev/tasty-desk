@@ -197,6 +197,11 @@ export function flipLeg(d: TicketDraft, index: number, side: 'buy' | 'sell'): Ti
   return d.legs[index].side === side ? d : withLegs(d, d.legs.map((l, i) => (i === index ? { ...l, side } : l)))
 }
 
+/** This many contracts of one leg to each of the others. What the order can be said with in fewer comes out as more spreads: 2 to 2 is two of 1 to 1. */
+export function ratioLeg(d: TicketDraft, index: number, ratio: number): TicketDraft {
+  return d.legs[index].ratio === ratio ? d : lowest(withLegs(d, d.legs.map((l, i) => (i === index ? { ...l, ratio } : l))))
+}
+
 export function dropLeg(d: TicketDraft, index: number): TicketDraft {
   const legs = d.legs.filter((_, i) => i !== index)
   return legs.length ? lowest(withLegs(d, legs)) : emptyDraft()

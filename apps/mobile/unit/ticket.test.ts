@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { asChanged, bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeExit, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { asChanged, bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, ratioLeg, rowWords, stageLeg, strategyOf, tifLabel, typeExit, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { px } from '../lib/format'
 import { intentOf } from './intents'
 
@@ -25,6 +25,17 @@ function expectEveryPart(i: OrderIntent, words: string) {
     if (!exit) expect(words).toContain(typeLabel(o['order-type']))
   }
 }
+
+it('another count of one leg is another order: it starts without prices, in its lowest terms', () => {
+  const legs: TicketLeg[] = [{ instrument: C600, side: 'buy', ratio: 1 }, { instrument: C605, side: 'sell', ratio: 1 }]
+  const d: TicketDraft = { ...emptyDraft(), legs, quantity: 3, limit: 2.5, priceEffect: 'Debit', orderType: 'Limit' }
+  const wide = ratioLeg(d, 1, 2)
+  expect(wide).toMatchObject({ quantity: 3, legs: [{ ratio: 1 }, { ratio: 2 }] })
+  expect([wide.limit, wide.priceEffect]).toEqual([undefined, undefined])
+  expect(buildOrder({ ...wide, limit: 1 }, flat).legs.map((l) => l.quantity)).toEqual([3, 6])
+  expect(ratioLeg(wide, 0, 2)).toMatchObject({ quantity: 6, legs: [{ ratio: 1 }, { ratio: 1 }] })
+  expect(ratioLeg(d, 1, 1)).toBe(d)
+})
 
 describe('an exit typed beside the entry', () => {
   const plain = draftWith(AAPL, { quantity: 10, limit: 280 })

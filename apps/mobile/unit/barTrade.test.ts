@@ -119,10 +119,14 @@ describe('the button of the bar', () => {
     expect(says('Read only')).toBe(true)
   })
 
-  it('says no more on a phone that may not trade', async () => {
+  it('is Read only on a phone that may not even preview, and says no more on one that may not trade', async () => {
     order(option(685))
-    conn.set(ready(['read', 'preview']) as never)
+    conn.set(ready(['read']) as never)
     await show()
+    expect(button()).toBeUndefined()
+    expect(says('Read only')).toBe(true)
+    await act(async () => conn.set(ready(['read', 'preview']) as never))
     expect(button().children).toBe('Trade')
+    expect(says('Read only')).toBe(false)
   })
 })

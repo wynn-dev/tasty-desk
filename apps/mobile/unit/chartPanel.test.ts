@@ -25,7 +25,7 @@ const world = vi.hoisted(() => ({
   changePrice: vi.fn(),
   openTrade: vi.fn(),
   setAlert: vi.fn(),
-  conn: { state: 'ready', features: ['alerts'], device: { permissions: ['orders.modify'] } } as Record<string, unknown>,
+  conn: { state: 'ready', features: ['alerts'], device: { permissions: ['orders.modify', 'preview'] } } as Record<string, unknown>,
   working: [] as unknown[],
   quotes: {} as Record<string, { last: number }>
 }))

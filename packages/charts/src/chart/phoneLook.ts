@@ -246,7 +246,8 @@ export function paintPrices(p: Painter, g: PhonePlace, lines: readonly PhoneLine
   const tags: { y: number; h: number; text: string; line?: PhoneLine }[] = []
   // placeTags centres the first 18 points of a tag on its price
   const centred = (y: number) => y - h / 2 + 9
-  for (const l of lines) if (inView(g, l.y) && !tags.some((t) => t.text === l.price && t.line!.color === l.color)) tags.push({ y: centred(l.y), h: h + 1, text: l.price, line: l })
+  // without an axis there is no place for them
+  if (g.axisW) for (const l of lines) if (inView(g, l.y) && !tags.some((t) => t.text === l.price && t.line!.color === l.color)) tags.push({ y: centred(l.y), h: h + 1, text: l.price, line: l })
   let pin = -1
   if (last && inView(g, last.y)) {
     const note = last.note && g.bottom - g.top >= 120 ? 13 : 0

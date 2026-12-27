@@ -103,6 +103,20 @@ Keep the canvas at full size and pass gestures in its coordinates. The host shou
 
 [466 × 678 pt](docs/overlay-466.png) and [402 × 874 pt](docs/overlay-402.png) in both themes, with the space for the host controls left open.
 
+### Phone look
+
+`look: 'phone'` is for a small screen held in the hand; without it nothing below draws. The legend wraps and folds to two
+rows, a line carries a rounded tag with words, one whose price is out of view keeps a tag at the edge, and study panes
+share the bottom of the plot, two at a time.
+
+| Calls | |
+|---|---|
+| `PositionLine.words`, `OrderLine.words/name/tone/draft`, `AlertLine.reached` | what the tags say and how they look |
+| `onTap(tap)`, `selectLine(id)`, `onLineSelect(id)` | a tag, line or legend name was tapped; the line in hand has a handle, and only it can be dragged |
+| `setTitled`, `setLegendTag`, `setTagScale(1..1.3)`, `setMotion(on)`, `showLines(on)` | symbol and interval in the legend, its outlined tag, larger tags, no movement, lines away |
+| `followRows({prices, rowHeight, offset})`, `onRowsDrag(dy)`, `onRowsDragEnd(velocity)` | heights follow a table's rows (an option chain's strikes): no price axis or study panes, and a vertical drag is the table's |
+| `setZones([{from?, to?, color}])`, `setLevels([{price, text, color, dash?}])` | bands and marks behind the bars |
+
 ### Layers and the frame loop
 
 The engine paints three layers. Each layer is invalidated separately, and the host repaints only the ones that are dirty:

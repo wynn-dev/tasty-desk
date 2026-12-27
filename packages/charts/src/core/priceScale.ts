@@ -25,7 +25,19 @@ export class PriceScale {
   /** Fixed range (e.g. RSI 0–100); disables auto-scale when set. */
   fixed: [number, number] | null = null
 
+  /** Prices of evenly spaced rows, one after another: a price stands at its row, or between two. Overrules the mode. */
+  rows: readonly number[] | null = null
+
   transform(p: number): number {
+    return this.rows ? -rowOf(this.rows, p) : this.ofPrice(p)
+  }
+
+  untransform(v: number): number {
+    return this.rows ? priceOfRow(this.rows, -v) : this.toPrice(v)
+  }
+
+  /** A price in the mode's scale space, also while rows are followed. */
+  ofPrice(p: number): number {
     switch (this.mode) {
       case 'log':
         return Math.log10(p > 1e-12 ? p : 1e-12)
@@ -36,7 +48,7 @@ export class PriceScale {
     }
   }
 
-  untransform(v: number): number {
+  toPrice(v: number): number {
     switch (this.mode) {
       case 'log':
         return Math.pow(10, v)
@@ -149,6 +161,23 @@ export class PriceScale {
     const target = Math.max(2, Math.floor(this.height / minSpacing))
     return niceStep((this.max - this.min) / target)
   }
+}
+
+/** How many rows down `price` stands, linear between two and by the end's own step past the first and the last. */
+function rowOf(rows: readonly number[], price: number): number {
+  const down = rows[1]! < rows[0]!
+  let lo = 0, hi = rows.length - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    if (down ? price <= rows[mid]! : price >= rows[mid]!) lo = mid
+    else hi = mid
+  }
+  return lo + (price - rows[lo]!) / (rows[hi]! - rows[lo]!)
+}
+
+function priceOfRow(rows: readonly number[], row: number): number {
+  const lo = Math.max(0, Math.min(rows.length - 2, Math.floor(row)))
+  return rows[lo]! + (row - lo) * (rows[lo + 1]! - rows[lo]!)
 }
 
 export function niceStep(raw: number): number {

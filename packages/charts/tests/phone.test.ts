@@ -137,6 +137,53 @@ describe('the phone look', () => {
     expect(p.overlay.texts()).toContain('SIM')
   })
 
+  it('stands every price at its row while it follows a table, and gives the drag up or down to it', () => {
+    const { chart, p, paint } = phone()
+    const { min, max } = chart.mainScale
+    chart.setAutoScale(false)
+    const kept = chart.getState().priceScale
+    chart.addIndicator('rsi')
+    const prices = [170, 165, 162.5, 160, 155, 150, 145, 140]
+    chart.followRows({ prices, rowHeight: 44, offset: 30 })
+    paint()
+    prices.forEach((price, i) => expect(chart.mainScale.toY(price)).toBeCloseTo(30 + (i + 0.5) * 44))
+    // between two rows and past the last one
+    expect(chart.mainScale.toY(152.5)).toBeCloseTo(30 + 5 * 44)
+    expect(chart.mainScale.toY(135)).toBeCloseTo(30 + 8.5 * 44)
+    expect(chart.mainScale.fromY(30 + 5 * 44)).toBeCloseTo(152.5)
+    expect(chart.plotWidth).toBe(466 - INSETS.right)
+    expect(chart.mainPane.bottom).toBe(678 - INSETS.bottom - 24)
+    expect(p.background.texts().filter((t) => /^\d+(\.\d+)?$/.test(t))).toEqual([])
+    expect(chart.getState().priceScale).toEqual(kept)
+
+    const moved: number[] = []
+    const ended = vi.fn()
+    chart.on({ onRowsDrag: (dy) => moved.push(dy), onRowsDragEnd: ended })
+    const at = chart.timeScale.rightIndex
+    drag(chart, 200, 300, 240)
+    expect(moved.reduce((a, b) => a + b, 0)).toBe(-60)
+    expect(ended.mock.calls[0]![0]).toBeLessThan(-500)
+    expect(chart.timeScale.rightIndex).toBe(at)
+    expect(chart.mainScale.toY(170)).toBeCloseTo(52)
+
+    chart.followRows({ prices, rowHeight: 44, offset: -14 })
+    paint()
+    expect(chart.mainScale.toY(170)).toBeCloseTo(8)
+    chart.followRows(null)
+    paint()
+    expect([chart.mainScale.min, chart.mainScale.max]).toEqual([min, max])
+  })
+
+  it('draws bands behind the bars and named levels over them, where their prices are', () => {
+    const { chart, p, at, paint } = phone()
+    chart.setZones([{ from: at(-1), to: at(1), color: 'band' }, { to: at(-3), color: 'low' }])
+    chart.setLevels([{ price: at(-2), text: 'Break-even', color: 'mark' }])
+    expect(paint().left).toContain('Break-even')
+    const y = (d: number) => chart.mainScale.toY(at(d))
+    const bands = p.main.ops.flatMap((o) => (o.op === 'fillRect' && ['band', 'low'].includes(o.color as string) ? [[o.y, o.y + o.h]] : []))
+    expect(bands).toEqual([[y(1), y(-1)], [y(-3), chart.mainPane.bottom]])
+  })
+
   it('is off unless asked for', () => {
     const chart = new ChartEngine({ interval: '1m' })
     expect(chart.phone).toBe(false)

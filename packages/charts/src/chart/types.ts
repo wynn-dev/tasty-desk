@@ -63,6 +63,31 @@ export interface AlertLine {
   reached?: boolean
 }
 
+/** A band of prices behind the bars, over the whole width. A side left out has no end. */
+export interface PriceZone {
+  from?: number
+  to?: number
+  color: string
+}
+
+/** A thin line at a price with small words over its left end. It only marks: nothing takes hold of it. */
+export interface PriceLevel {
+  price: number
+  text: string
+  color: string
+  dash?: readonly number[]
+}
+
+/**
+ * The rows of a table beside the chart, whose prices the chart's own heights follow. `prices` runs from the top row
+ * down, and `prices[i]` stands at y = offset + (i + 0.5) × rowHeight, in the chart's points.
+ */
+export interface FollowedRows {
+  prices: readonly number[]
+  rowHeight: number
+  offset: number
+}
+
 /** Something of the chart itself that a finger tapped, in the phone look. */
 export interface ChartTap {
   /**
@@ -127,6 +152,10 @@ export interface ChartCallbacks {
   onTap?(tap: ChartTap): void
   /** Phone look: the line in hand changed. It shows a handle, and only it can be dragged. */
   onLineSelect?(id: string | null): void
+  /** While rows are followed (followRows): a finger on the plot moved up or down by `dy` points, for the table to scroll by. */
+  onRowsDrag?(dy: number): void
+  /** It was lifted, at `velocity` points a second downwards. */
+  onRowsDragEnd?(velocity: number): void
   /** Indicators, scales, series type, drawings changed: persist getState(). */
   onStateChange?(): void
 }

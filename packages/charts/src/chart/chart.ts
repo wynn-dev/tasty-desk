@@ -60,6 +60,7 @@ import {
   type ChartState,
   type ChartTap,
   type CrosshairInfo,
+  type FollowedRows,
   type HitTarget,
   LAYER_ALL,
   LAYER_BACKGROUND,
@@ -69,6 +70,8 @@ import {
   type MagnetMode,
   type OrderLine,
   type PositionLine,
+  type PriceLevel,
+  type PriceZone,
   type SharedCrosshair
 } from './types.ts'
 
@@ -106,7 +109,8 @@ interface CompareSeries {
 }
 
 type DragState =
-  | { kind: 'pan'; lastX: number; lastY: number; pane: number; moved: boolean; pointer: string }
+  /** `rows`: up or down, which scrolls the rows it follows and not the chart */
+  | { kind: 'pan'; lastX: number; lastY: number; pane: number; moved: boolean; pointer: string; rows?: boolean }
   | { kind: 'price-axis'; pane: number; lastY: number; moved: boolean }
   | { kind: 'time-axis'; lastX: number }
   | { kind: 'separator'; index: number; lastY: number }
@@ -241,6 +245,11 @@ export class ChartEngine {
   private priceBoxes: PhoneBox[] = []
   private legendBoxes: PhoneBox[] = []
   private frameAt = 0
+
+  /** The rows whose heights the prices stand at, and the range there was before. */
+  private rows: (FollowedRows & { min: number; max: number }) | null = null
+  private zones: readonly PriceZone[] = []
+  private levels: readonly PriceLevel[] = []
 
   // options
   theme: ChartTheme
@@ -773,11 +782,46 @@ export class ChartEngine {
     this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 
+  /** Bands of prices behind the bars, over the whole width. */
+  setZones(list: readonly PriceZone[]): void {
+    this.zones = list
+    this.invalidate(LAYER_MAIN)
+  }
+
+  /** Thin lines with small words, which nothing takes hold of. */
+  setLevels(list: readonly PriceLevel[]): void {
+    this.levels = list
+    this.invalidate(LAYER_MAIN)
+  }
+
+  /**
+   * Phone look: stand every price at the height of its row in a table beside the chart, which scrolls. The chart has
+   * no price axis, study panes or range of its own meanwhile, and up and down on the plot go to `onRowsDrag`.
+   * Null, or fewer than two prices: its own range again. None of it is in getState().
+   */
+  followRows(rows: FollowedRows | null): void {
+    const sc = this.mainScale
+    if (rows && rows.prices.length > 1) {
+      if (!this.rows) this.axisWidth = 0
+      const { min, max } = this.rows ?? sc
+      this.rows = { ...rows, min, max }
+      sc.rows = rows.prices
+      this.refit = undefined
+    } else {
+      if (!this.rows) return
+      ;[sc.min, sc.max] = [this.rows.min, this.rows.max]
+      this.rows = sc.rows = null
+      this.axisWidth = MIN_AXIS_W
+    }
+    this.invalidate(LAYER_ALL)
+  }
+
   // -------------------------------------------------------------------------
   // State
 
   getState(): ChartState {
     const ms = this.mainScale
+    const { min, max } = this.rows ?? ms
     return {
       version: 1,
       seriesType: this.seriesType,
@@ -788,7 +832,7 @@ export class ChartEngine {
       priceScale: {
         mode: this.priceMode,
         autoScale: ms.autoScale,
-        ...(ms.autoScale ? {} : { min: ms.untransform(ms.min), max: ms.untransform(ms.max) })
+        ...(ms.autoScale ? {} : { min: ms.toPrice(min), max: ms.toPrice(max) })
       },
       timeScale: {
         barSpacing: this.timeScale.barSpacing,
@@ -825,8 +869,9 @@ export class ChartEngine {
       if (!this.compare) this.mainScale.mode = s.priceScale.mode
       this.mainScale.autoScale = s.priceScale.autoScale
       if (!s.priceScale.autoScale && s.priceScale.min !== undefined && s.priceScale.max !== undefined) {
-        this.mainScale.min = this.mainScale.transform(s.priceScale.min)
-        this.mainScale.max = this.mainScale.transform(s.priceScale.max)
+        const range = this.rows ?? this.mainScale
+        range.min = this.mainScale.ofPrice(s.priceScale.min)
+        range.max = this.mainScale.ofPrice(s.priceScale.max)
       }
     }
     if (s.timeScale) {
@@ -971,7 +1016,7 @@ export class ChartEngine {
     let y = this.timeAxisY
     for (let k = studies; k > 0; k--) {
       const p = this.panes[k]!
-      p.height = k >= this.firstStudy && k <= last ? h : 0
+      p.height = !this.rows && k >= this.firstStudy && k <= last ? h : 0
       y -= p.height
       p.top = p.scale.top = y
       p.scale.height = p.height || 1
@@ -1057,7 +1102,10 @@ export class ChartEngine {
       const sc = pane.scale
       if (pane.main) {
         if (sc.mode === 'percent' && i1 >= i0) sc.base = disp.close[i0]! || 1
-        if (sc.autoScale && i1 >= i0) {
+        if (this.rows) {
+          sc.max = this.rows.offset / this.rows.rowHeight + 0.5
+          sc.min = sc.max - sc.height / this.rows.rowHeight
+        } else if (sc.autoScale && i1 >= i0) {
           const ohlc = this.seriesType !== 'line' && this.seriesType !== 'area' && this.seriesType !== 'baseline'
           let lo = Infinity, hi = -Infinity
           for (let i = i0; i <= i1; i++) {
@@ -1181,7 +1229,7 @@ export class ChartEngine {
 
   /** Bring the lines with a name, and the position they belong to, into the fitted range; false: only the bars again. */
   showLines(on: boolean): void {
-    if (this.wide === on && this.mainScale.autoScale) return
+    if (this.rows || (this.wide === on && this.mainScale.autoScale)) return
     this.wide = on
     this.fitAgain()
   }
@@ -1326,6 +1374,7 @@ export class ChartEngine {
     let maxLabelW = 0
     p.setFont(t.fontSize, 400)
     for (const pane of this.panes) {
+      if (this.rows) break
       const n = pane.scale.ticks(tickValues, this.labelGap(pane))
       for (let k = 0; k < n; k++) {
         const y = pane.scale.yOf(tickValues[k]!)
@@ -1368,6 +1417,7 @@ export class ChartEngine {
     this.priceLabelYs.length = 0
     p.setFillColor(t.text)
     for (const pane of this.panes) {
+      if (this.rows) break
       const n = pane.scale.ticks(tickValues, this.labelGap(pane))
       for (let k = 0; k < n; k++) {
         const y = pane.scale.yOf(tickValues[k]!)
@@ -1398,7 +1448,7 @@ export class ChartEngine {
     }
 
     // grow/shrink the axis to fit labels (takes effect next frame)
-    const need = Math.max(MIN_AXIS_W, Math.ceil(maxLabelW + 16))
+    const need = this.rows ? 0 : Math.max(MIN_AXIS_W, Math.ceil(maxLabelW + 16))
     if (need > this.axisWidth || need < this.axisWidth - 12) {
       this.axisWidth = need
       this.invalidate(LAYER_ALL)
@@ -1457,6 +1507,13 @@ export class ChartEngine {
     p.clipRect(0, 0, right, below ? this.height : mp.bottom)
     if (below) p.clipOutRect?.(0, this.timeAxisY, this.width, TIME_AXIS_H)
     if (beyond) p.clipOutRect?.(plotW, 0, this.axisWidth, this.timeAxisY)
+    for (const z of this.zones) {
+      const top = Math.max(0, z.to === undefined ? 0 : ms.toY(z.to))
+      const bottom = Math.min(this.height, z.from === undefined ? mp.bottom : ms.toY(z.from))
+      if (bottom <= top) continue
+      p.setFillColor(z.color)
+      p.fillRect(0, top, right, bottom - top)
+    }
     if (i1 >= i0) {
       if (this.showVolume) {
         if (this.phone) p.setAlpha(PHONE.volumeAlpha)
@@ -1493,6 +1550,14 @@ export class ChartEngine {
     for (const d of this.drawings) {
       if (d.id === active) continue
       renderDrawing(p, d, this.coords, t, { selected: d.id === this.selectedId, hovered: d.id === this.hoverId })
+    }
+    for (const l of this.levels) {
+      const y = ms.toY(l.price)
+      if (y < mp.top || y > mp.bottom) continue
+      this.hLine(p, y, l.color, l.dash ?? SOLID, 0, right)
+      p.setFont(10, 500)
+      p.setFillColor(l.color)
+      p.fillText(l.text, this.insets.left + 8, y - 7, 'left', 'middle')
     }
     if (this.showLastPrice && n > 0) {
       const last = this.series.close[n - 1]!
@@ -2006,7 +2071,7 @@ export class ChartEngine {
       // on past the axis, beside the controls that float there
       if (this.insets.right && y >= this.mainPane.top && y <= this.mainPane.bottom) this.hLine(p, y, t.lastPrice ?? (up ? t.up : t.down), DOTTED, this.plotWidth + this.axisWidth, this.width)
     }
-    this.priceBoxes = paintPrices(p, this.phonePlace(), this.phoneLines(), mark, this.priceLabelYs, this.tagScale)
+    this.priceBoxes = paintPrices(p, this.phonePlace(), this.phoneLines(), this.rows ? undefined : mark, this.priceLabelYs, this.tagScale)
   }
 
   private paintPhoneLegends(p: Painter, at: number | undefined): void {
@@ -2681,14 +2746,24 @@ export class ChartEngine {
       case 'pan': {
         const dx = x - d.lastX, dy = y - d.lastY
         if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3) return
+        if (!d.moved && this.rows && Math.abs(dy) > Math.abs(dx)) {
+          d.rows = true
+          this.kinetic.reset()
+        }
         d.moved = true
         this.cursor = 'grabbing'
         if (this.touchCrosshair) {
           this.touchCrosshair = false
           this.setCrosshair(0, 0, false)
         }
+        if (d.rows) {
+          d.lastY = y
+          this.kinetic.sample(y, time)
+          this.opts.onRowsDrag?.(dy)
+          return
+        }
         this.timeScale.scrollBy(dx)
-        const sc = this.panes[d.pane]?.scale
+        const sc = this.rows ? undefined : this.panes[d.pane]?.scale
         if (sc && !sc.autoScale) sc.pan(dy)
         d.lastX = x
         d.lastY = y
@@ -2777,6 +2852,12 @@ export class ChartEngine {
     switch (d.kind) {
       case 'pan':
         this.cursor = 'crosshair'
+        if (d.rows) {
+          const velocity = this.kinetic.release(time) ? this.kinetic.velocity * 1000 : 0
+          this.kinetic.reset()
+          this.opts.onRowsDragEnd?.(velocity)
+          return
+        }
         if (d.moved && (pointer === 'touch' || this.opts.kineticMouse !== false)) {
           if (this.kinetic.release(time)) this.invalidate(LAYER_ALL)
         }

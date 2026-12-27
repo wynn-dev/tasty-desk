@@ -10,8 +10,6 @@ import {
   DRAWING_TYPES,
   SERIES_TYPES,
   US_EQUITY_SESSION,
-  darkTheme,
-  lightTheme,
   listIndicators,
   type ChartCallbacks,
   type Drawing,
@@ -36,6 +34,7 @@ import { chartHere, type ChartControls } from '../lib/chartHere'
 import { orderTags, positionTags } from '../lib/chartLines'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { chartView } from '../lib/chartView'
+import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
 import { bindDrawings } from '../lib/drawings'
@@ -53,6 +52,7 @@ import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
 import { ordersForChart } from '../lib/orderRows'
 import { snapLines } from '../lib/ticks'
+import { chartTheme } from './chartTheme'
 import { useSize } from './size'
 import { useDark } from './theme'
 import { TEST_HOOKS } from '../lib/hooks'
@@ -61,57 +61,11 @@ import { barText, pt, useTextScale } from '../lib/textScale'
 import { useOrders } from '../lib/useOrders'
 import { SheetBody, SheetTitle, TallSheet } from './SheetBody'
 
-const engineInterval = (id: IntervalId) => (id === '1D' ? '1d' : id === '1W' ? '1w' : id)
-
-const SERIES_LABEL: Record<SeriesType, string> = {
-  candles: 'Candles',
-  hollow: 'Hollow',
-  'heikin-ashi': 'Heikin Ashi',
-  bars: 'OHLC bars',
-  line: 'Line',
-  area: 'Area',
-  baseline: 'Baseline'
-}
-const TOOL_LABEL: Record<DrawingType, string> = {
-  trend: 'Trend line',
-  ray: 'Ray',
-  extended: 'Extended line',
-  hline: 'Horizontal line',
-  hray: 'Horizontal ray',
-  vline: 'Vertical line',
-  channel: 'Parallel channel',
-  rect: 'Rectangle',
-  'fib-retracement': 'Fib retracement',
-  'fib-extension': 'Fib extension',
-  'price-range': 'Price range',
-  'date-range': 'Date range',
-  measure: 'Measure',
-  long: 'Long position',
-  short: 'Short position',
-  text: 'Note',
-  arrow: 'Arrow'
-}
-
 /** what the engine writes on a note until it has words */
 const NEW_NOTE = 'Note'
 
 /** Orders on this server go nowhere: its tag in the legend. Live has none. */
 const simulated = (env: ShownEnv | undefined) => (env === 'mock' || env === 'sandbox' ? envLabel(env) : undefined)
-
-/** On the ground of every screen (app/theme.css); without a server nothing on it is green or red. */
-const DARK = {
-  ...darkTheme, background: '#0b0b0c', accent: '#e8a93a', alert: '#e8a93a', selection: '#e8a93a', buy: '#147a50', sell: '#c23541',
-  text: '#9a9a9e', textStrong: '#f2f2f2', textFaint: '#66666b', grid: 'rgba(242,242,242,0.05)', sessionShade: 'rgba(255,255,255,0.014)', palette: ['#e8a93a', '#f2f2f2', ...darkTheme.palette.slice(2)]
-}
-const LIGHT = {
-  ...lightTheme, accent: '#8f5e07', alert: '#8f5e07', selection: '#8f5e07', up: '#0f7f54', down: '#cc2834', buy: '#147a50', sell: '#c23541',
-  text: '#66666a', textStrong: '#111111', textFaint: '#9a9a9e', grid: 'rgba(17,17,17,0.05)', sessionShade: 'rgba(0,0,0,0.018)', palette: ['#8f5e07', '#111111', ...lightTheme.palette.slice(2)]
-}
-const grey = <T extends typeof DARK>(t: T, body: string, tag: string): T => ({ ...t, up: body, down: body, buy: tag, sell: tag })
-const themeOf = (dark: boolean, live: boolean) => {
-  const t = dark ? DARK : LIGHT
-  return live ? t : dark ? grey(t, '#7c7c80', '#4a4a4e') : grey(t, '#88888c', '#66666a')
-}
 
 const toggleFull = () => {
   haptic.tap('light')
@@ -156,7 +110,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
       symbol: title,
       interval: engineInterval(interval),
       session: symbol.instrumentType === 'Future' ? CME_SESSION : US_EQUITY_SESSION,
-      theme: themeOf(dark, online),
+      theme: chartTheme(dark, online),
       look: 'phone',
       legendTag: simulated(c.status?.env),
       insets: clear,
@@ -187,7 +141,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const [seriesType, setSeriesType] = useState(engine.getState().seriesType)
   useEffect(() => setSeriesType(engine.getState().seriesType), [engine])
 
-  useEffect(() => engine.setTheme(themeOf(dark, online)), [engine, dark, online])
+  useEffect(() => engine.setTheme(chartTheme(dark, online)), [engine, dark, online])
   useEffect(() => engine.setInsets(clear), [engine, clear])
   useEffect(() => engine.setTitled(full), [engine, full])
   useEffect(() => engine.setTagScale(Math.max(1, tags)), [engine, tags])

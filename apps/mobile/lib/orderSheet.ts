@@ -13,7 +13,8 @@ import type { Order } from '@tasty-desk/core/types'
 import type { Phase } from './ticketMachine'
 
 export type OrderSheet =
-  | { kind: 'cancel'; target: CancelTarget }
+  /** `from`: the order it was opened from, while it lists that one's bracket instead */
+  | { kind: 'cancel'; target: CancelTarget; from?: string }
   /** `price`: where its line was dragged to */
   | { kind: 'change'; order: Order; price?: number }
 
@@ -42,12 +43,12 @@ function open(s: OrderSheet) {
   orderSheet.set(s)
 }
 
-/** Show what a cancel of this target ends, as the server lists it. */
-export function openCancel(target: CancelTarget) {
+/** Show what a cancel of this target ends, as the server lists it. From the sheet of another one that list is dropped, and this one takes a review and a signature of its own. */
+export function openCancel(target: CancelTarget, from?: string) {
   if (sending()) return
   editChange()
   void reviewCancel(target)
-  open({ kind: 'cancel', target })
+  open({ kind: 'cancel', target, ...(from ? { from } : null) })
 }
 
 /** Ask for a new price of a working order; one its line was dragged to is reviewed at once. */

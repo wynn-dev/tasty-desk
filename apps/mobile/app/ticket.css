@@ -586,3 +586,11 @@
 .tkAsking {
   min-height: 64px;
 }
+/* the sheet's own height is its content's: nothing to grow into */
+.tkChoice {
+  flex: none;
+}
+.tkOn {
+  background-color: var(--panel-3);
+  color: var(--text-strong);
+}

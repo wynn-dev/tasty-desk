@@ -8,5 +8,5 @@ import { ChangePrice } from './ChangePrice'
 export function OrderSheets() {
   const s = useStore(orderSheet)
   if (!s) return null
-  return s.kind === 'cancel' ? <CancelReview target={s.target} /> : <ChangePrice key={`${s.order.id}:${s.price ?? ''}`} order={s.order} price={s.price} />
+  return s.kind === 'cancel' ? <CancelReview target={s.target} from={s.from} /> : <ChangePrice key={`${s.order.id}:${s.price ?? ''}`} order={s.order} price={s.price} />
 }

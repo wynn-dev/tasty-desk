@@ -11,6 +11,7 @@ export const TabStack = ({ children }: { children: ReactNode }) => (
 /**
  * A tab's title. Beside a rail (the Duo) it would take a row of its own above
  * the content, where the selected tab says the same: none there. That orders
- * are not real money is said in the bar above the tabs.
+ * are not real money is said in the bar above the tabs. It is a tab's first
+ * screen, so there is never a way back: a test build's link leaves a button.
  */
-export const useTitle = (title: string) => ({ title: useRail() ? '' : title })
+export const useTitle = (title: string) => ({ title: useRail() ? '' : title, headerBackVisible: false })

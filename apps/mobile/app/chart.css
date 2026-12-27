@@ -25,7 +25,7 @@
   text-align: center;
   pointer-events: box-none;
 }
-/* over the end of the plot: why something was refused, and the bar's words while there is no bar */
+/* over the end of the plot: why something was refused, and what the bar would say while it is away */
 .plotFoot {
   position: absolute;
   display: flex;

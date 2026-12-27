@@ -9,6 +9,12 @@ export type Take = (typeof TAKES)[number]
 
 export const barTakes = createStore<Partial<Record<Take, ReactNode>>>({})
 export const firstTake = (t: Partial<Record<Take, ReactNode>>): ReactNode => t[TAKES.find((k) => t[k])!]
+/**
+ * What of it stands on the chart itself, in a strip at its floor, because the bar is away: in full screen, and while a
+ * ticket is open. The ticket has the legs already, and drops an order that was dragged.
+ */
+export const onChart = (t: Partial<Record<Take, ReactNode>>, at: { ticket: boolean; full: boolean }): ReactNode =>
+  at.ticket ? (t.drawing ?? t.alert) : at.full ? firstTake(t) : undefined
 
 /** `content`: nothing gives the bar back. Keep it the same element while it says the same. */
 export function useBarTake(kind: Take, content: ReactNode) {

@@ -12,7 +12,7 @@ import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assistive } from '../lib/assistive'
-import { barTakes, firstTake } from '../lib/barTakes'
+import { barTakes, onChart } from '../lib/barTakes'
 import { legendFits, legendRoom, overSheet } from '../lib/chartFit'
 import { chartHere, type ChartControls } from '../lib/chartHere'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
@@ -359,7 +359,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   // never one of the chart before
   const row = hold?.of === engine ? { at: hold, items: holdItems(hold) } : touched?.of === engine && !(touched.kind === 'alert' && alerts.locked) ? { at: touched, items: touchedItems(touched) } : null
 
-  const take = useStore(barTakes, firstTake)
+  const take = useStore(barTakes, (t) => onChart(t, { ticket, full }))
   const assist = useStore(assistive)
   const { drawn, pale } = bars
   const none =
@@ -385,11 +385,11 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
         ) : null}
         {assist ? <ChartAssist spoken={spoken} acts={assistActs()} clear={clear} /> : null}
         {row ? <GlassRow {...row} size={size} clear={{ ...clear, bottom: clear.bottom + TIMES }} testID={row.at === hold ? 'hold' : 'touched'} /> : null}
-        {refused || (full && take) ? (
+        {refused || take ? (
           <div className="plotFoot" style={{ left: clear.left + 8, right: clear.right + 8, bottom: clear.bottom + TIMES + 8 }}>
             {refused ? <NoticeStrip sign="bad" title={refused} onClose={() => refuse(null)} testID="chart-refused" /> : null}
-            {full && take ? (
-              <UI.Glass className="plotBar" style={{ borderRadius: 26 }}>
+            {take ? (
+              <UI.Glass className="plotBar" data-testid="chart-strip" style={{ borderRadius: 26 }}>
                 {take}
               </UI.Glass>
             ) : null}

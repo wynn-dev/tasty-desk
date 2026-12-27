@@ -325,6 +325,38 @@ it('an alert set where the finger held is said in the bar and can be taken back'
   expect(firstTake(barTakes.get())).toBeUndefined()
 })
 
+it('while a ticket has the bar away the tools and an alert that was set stand on the chart, and the picked legs do not', () => {
+  const panel = open()
+  const strip = () => panel.find(byId('chart-strip'))?.props.children
+  chartHere.get()!.draw()
+  panel.render()
+  // the bar has them
+  expect(barTakes.get().drawing).toBeTruthy()
+  expect(strip()).toBeUndefined()
+  for (const full of [false, true]) {
+    ticketOpen.set(true)
+    ui.set((s) => ({ ...s, chartFullscreen: full }))
+    panel.render()
+    expect(strip()).toBe(barTakes.get().drawing)
+  }
+  chartHere.get()!.draw()
+  panel.render()
+  barTakes.set({ legs: 'legs' })
+  panel.render()
+  expect(strip()).toBeUndefined()
+  barTakes.set({ legs: 'legs', alert: 'set' })
+  panel.render()
+  expect(strip()).toBe('set')
+  // full screen with no ticket says all the bar would
+  ticketOpen.set(false)
+  barTakes.set({ legs: 'legs' })
+  panel.render()
+  expect(strip()).toBe('legs')
+  ui.set((s) => ({ ...s, chartFullscreen: false }))
+  panel.render()
+  expect(strip()).toBeUndefined()
+})
+
 it('a draft line dragged moves the price in the ticket, and never opens a change', () => {
   draftLines.set([{ id: 'stop', price: 95, label: 'Stop -$390', draggable: true }])
   const panel = open()

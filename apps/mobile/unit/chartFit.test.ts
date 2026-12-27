@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { legendFits, legendRoom, lowSheet, overSheet } from '../lib/chartFit'
+import { legendFits, legendRoom, legendTop, lowSheet, overSheet } from '../lib/chartFit'
 
 it('keeps the legend off a small plot', () => {
   expect(legendFits(816, 197)).toBe(false)
@@ -17,6 +17,12 @@ it('prices end above a sheet over the chart, where there is room for both', () =
   // a sheet that fills the window, and a chart with the list below it
   expect(overSheet(bar, 402, 402)).toBe(bar)
   expect(overSheet({ ...bar, bottom: 0 }, 500, 361)).toMatchObject({ bottom: 0 })
+})
+
+it("in full screen the legend moves up beside a housing, and stays below an iPad's status bar", () => {
+  // the 18 Pro, an iPad, the Duo, whose clock is in the corner
+  expect([62, 32, 24, 0].map((top) => legendTop(top, true))).toEqual([58, 36, 28, 12])
+  expect([62, 32, 0].map((top) => legendTop(top, false))).toEqual([76, 46, 14])
 })
 
 it('the legend makes room for the buttons of a navigation bar over it', () => {

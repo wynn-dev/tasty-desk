@@ -13,7 +13,7 @@ import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assistive } from '../lib/assistive'
 import { barTakes, onChart } from '../lib/barTakes'
-import { legendFits, legendRoom, overSheet } from '../lib/chartFit'
+import { legendFits, legendRoom, legendTop, overSheet } from '../lib/chartFit'
 import { chartHere, type ChartControls } from '../lib/chartHere'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
@@ -56,11 +56,6 @@ const toggleFull = () => {
   ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))
 }
 
-/**
- * The legend's distance from what is above it: the window's edge, or below a
- * clock. With the bars away it may move up beside the housing, never under it.
- */
-const topOf = (clear: Insets, full: boolean) => (full ? (clear.top ? clear.top - 4 : 12) : clear.top + 14)
 /** The times under the plot. */
 const TIMES = 28
 
@@ -96,7 +91,7 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const size = useSize(host)
   const ticket = useStore(ticketOpen)
   const covers = Math.max(useStore(ticketCovers), useIndicatorsCover(!!sheet))
-  const clear = useMemo(() => overSheet({ ...covered, top: topOf(covered, full) }, size.h, covers), [covered, full, size.h, covers])
+  const clear = useMemo(() => overSheet({ ...covered, top: legendTop(covered.top, full) }, size.h, covers), [covered, full, size.h, covers])
   const { trouble } = connWords(c, useStore(lastReady))
   const tag = full ? simulated(c.status?.env) : undefined
   // what the engine reports

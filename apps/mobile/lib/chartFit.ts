@@ -18,6 +18,14 @@ const LEAST = 120
 export const overSheet = (clear: Insets, height: number, covers: number): Insets =>
   clear.bottom && covers > clear.bottom && height - clear.top - covers >= LEAST ? { ...clear, bottom: covers } : clear
 
+/** From this on a safe area at the top spares a housing, and ends well below its clock. An iPad's status bar is lower, and its words fill it. */
+const HOUSING = 40
+/**
+ * Where the legend begins, `top` being covered: below the window's edge or the
+ * bars. With them away it may move up beside the housing, never into a status bar.
+ */
+export const legendTop = (top: number, full: boolean) => (!full ? top + 14 : !top ? 12 : top < HOUSING ? top + 4 : top - 4)
+
 /** The two buttons of the navigation bar, from the right edge: they begin at 137 of the 18 Pro's points, and a little further in on wider phones. */
 const BUTTONS = 146
 /**

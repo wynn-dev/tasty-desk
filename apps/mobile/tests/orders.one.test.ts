@@ -77,7 +77,7 @@ test(
     // the notice leads with the change, and nothing is left of the one that placed the order
     await until(app, async () => (await answer(app)).includes(`Working, order ${changed.orderId}, changed from ${placed.orderId}`), 'the notice of the change')
     const now = await answer(app)
-    expect(now.includes('Limit moved to 1.05') && now.includes('buy to close 1 SPY') && !now.includes('1.00')).toBe(true)
+    expect(now.includes('Take profit moved to 1.05') && now.includes('buy to close 1 SPY') && !now.includes('1.00')).toBe(true)
     // it went as asked, so it leaves by itself
     await until(app, async () => (await app.getByTestId('answer-close').count()) === 0, 'the notice left')
 
@@ -98,8 +98,8 @@ test(
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
     await until(app, exists(app, `done-${changed.orderId}`), 'the replacement really was cancelled')
-    await until(app, async () => (await answer(app)).includes('Order cancelled'), 'the notice of the cancel')
-    expect((await answer(app)).includes(`Order ${changed.orderId}, buy to close 1 SPY`)).toBe(true)
+    await until(app, async () => (await answer(app)).includes('Take profit cancelled'), 'the notice of the cancel')
+    expect((await answer(app)).includes(`Order ${changed.orderId}`)).toBe(true)
     await until(app, async () => (await app.getByTestId('answer-close').count()) === 0, 'the notice left')
 
     const rows = s.audit(50)
@@ -154,7 +154,7 @@ test(
     expect(await exists(app, 'orders')()).toBe(true)
     await refixture(app, { tab: 'options' })
     await until(app, exists(app, 'answer-open'), 'its result')
-    expect((await answer(app)).includes('Order cancelled')).toBe(true)
+    expect((await answer(app)).includes('Take profit cancelled')).toBe(true)
     await closeAnswer(app)
   },
   { targets: ['ios'] }
@@ -180,12 +180,13 @@ test(
     await app.getByTestId('ticket-buy-symbol').tap()
     await until(app, exists(app, 'ticket-limit'), 'limit field')
     // what is held of it is said there, and one tap fills in the order for all of it, once
-    await until(app, async () => (await app.getByTestId('ticket-held').text()) === '2 short', 'what is held')
+    await until(app, shows(app, '2 short'), 'what is held')
     await until(app, async () => (await app.getByTestId('ticket-close-held').text()) === 'Close 2', 'its button')
+    const before = s.intents().length
     await app.getByTestId('ticket-close-held').tap()
-    await until(app, async () => (await app.getByTestId('ticket-held-says').text()) === 'This order closes it', 'the ticket is that order')
+    await until(app, shows(app, 'This order closes it'), 'the ticket is that order')
     expect(await app.getByTestId('ticket-close-held').count()).toBe(0)
-    expect(s.intents().length).toBe(0)
+    expect(s.intents().length).toBe(before)
     await type(app, 'ticket-qty', '1')
     await until(app, exists(app, 'ticket-close-held'), 'the button again, for an order that closes 1')
     await type(app, 'ticket-limit', '1')

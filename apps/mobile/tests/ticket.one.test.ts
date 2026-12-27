@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, refixture, scrollTicket, shows, type, until } from './support/app'
+import { exists, fixture, pickInMenu, refixture, scrollTicket, shows, type, until } from './support/app'
 import { pickSymbol } from './support/pick'
 import { confirm } from './support/press'
 import { testServer } from './support/server'
@@ -91,7 +91,7 @@ test(
     const before = sends()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
     await until(app, exists(app, 'ticket-limit'), 'an order to start with')
-    await app.getByTestId('ticket-type-switch-stop-limit').tap()
+    await pickInMenu(app, 'Order type, Limit', 'Stop limit')
     await until(app, exists(app, 'ticket-stop'), 'stop field')
     // the sheet grows by a row, and Review moves with it
     await app.clock.advance(1500)

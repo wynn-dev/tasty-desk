@@ -1,6 +1,6 @@
 // The navigation bar every tab has: the system's, with the content beneath it.
 import { Stack } from 'one'
-import type { ComponentProps, ReactNode } from 'react'
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import { chartHere } from '../lib/chartHere'
 import { haptic } from '../lib/haptics'
 import { ui } from '../lib/state'
@@ -48,6 +48,13 @@ const none = () => []
  * neither of the two: under them in a rail, else before them.
  */
 export function BarItems({ options }: { options?: Options }) {
+  // a title of ours that comes in the same moment as its bar is drawn but never put into it
+  const [up, setUp] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setUp(true), 50)
+    return () => clearTimeout(t)
+  }, [])
+  const early = !up && typeof (options as { headerTitle?: unknown } | undefined)?.headerTitle === 'function'
   const full = useStore(ui, (s) => s.chartFullscreen)
   const chart = useChartItems()
   const rail = useRail()
@@ -68,6 +75,7 @@ export function BarItems({ options }: { options?: Options }) {
         unstable_headerLeftItems: none,
         unstable_headerRightItems: none,
         ...options,
+        ...(early ? { headerTitle: '' } : null),
         // each of them said every time: what is left out would stay as it was
         ...(full ? { headerTitle: '', unstable_headerLeftItems: none, unstable_headerRightItems: () => (rail ? [...chart, leave] : [leave, ...chart]) } : null)
       }}

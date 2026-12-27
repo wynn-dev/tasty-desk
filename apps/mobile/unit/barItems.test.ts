@@ -4,6 +4,8 @@ import { BarItems } from '../app/header'
 import { chartHere } from '../lib/chartHere'
 import { ui } from '../lib/state'
 
+const bar = vi.hoisted(() => ({ up: true }))
+vi.mock('react', async (real) => ({ ...(await real<object>()), useState: () => [bar.up, () => {}], useEffect: () => {} }))
 vi.mock('one', () => ({ Stack: Object.assign(() => null, { Screen: 'screen' }) }))
 vi.mock('../lib/store', async (real) => ({ ...(await real<object>()), useStore: (s: { get(): unknown }, select = (x: unknown) => x) => select(s.get()) }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
@@ -25,6 +27,7 @@ const full = (on: boolean) => ui.set((s) => ({ ...s, chartFullscreen: on }))
 beforeEach(() => {
   full(false)
   bars.rail = false
+  bar.up = true
   chartHere.set(null)
 })
 
@@ -47,4 +50,13 @@ it('a tab has its own buttons, and in full screen the chart’s and the way out'
 it('the way out is there before any chart is', () => {
   full(true)
   expect(labels()).toEqual([[], ['Leave full screen']])
+})
+
+it('a title of ours waits until its bar is up: one that comes with it is never put into it', () => {
+  const drawn = () => null
+  const title = () => (BarItems({ options: { headerTitle: drawn } as never }) as unknown as { props: { options: { headerTitle: unknown } } }).props.options.headerTitle
+  bar.up = false
+  expect(title()).toBe('')
+  bar.up = true
+  expect(title()).toBe(drawn)
 })

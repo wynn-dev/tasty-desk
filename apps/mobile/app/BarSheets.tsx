@@ -3,8 +3,7 @@ import { barSheet } from '../lib/nav'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { FindSheet } from './FindSheet'
-import { QuoteStats } from './QuoteStats'
-import { TallSheet } from './SheetBody'
+import { QuoteDetails } from './QuoteDetails'
 
 const close = () => barSheet.set(null)
 
@@ -14,9 +13,7 @@ export function BarSheets() {
   return (
     <>
       <FindSheet open={sheet === 'find'} onClose={close} />
-      <TallSheet open={sheet === 'details'} title={symbol.symbol} share={0.5} onClose={close} testID="quote-details">
-        <QuoteStats inst={symbol} />
-      </TallSheet>
+      <QuoteDetails inst={symbol} open={sheet === 'details'} onClose={close} />
     </>
   )
 }

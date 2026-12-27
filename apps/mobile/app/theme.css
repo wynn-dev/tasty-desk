@@ -328,6 +328,88 @@
   font-size: 13px;
   color: var(--muted);
 }
+/* the followed symbol's quote in full */
+.quoteHead {
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  padding: 20px 18px 10px;
+}
+.quoteName {
+  font-size: calc(20px * var(--fs));
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.quoteCompany {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(13px * var(--fs));
+  color: var(--muted);
+}
+.quoteLast {
+  font-size: calc(20px * var(--fs));
+  font-weight: 600;
+}
+.quoteCells {
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  padding: 0 18px;
+}
+.quoteCell {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 6px 0;
+  line-height: 1.2;
+}
+.quoteValue {
+  font-size: calc(16px * var(--fs));
+  font-weight: 500;
+  white-space: nowrap;
+}
+.quoteNote {
+  font-size: calc(12px * var(--fs));
+  color: var(--muted);
+}
+.quoteRange {
+  flex: none;
+  position: relative;
+  height: 14px;
+  margin: 6px 26px 0 18px;
+}
+.quoteTrack {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 5px;
+  height: 4px;
+  border-radius: 2px;
+  background-color: var(--line-strong);
+}
+.quoteOpen {
+  position: absolute;
+  top: 2px;
+  width: 2px;
+  height: 10px;
+  margin-left: -1px;
+  background-color: var(--muted);
+}
+.quoteAt {
+  position: absolute;
+  top: 2px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 5px;
+  background-color: var(--text-strong);
+}
 /* what floats over the screens: the ticket beside a chart, and the notices */
 .ticketPanel {
   box-sizing: border-box;

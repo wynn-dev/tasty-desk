@@ -9,10 +9,10 @@ import { testServer } from './support/server'
 // On a narrow test window the forced desk is wider than the screen, so the
 // test checks the chosen mode and the state after folding back, not off-screen panes.
 test(
-  'layout: closed → tabs, flat → 3-pane desk, half open → split across the fold; state carries over',
+  'layout: closed → one pane, flat → panes side by side, half open → split across the fold; state carries over',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
     await until(app, exists(app, 'layout-mode'), 'shell')
     expect(await layoutMode(app)).toBe('compact')
     await until(app, exists(app, 'ticket-buy-symbol'), 'ticket')
@@ -28,27 +28,27 @@ test(
     await until(app, async () => (await layoutMode(app)) === 'split-column', 'tabletop split')
     await refixture(app, { pose: 'iphone' })
     await until(app, async () => (await layoutMode(app)) === 'compact', 'iPhone 18 Pro')
-    // the staged order and the tab survived every pose change (one store, shells swap)
+    // the staged order and the open ticket survived every pose change
     await until(app, exists(app, 'ticket-limit'), 'staged order after folding')
     await refixture(app, { pose: 'auto' })
   },
   { targets: ['ios'] }
 )
 
-// Neither the future nor the option is on the watchlist. A cached price must
+// Neither the future nor the option is on a list. A cached price must
 // not survive as current P/L when the server drops this phone.
 test(
-  'layout: positions after folding need live quotes, including holdings outside Watch',
+  'layout: positions after folding need live quotes, including holdings on no list',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'flat', side: 'positions', pair: s.pairLink(['read']) })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'flat', tab: 'positions', pair: s.pairLink(['read']) })
     await until(app, exists(app, 'account-line'), 'desk account')
     await refixture(app, { pose: 'book' })
     await until(app, async () => (await layoutMode(app)) === 'split-row', 'account beside chart')
     await refixture(app, { pose: 'tabletop' })
     await until(app, exists(app, 'account-line'), 'tabletop account')
-    await refixture(app, { pose: 'closed', tab: 'account' })
-    const future = () => app.getByTestId('held-/ES').text()
+    await refixture(app, { pose: 'closed', tab: 'positions' })
+    const future = () => app.getByTestId('held-/ES-0').text()
     await until(app, exists(app, 'day-pl'), 'all positions priced')
     await until(app, async () => (await future()).includes('$'), 'live future P/L')
     const devices = JSON.parse(s.cli(['devices', 'list', '--json'])) as { id: string; createdAt: string }[]

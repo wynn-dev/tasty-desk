@@ -25,7 +25,6 @@ async function audit(app: App): Promise<string> {
 }
 
 for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[]) {
-  const tabs = DUO_POSES[pose].horizontal === 'compact'
   test(
     `readable: ${pose}, at every text size`,
     async () => {
@@ -34,8 +33,8 @@ for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[]) {
       await until(app, exists(app, 'layout-mode'), 'shell')
       const bad: string[] = []
       for (const text of SIZES)
-        for (const at of tabs ? ['watch', 'chart', 'chain', 'trade', 'account'] : ['ticket', 'chain', 'positions', 'orders']) {
-          await refixture(app, { pose, text, [tabs ? 'tab' : 'side']: at })
+        for (const at of ['chart', 'options', 'lists', 'ticket', 'positions', 'orders', 'search']) {
+          await refixture(app, { pose, text, tab: at })
           const found = await audit(app)
           if (found !== 'readable') bad.push(`${text} ${at}: ${found}`)
         }
@@ -72,13 +71,11 @@ for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[])
   )
 
 test(
-  'readable: a selected drawing in the narrowest chart',
+  'readable: a selected drawing in the narrowest chart of a phone',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', audit: '1', pose: 'upright', pair: s.pairLink() })
-    await until(app, exists(app, 'sash-side'), 'desk')
-    const sash = { locator: app.getByTestId('sash-side') }
-    await app.drag(sash, { ...sash, x: -200 }, { durationMs: 600 })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', audit: '1', pose: 'closed', tab: 'chart', pair: s.pairLink() })
+    await until(app, exists(app, 'chart-plot'), 'the chart')
     await app.getByRole('button', { name: 'Drawing tools' }).tap()
     await until(app, shows(app, 'Horizontal line'), 'the tools')
     await app.clock.advance(800)

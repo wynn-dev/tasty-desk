@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { expect, test } from 'one/test'
-import { exists, fixture, until } from './support/app'
+import { exists, fixture, shows, until } from './support/app'
 import { testServer } from './support/server'
 
 type App = Awaited<ReturnType<typeof fixture>>
@@ -26,7 +26,7 @@ test(
   'chain: a touch that stops a coasting list, or drifts, stages nothing; a tap does, and its row stays put',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'iphone', tab: 'chain', symbol: 'NVDA', pair: s.pairLink() })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'iphone', tab: 'options', symbol: 'NVDA', pair: s.pairLink() })
     const centre = async () => Number(await app.getByTestId('chain-canvas-centre').text())
     const bid = { x: 100, y: 480 }
     const staged = exists(app, 'open-risk')
@@ -71,18 +71,18 @@ test(
     const was = sql("select quote(value) from kv where key = 'watchlists'").trim()
     sql(`insert or replace into kv (key, value) values ('watchlists', '${JSON.stringify({ lists: [{ name: 'Main', items }], rev: 50 })}')`)
     try {
-      const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'closed', tab: 'watch', pair: s.pairLink() })
-      // a picked symbol opens its chart
-      const list = exists(app, 'watch-canvas')
-      await until(app, exists(app, 'watch-swipe-SPY'), 'watchlist')
+      const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'closed', tab: 'lists', pair: s.pairLink() })
+      // a picked symbol opens its chart; a tab is not built before it is first shown
+      const picked = exists(app, 'page-chart')
+      await until(app, shows(app, 'ZZDA'), 'watchlist')
       await app.clock.advance(1000)
       for (const wait of [0, 400]) {
         await flingThenTap(app, 200, 560, 720, wait)
         await app.clock.advance(1500)
-        expect(await list()).toBe(true)
+        expect(await picked()).toBe(false)
       }
       await tap(app, 200, 560)
-      await until(app, async () => !(await list()), 'a tap picks the symbol')
+      await until(app, picked, 'a tap picks the symbol')
     } finally {
       // the suites after this one share the server
       sql(was ? `update kv set value = ${was} where key = 'watchlists'` : "delete from kv where key = 'watchlists'")

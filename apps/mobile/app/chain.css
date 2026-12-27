@@ -115,7 +115,9 @@
 .itm {
   background-color: var(--itm);
 }
+/* over the prices: a finger there means the price under it */
 .atmLine {
+  pointer-events: none;
   position: absolute;
   left: 0;
   right: 0;
@@ -123,6 +125,7 @@
   background-color: var(--accent);
 }
 .sigmaLine {
+  pointer-events: none;
   position: absolute;
   left: 0;
   right: 0;

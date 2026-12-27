@@ -118,6 +118,12 @@ async function putAtTheMoney(app: App): Promise<string> {
     for (const strike of [Math.round(spot) - d, Math.round(spot) + d]) if (await app.getByTestId(`ask-P-${strike}`).count()) return `ask-P-${strike}`
   throw new Error(`no strike near ${spot}`)
 }
+/** Undo stands in the bar for a few seconds after a tap took the order's place. Not seen, the bar says whether the tap was lost. */
+async function undoOffered(app: App, what: string): Promise<void> {
+  await until(app, exists(app, 'staged-undo'), what).catch(async (e: Error) => {
+    throw new Error(`${e.message}; the bar has ${await app.getByTestId('staged-count').text().catch(() => 'no order')}`)
+  })
+}
 const legsIn = async (app: App) => {
   let n = 0
   while (await app.getByTestId(`leg-side-${n}`).count()) n++
@@ -165,7 +171,7 @@ test(
     await until(app, async () => !(await exists(app, 'staged-bar')()), 'chain, nothing staged')
     await stageVertical(app)
     await app.getByTestId(await putAtTheMoney(app)).tap()
-    await until(app, exists(app, 'staged-undo'), 'the put took its place')
+    await undoOffered(app, 'the put took its place')
   },
   { targets: ['ios'] }
 )
@@ -188,7 +194,7 @@ test(
     await until(app, exists(app, 'open-ticket'), 'chain again')
     await app.clock.advance(1000)
     await app.getByTestId(await putAtTheMoney(app)).tap()
-    await until(app, exists(app, 'staged-undo'), 'Undo')
+    await undoOffered(app, 'Undo')
     await app.getByTestId('staged-undo').tap()
     await until(app, async () => (await app.getByTestId('staged-undo').count()) === 0, 'the vertical is back')
     await app.getByTestId('open-ticket').tap()
@@ -199,6 +205,34 @@ test(
     const button = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(button))
     expect(/^Send with Face ID BUY 1 SPY [\d/]+ [\d.]+\/[\d.]+C VERTICAL, LMT 1\.23 DB, DAY, SIM/.test(button)).toBe(true)
+  },
+  { targets: ['ios'] }
+)
+
+// The lines at the price and at one sigma lie over the strikes as text; a finger on one means the price under it.
+test(
+  'chain: a tap on the line at the price picks the bid or ask it crosses',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'closed', tab: 'options', pair: s.pairLink() })
+    await ready(app)
+    await until(app, exists(app, 'chain-atm'), 'the line')
+    await app.clock.advance(1000)
+    // the puts' bid and ask in turn: each tap that counts changes the leg's side
+    let counted = 0
+    for (let n = 0; n < 6; n++) {
+      const at = { locator: app.getByTestId('chain-atm'), x: n % 2 ? 300 : 220, y: 1 }
+      await app.touch([
+        { phase: 'down', atMs: 0, point: at },
+        { phase: 'up', atMs: 60, point: at }
+      ])
+      await app.clock.advance(600)
+      const leg = await app.getByTestId('staged-count').text().catch(() => '')
+      if (leg.startsWith(n % 2 ? 'Buy' : 'Sell')) counted++
+    }
+    // now and then the line is between two rows
+    console.log('taps on the line that counted:', counted)
+    expect(counted >= 5).toBe(true)
   },
   { targets: ['ios'] }
 )

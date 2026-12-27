@@ -13,6 +13,7 @@ import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMetrics } from '../lib/analytics'
 import { along, barDrag } from '../lib/barDrag'
+import { barFit } from '../lib/barFit'
 import { barTakes, firstTake } from '../lib/barTakes'
 import { dayMonth } from '../lib/chain'
 import { chartHere } from '../lib/chartHere'
@@ -25,7 +26,7 @@ import { haptic } from '../lib/haptics'
 import { INTERVALS, setInterval, useInterval } from '../lib/intervals'
 import { barSheet, openTicket } from '../lib/nav'
 import { useFresh, useQuote } from '../lib/quotes'
-import { quoteSlots, slotWidth } from '../lib/slots'
+import { quoteSlots } from '../lib/slots'
 import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -36,8 +37,8 @@ import { useSize } from './size'
 import './styles'
 import { useDark } from './theme'
 
-/** Points across, as in theme.css: the capsule's ends, the interval, Trade, and between any two. */
-const BAR = { left: 18, right: 6, interval: 46, trade: 72, gap: 8 }
+/** Points across, as in theme.css: the capsule's ends, the interval, Trade or what stands for it, and between any two. */
+const BAR = { left: 18, right: 6, interval: 46, trade: 72, readOnly: 106, gap: 8 }
 
 export function SymbolBar() {
   const take = useStore(barTakes, firstTake)
@@ -103,7 +104,7 @@ function Following() {
       box.current = el
       return gesture(el)
     }} className="barRow" style={{ padding: `0 ${BAR.right}px 0 ${BAR.left}px`, gap: BAR.gap }}>
-      <Quote inst={next ?? symbol} trouble={next ? undefined : words.trouble} room={w} />
+      <Quote inst={next ?? symbol} trouble={next ? undefined : words.trouble} room={w - BAR.left - BAR.right - BAR.interval - (words.readOnly ? BAR.readOnly : BAR.trade) - 2 * BAR.gap} />
       {away ? (
         <span className="barQuiet" style={{ width: BAR.interval }} data-testid="conn-sign">
           {words.busy ? <UI.Spinner size="regular" /> : <Sign name="wifi.slash" size={15} />}
@@ -140,28 +141,32 @@ function Quote({ inst, trouble, room }: { inst: Instrument; trouble?: string; ro
   // that orders are not real money is said here, on every tab, and nowhere else but on the chart and in the ticket
   const env = useStore(conn, (c) => c.status?.env)
   const tag = env && env !== 'production' ? env : undefined
-  const left = Math.max(ems(name) * 16.5 + (tag ? ems(envLabel(tag)) * 10 + 18 : 0), slotWidth(last, 13) + 5 + slotWidth(percent, 13)) * text
-  const free = room - BAR.left - BAR.right - BAR.interval - BAR.trade - 2 * BAR.gap - left
+  const title = trouble ? `${name} ${last.text}` : name
+  const fit = barFit({ name: title, price: trouble ? '' : `${last.widest} ${percent.widest}`, tag: tag && envLabel(tag), room: room > 0 ? room : Infinity, text })
+  const free = room - fit.width
+  const sign = tag ? <EnvTag env={tag} testID="bar-env" /> : null
   return (
     <button type="button" className="barSymbol" onClick={() => barSheet.set('find')} aria-label={`${name}. Change symbol`} data-testid="symbol-strip">
       <span className="barLines">
         <span className="barTop">
-          <span className="barName">
-            {name}
-            {trouble ? ` ${last.text}` : ''}
+          <span className="barName" style={{ fontSize: fit.name }}>
+            {title}
           </span>
-          {tag ? <EnvTag env={tag} testID="bar-env" /> : null}
+          {fit.up ? sign : null}
         </span>
-        {trouble ? (
-          <span className="barPrice muted" data-testid="conn-label">
-            {trouble}
-          </span>
-        ) : (
-          <span className="barPrice">
-            <span className={fresh ? '' : 'stale'}>{last.text}</span>
-            <span className={fresh ? dir(dayChange(q)) : 'stale'}>{percent.text}</span>
-          </span>
-        )}
+        <span className="barTop">
+          {fit.up ? null : sign}
+          {trouble ? (
+            <span className="barPrice muted" data-testid="conn-label">
+              {trouble}
+            </span>
+          ) : (
+            <span className="barPrice" style={{ fontSize: fit.price }}>
+              <span className={fresh ? '' : 'stale'}>{last.text}</span>
+              <span className={fresh ? dir(dayChange(q)) : 'stale'}>{percent.text}</span>
+            </span>
+          )}
+        </span>
       </span>
       {!trouble && free > 60 ? <More inst={inst} room={free / text} /> : null}
     </button>

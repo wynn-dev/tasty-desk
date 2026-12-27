@@ -6,6 +6,8 @@ import { applyQuoteMask, QF_LAST, QF_OLD_LAST } from '@tasty-desk/core/quoteCode
 import type { Quote, QuoteBatch } from '@tasty-desk/core/types'
 import { Values } from 'one/values'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useStore } from './store'
+import { noCanvas } from './testing'
 
 export interface Moves {
   /** +1 / -1: direction of the last change of last, bid, ask */
@@ -40,11 +42,14 @@ export interface QuoteBook {
 const readBook = (): QuoteBook => ({ quote: (sym) => getQuote(sym), fresh: (sym) => isFresh(sym) })
 
 /**
- * Many quotes in one render, again every `ms` while they move. Read them from
+ * Many quotes in one render, again every `wanted` ms while they move. Read them from
  * the book this returns, never with getQuote(): the React Compiler keeps what
  * was worked out from unchanged values, and only the book is new each time.
  */
-export function useQuoteBook(ms = 250): QuoteBook {
+export function useQuoteBook(wanted = 250): QuoteBook {
+  // a simulator suite waits for a moment in which nothing changes (lib/testing.ts)
+  const still = useStore(noCanvas)
+  const ms = still ? Math.max(wanted, 1500) : wanted
   const [book, set] = useState(readBook)
   useEffect(() => {
     let last = 0

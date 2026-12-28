@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SHORTCUTS } from '../src/shared/shortcuts'
-import { expectConnected, launch, panel, pickSymbol, showTab, type Launched, type TestHooks } from './app'
+import { confirmCancel, expectConnected, launch, panel, pickSymbol, showTab, type Launched, type TestHooks } from './app'
 
 // Typing a symbol anywhere, closing and reopening, one panel filling the
 // window, and the list of shortcuts.
@@ -583,6 +583,61 @@ test('a shortcut and Return at once never press Send in the ticket or Send chang
   await change.focus()
   await press(PLAIN)
   await expect.poll(changes).toBe(1)
+})
+
+test('a shortcut and Return at once never press the last button of the question before a cancel; Return by itself does', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  await ticket.locator('.review-frozen').click()
+  await press(ENTER)
+  await expect.poll(() => sent()).toBe(1)
+  await showTab(page, 'Orders')
+  await panel(page, 'orders').locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click()
+  const cancel = await confirmCancel(page)
+  const cancels = async () => (await sent(), page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'cancel' && i.dispatch !== undefined).length))
+  for (const [key, label] of [[',', 'Settings…'], ['n', 'New Window']] as const)
+    for (const act of [PLAIN, SPACE]) {
+      await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+      await cancel.focus()
+      const pressed = { keyCode: key, modifiers: ['meta'] }
+      const opens = key === 'n' ? a.app.waitForEvent('window') : undefined
+      await press(pressed, act, label, act)
+      await opens
+      expect(await cancels(), `${label}, ${act.keyCode}`).toBe(0)
+      await expect(cancel).toBeEnabled()
+    }
+  await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+  await cancel.focus()
+  await press(PLAIN)
+  await expect.poll(cancels).toBe(1)
+})
+
+test('Lock Tasty Desk chosen in the menu sends nothing, and Space or Return alone unlocks right after it', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  const prompts = () => hooks((t) => t.prompts.length)
+  for (const key of [SPACE, PLAIN]) {
+    await send.focus()
+    const before = await prompts()
+    await press(...chosen('Lock Tasty Desk', ENTER))
+    await expect(page.locator('.lock-unlock')).toBeFocused()
+    expect(await prompts()).toBe(before)
+    await press(key)
+    await expect(page.locator('.lock-screen')).toHaveCount(0)
+    expect(await prompts()).toBe(before + 1)
+    expect(await sent()).toBe(0)
+  }
+  // before the page shows that it is locked, too
+  await send.focus()
+  await press(...chosen('Lock Tasty Desk', PLAIN, SPACE))
+  expect(await sent()).toBe(0)
+  if (await page.locator('.lock-screen').count()) await press(SPACE)
+  await expect(page.locator('.lock-screen')).toHaveCount(0)
+  await ticket.locator('.price-row input').click()
+  await expect(send).toBeEnabled()
+  await press(ENTER)
+  await expect.poll(() => sent()).toBe(1)
 })
 
 test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {

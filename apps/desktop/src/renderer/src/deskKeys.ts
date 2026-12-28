@@ -93,8 +93,8 @@ const KEYS = '[tabindex="0"]:not(button, input, select, a)'
 /** the panel gone to whose rows are not there yet */
 let coming: MutationObserver | undefined
 
-/** Out of a ticket, where ⌘↵ sends, or off a button that acts, such as Send change in Orders, the keys go to what is around it. */
-export const leaveTicket = () => document.activeElement?.closest(`[data-panel="ticket"], ${ACTS}`)?.closest<HTMLElement>('.dv-content-container')?.focus({ preventScroll: true })
+/** Out of a ticket, where ⌘↵ sends, or off a button that acts, such as Send change in Orders or the last one in a dialog, the keys go to what is around it. */
+export const leaveTicket = () => document.activeElement?.closest(`[data-panel="ticket"], ${ACTS}`)?.closest<HTMLElement>('.dv-content-container, .modal')?.focus({ preventScroll: true })
 
 /** Selects a panel and gives it the keys. Its rows take them as soon as they are there, unless the keys went anywhere else by then. */
 function goTo(api: DockviewApi, panel: Panel) {

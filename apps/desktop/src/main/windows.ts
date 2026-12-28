@@ -46,6 +46,9 @@ const MODIFIERS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'FnLo
 /** A key pressed on purpose. One still down from the menu, such as an arrow, goes on repeating into the page. */
 const typed = ({ type, key, isAutoRepeat }: Input) => type === 'keyDown' && !isAutoRepeat && !MODIFIERS.has(key)
 
+/** Return or Space alone: on the lock screen they unlock. */
+const unlocks = (input: Input) => acts(input) && !input.meta && !input.control && !input.alt
+
 /** How many closed tabs and windows Reopen goes back. */
 const KEEP_CLOSED = 20
 
@@ -115,7 +118,8 @@ export class WindowManager {
   /** runs while the screens are changing: nothing is saved, as the system moves windows then */
   private screensSettling?: NodeJS.Timeout
 
-  constructor() {
+  /** `locked`: the app is, and nothing is sent, changed or cancelled whatever the keys do */
+  constructor(private locked: () => boolean) {
     screen.on('display-added', () => this.onDisplaysChanged())
     screen.on('display-removed', () => this.onDisplaysChanged())
     screen.on('display-metrics-changed', () => this.onDisplaysChanged())
@@ -252,8 +256,8 @@ export class WindowManager {
       m.waiting.clear()
     })
     win.webContents.on('before-input-event', (e, input) => {
-      if (acts(input)) (this.menu || m.waiting.size) && e.preventDefault()
-      else if (this.menu === 'closed' && typed(input)) this.menu = undefined
+      if (this.menu === 'closed' && typed(input) && (!acts(input) || (this.locked() && unlocks(input)))) this.menu = undefined
+      if (acts(input) && (this.menu || m.waiting.size)) e.preventDefault()
     })
     win.webContents.on('before-mouse-event', (_, mouse) => mouse.type === 'mouseDown' && (this.menu = undefined))
     win.webContents.once('render-process-gone', there)

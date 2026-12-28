@@ -1513,7 +1513,7 @@ app.whenReady().then(async () => {
     const icon = join(import.meta.dirname, '../../../../assets/icon.png')
     if (existsSync(icon)) app.dock?.setIcon(icon)
   }
-  windows = new WindowManager()
+  windows = new WindowManager(() => lock.isLocked)
   showLook()
   setupLink()
   setupUpdates()

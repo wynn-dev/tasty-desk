@@ -272,8 +272,10 @@ const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
 const cut = (keyCode: string, label: string) => [{ keyCode, modifiers: [MOD] }, label]
 const SHOW = 'menu-will-show'
 const CLOSE = 'menu-will-close'
+/** An arrow that chose the item by keyboard and is not let go yet. */
+const STILL_DOWN = { keyCode: 'Left', modifiers: ['isautorepeat'] }
 /** An item chosen with the pointer, and keys right after: a Mac has the page take them until the menu is gone, or longer if it was found by the search in Help, and only then runs the item. */
-const chosen = (label: string, ...keys: (typeof ENTER)[]) => [SHOW, ...keys, CLOSE, ...keys, label, ...keys]
+const chosen = (label: string, ...keys: (typeof ENTER)[]) => [SHOW, ...keys, CLOSE, STILL_DOWN, ...keys, label, ...keys]
 /** Keys, menu items by their names, the menu opening or closing, and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
 const press = (...keys: (typeof ENTER | string | number)[]) => pressIn(a.page, ...keys)
 const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) =>
@@ -283,6 +285,8 @@ const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) 
     for (const one of keys) {
       if (typeof one === 'number') await new Promise((done) => setTimeout(done, one))
       else if (one === 'menu-will-show' || one === 'menu-will-close') Menu.getApplicationMenu().emit(one)
+      // macOS closes the window by itself: there the item's own click does nothing
+      else if (one === 'Close Window') window.close()
       else if (typeof one === 'string') Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === one).click({}, window, window.webContents)
       // a button is pressed by the character Return makes, which only a real key brings by itself
       else if (!window.isDestroyed()) for (const type of one.modifiers.length ? ['keyDown', 'keyUp'] : ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)

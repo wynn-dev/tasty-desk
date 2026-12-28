@@ -41,7 +41,10 @@ export const POPOUT_MIN = { width: 480, height: 380 }
 const acts = ({ key, code }: Input) => key === 'Enter' || key === ' ' || code === 'Space'
 
 /** The first half of a shortcut, such as ⌘↵: it does nothing by itself. */
-const MODIFIERS = new Set(['Meta', 'Shift', 'Control', 'Alt', 'CapsLock'])
+const MODIFIERS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'FnLock', 'Hyper', 'Meta', 'NumLock', 'ScrollLock', 'Shift', 'Super', 'Symbol', 'SymbolLock'])
+
+/** A key pressed on purpose. One still down from the menu, such as an arrow, goes on repeating into the page. */
+const typed = ({ type, key, isAutoRepeat }: Input) => type === 'keyDown' && !isAutoRepeat && !MODIFIERS.has(key)
 
 /** How many closed tabs and windows Reopen goes back. */
 const KEEP_CLOSED = 20
@@ -250,7 +253,7 @@ export class WindowManager {
     })
     win.webContents.on('before-input-event', (e, input) => {
       if (acts(input)) (this.menu || m.waiting.size) && e.preventDefault()
-      else if (this.menu === 'closed' && input.type === 'keyDown' && !MODIFIERS.has(input.key)) this.menu = undefined
+      else if (this.menu === 'closed' && typed(input)) this.menu = undefined
     })
     win.webContents.on('before-mouse-event', (_, mouse) => mouse.type === 'mouseDown' && (this.menu = undefined))
     win.webContents.once('render-process-gone', there)

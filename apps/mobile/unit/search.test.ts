@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { mount } from './hooks'
 import { SearchResults } from '../app/SymbolSearch'
 import { recentSymbols, withRecent } from '../lib/recentSymbols'
-import { search, searchLeft } from '../lib/search'
+import { coverSearch, focusSearch, search, searchBar, searchLeft, searchShown } from '../lib/search'
 import { selectSymbol } from '../lib/state'
 
 const mock = vi.hoisted(() => ({ call: vi.fn(), add: vi.fn(), rest: vi.fn(), left: [] as (() => void)[] }))
@@ -148,4 +148,24 @@ it('only a search with something typed keeps the keyboard down on return, and le
   expect(mock.rest).toHaveBeenLastCalledWith(true)
   for (const cb of mock.left) cb()
   expect(search.get().query).toBe('')
+})
+
+it('an empty Search waits for the ticket to leave, only while still up and empty', () => {
+  const focus = vi.fn()
+  searchBar.current = { focus, blur() {}, clearText() {}, cancelSearch() {}, setText() {}, toggleCancelButton() {} }
+  for (const end of ['left', 'typed', 'empty']) {
+    search.set({ query: '', submit: 0 })
+    coverSearch(true)
+    searchShown()
+    expect(mock.rest).toHaveBeenLastCalledWith(true)
+    focusSearch()
+    expect(focus).not.toHaveBeenCalled()
+    if (end === 'left') searchLeft()
+    if (end === 'typed') search.set({ query: 'SP', submit: 0 })
+    coverSearch(false)
+    focusSearch() // the tab's transition can end after the dismissal
+    expect(focus).toHaveBeenCalledTimes(end === 'empty' ? 1 : 0)
+    searchLeft()
+  }
+  searchBar.current = null
 })

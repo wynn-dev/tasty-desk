@@ -201,7 +201,7 @@ describe('the ticket of an order that was changed', () => {
     const seen = { orders: [o], intents: [replacement, placed] }
     const ticket = () => describeChanged(placed, orderNow(placed, seen)!)
     expect(outcomeOf(placed, seen).text).toContain('2 of 4 filled')
-    expect([priceOf(o, seen.intents), ticket()]).toEqual(['4.95 CR', 'SELL 2 SPY 01/15/27 660/665C VERTICAL · LMT 4.95 CR · DAY · SIM'])
+    expect([priceOf(o, seen.intents), ticket()]).toEqual(['4.95 CR', 'SELL TO OPEN 2 SPY 01/15/27 660/665C VERTICAL · LMT 4.95 CR · DAY · SIM'])
     expect(donePrice({ ...o, status: 'Cancelled' }, seen.intents)).toBe('4.95 CR')
 
     // The order it replaced cannot tell us whether this one is a credit.
@@ -211,17 +211,17 @@ describe('the ticket of an order that was changed', () => {
   })
 
   it('says the price it works at now, from the record Orders shows, whoever changed it', () => {
-    expect(said([works('1000002', 4.1)])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.10 CR · DAY · SIM')
+    expect(said([works('1000002', 4.1)])).toBe('SELL TO OPEN 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.10 CR · DAY · SIM')
     // another device's change: only the order says so
-    expect(said([old, works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.20 CR · DAY · SIM')
+    expect(said([old, works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('SELL TO OPEN 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.20 CR · DAY · SIM')
     // and once more, to another time in force
-    expect(said([old, works('1000005', 4.2, { status: 'Cancelled', replacesOrderId: '1000002' }), works('1000009', 4.35, { timeInForce: 'GTC', replacesOrderId: '1000005' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.35 CR · GTC · SIM')
+    expect(said([old, works('1000005', 4.2, { status: 'Cancelled', replacesOrderId: '1000002' }), works('1000009', 4.35, { timeInForce: 'GTC', replacesOrderId: '1000005' })])).toBe('SELL TO OPEN 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.35 CR · GTC · SIM')
   })
 
   it('its notice says it too, and the words that were sent only while they stand', () => {
     const notice = (i: OrderIntent, orders: Order[]) => wordsNow(i, 'as it was sent', { orders, intents: [] })
     expect(notice(strangle, [works('1000002', 4)])).toBe('as it was sent')
-    expect(notice(strangle, [old, works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.20 CR · DAY · SIM')
+    expect(notice(strangle, [old, works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('SELL TO OPEN 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.20 CR · DAY · SIM')
     // a change and a cancel are named by what was asked
     expect(notice(change('i2', '1000002', { broker: became('1000005', '1000002') }), [works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('as it was sent')
   })

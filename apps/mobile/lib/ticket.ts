@@ -3,13 +3,17 @@
 import { isBuy, isEntry, orderRole, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
 import { filledNothing, fillPrice, orderStatusText, quantityText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { orderNow } from '@tasty-desk/core/changed'
-import { cancelHeadline, changeHeadline, describeChanged, describeIntent, describeRequest, describeSummary, doubtText, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
+import { cancelHeadline, changeHeadline, describeChanged as changedWords, describeIntent as intentWords, describeRequest, describeSummary, doubtText, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import type { Changed } from '@tasty-desk/core/orderWords'
 import { asWorking } from './format'
 import { fieldText } from './priceText'
 
 export * from '@tasty-desk/core/orderWords'
+
+/** On the phone, Send and the biometric prompt spell out opening options too. */
+export const describeIntent = (i: OrderIntent) => intentWords(i, true)
+export const describeChanged = (i: OrderIntent, now: Changed) => changedWords(i, now, true)
 
 /** What was sent, as short as the button that sent it said it: the outcome under it stays in view. */
 export function askedWords(i: OrderIntent): string {
@@ -177,7 +181,7 @@ export function whyNotClosing(d: TicketDraft, position: PositionLookup): string 
 /** The draft in words, while it is being edited. */
 export function describeOrder(d: TicketDraft, env: ShownEnv, position: PositionLookup): string {
   if (!d.legs.length) return 'NO ORDER'
-  return describeRequest(buildBracket(d, position) ?? buildOrder(d, position), env)
+  return describeRequest(buildBracket(d, position) ?? buildOrder(d, position), env, true)
 }
 
 /** The price of a finished order: its fill price (undefined when its listed fills do not cover all that filled), or its limit if nothing did. */

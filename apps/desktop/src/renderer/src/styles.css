@@ -2599,7 +2599,7 @@ td.status-contingent {
 .statusbar > :is(.clock, .perf) {
   flex-shrink: 1e12;
 }
-.statusbar > :is(.lock-btn, .sound-btn) {
+.statusbar > :is(.lock-btn, .settings-btn, .sound-btn) {
   flex: none;
 }
 .statusbar > .note {
@@ -2725,8 +2725,7 @@ body:has(.app.locked) .modal-backdrop {
   margin-top: 6px;
 }
 
-/* agent access, the look and an update beside it */
-.look-btn,
+/* agent access, and an update beside it */
 .update-btn,
 .agents-btn {
   display: inline-flex;
@@ -2751,27 +2750,6 @@ body:has(.app.locked) .modal-backdrop {
   padding: 0 4px;
   font-size: 9px;
 }
-.agent-dialog {
-  width: min(640px, calc(100vw - 32px));
-}
-.agent-dialog h3 {
-  margin: 6px 0 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-strong);
-}
-.agent-dialog p {
-  margin: 0;
-}
-.agent-dialog .warn-box,
-.agent-dialog .error-box,
-.agent-dialog .ok-box {
-  margin: 0;
-}
-.agent-dialog .agent-token-known p {
-  margin: 0 0 6px;
-}
-.agent-state,
 .agent-token,
 .agent-limits,
 .agent-instruments {
@@ -2872,7 +2850,7 @@ body:has(.app.locked) .modal-backdrop {
   user-select: text;
 }
 
-/* server dialog */
+/* Settings > Connection */
 .server-info {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -2899,7 +2877,7 @@ body:has(.app.locked) .modal-backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-/* agents dialog: read-only for devices without admin */
+/* Settings > Agents: read-only for devices without admin */
 .agent-fields {
   border: 0;
   margin: 0;
@@ -3007,11 +2985,11 @@ body:has(.app.locked) .modal-backdrop {
   padding: 0 4px;
   font-size: 10px;
 }
-.statusbar :is(.lock-btn, .sound-btn, .alerts-btn) {
+.statusbar :is(.lock-btn, .settings-btn, .sound-btn, .alerts-btn) {
   padding: 0 4px;
 }
-.statusbar .sound-btn {
-  margin-right: -5px; /* a pair with Lock */
+.statusbar :is(.sound-btn, .settings-btn) {
+  margin-right: -5px; /* one row with Lock */
 }
 .statusbar .alerts-btn {
   display: inline-flex;
@@ -3034,8 +3012,8 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
     display: none;
   }
-  /* choosing a look can wait until the result is read */
-  .statusbar:has(.order-results.some) :is(.look-btn, .update-btn) {
+  /* a setting or an update can wait until the result is read */
+  .statusbar:has(.order-results.some) :is(.settings-btn, .update-btn) {
     display: none;
   }
 }
@@ -3066,10 +3044,10 @@ body:has(.app.locked) .modal-backdrop {
     column-gap: 8px;
   }
 }
-/* side, size and symbol of order news are read before a look is chosen; the account keeps its number */
+/* side, size and symbol of order news are read before a setting or an update; the account keeps its number */
 @media (max-width: 800px) {
   .statusbar:has(.order-news button) {
-    & :is(.look-btn, .update-btn) {
+    & :is(.settings-btn, .update-btn) {
       display: none;
     }
     & > .acct-select {
@@ -3116,9 +3094,7 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar .badge.stale,
   .statusbar .clock,
   /* one that is not says so by its colour */
-  .statusbar:has(.order-results.some) .conn-label,
-  /* the account keeps its number */
-  .statusbar:has(.update-btn) .look-btn {
+  .statusbar:has(.order-results.some) .conn-label {
     display: none;
   }
 }
@@ -3137,9 +3113,9 @@ body:has(.app.locked) .modal-backdrop {
     }
   }
 }
-/* With READ-ONLY there too, which server it is stays in the title bar alone */
+/* With READ-ONLY there too, which server it is stays in the title bar alone, but not that it is not simply up */
 @media (max-width: 540px) {
-  .statusbar:has(.order-news button):has(> .badge.warn) > .env:not(.env-offline) {
+  .statusbar:has(.order-news button):has(> .badge.warn) > :is(.env-mock, .env-sandbox, .env-production) {
     display: none;
   }
 }
@@ -3318,32 +3294,6 @@ body:has(.app.locked) .modal-backdrop {
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: 11px;
-}
-
-/* server dialog: app lock */
-.lock-settings {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  margin: 0;
-  padding: 8px 10px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.lock-settings legend {
-  color: var(--muted);
-  padding: 0 4px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-.lock-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.lock-row .muted {
-  min-width: 70px;
 }
 
 /* ---------------------------------------------------------------- order safety */
@@ -3642,6 +3592,7 @@ body:has(.app.locked) .modal-backdrop {
   position: fixed;
   z-index: 950;
   width: 372px;
+  max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
   background: var(--panel-2);
@@ -3691,75 +3642,6 @@ body:has(.app.locked) .modal-backdrop {
   padding: 8px 10px;
   font-size: 11px;
   line-height: 1.4;
-}
-/* the same box, for updates */
-.update-box {
-  width: min(340px, calc(100vw - 16px));
-  overflow-y: auto;
-}
-.update-half {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 8px;
-  padding: 10px 10px 8px;
-}
-.update-half + .update-half {
-  border-top: 1px solid var(--line);
-}
-.update-half > div {
-  flex: 1 0 100%;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  line-height: 1.45;
-  color: var(--muted);
-}
-.update-half a {
-  color: var(--accent);
-}
-.update-versions {
-  font-variant-numeric: tabular-nums;
-}
-.update-is {
-  color: var(--text-strong);
-}
-.update-failed {
-  color: var(--warn);
-}
-.update-note {
-  margin: 0;
-  padding: 0 10px 8px;
-  line-height: 1.45;
-  color: var(--muted);
-}
-.update-command {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 6px;
-}
-.update-command code {
-  flex: 1;
-  min-width: 0;
-  max-height: 7.5em;
-  overflow: auto;
-  scrollbar-width: thin;
-  white-space: pre;
-  user-select: text;
-}
-.update-half .check {
-  display: flex;
-  width: fit-content;
-  margin-top: 6px;
-}
-.update-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 8px 10px;
-  border-top: 1px solid var(--line);
 }
 .alert-rows {
   flex: 0 1 auto;
@@ -4199,9 +4081,6 @@ body:has(.app.locked) .modal-backdrop {
     font-size: 11px;
     line-height: 13px;
   }
-}
-.agent-cap-note {
-  font-size: 11px;
 }
 .agent-accounts {
   display: flex;

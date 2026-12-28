@@ -516,12 +516,14 @@ test('a read-only server blocks sending and cancelling', async () => {
     )
   })
   expect(sub).toMatch(/read-only/i)
-  // The checkbox cannot turn it off.
+  // The checkbox cannot turn it off. (The gear steps aside for the refused order's news.)
   await page.locator('.statusbar .env').click()
+  await page.getByRole('tab', { name: 'Orders & alerts' }).click()
   const box = page.locator('.modal input[name="read-only"]')
   await box.uncheck({ force: true }).catch(() => {})
   await expect(box).toBeChecked()
-  await expect(page.locator('.modal')).toContainText('locked by the server')
+  await expect(box).toBeDisabled()
+  await expect(page.locator('.modal')).toContainText('Locked: the server’s config or start options set it to read-only. It can only be turned off there.')
 })
 
 test('pops a panel into a second window and restores both after restart', async () => {

@@ -19,13 +19,13 @@ export const statusBox = new Box<ConnectionStatus | null>(null)
 export const settingsBox = new Box<Settings | null>(null)
 export const accountBox = new Box<AccountSnapshot>({ accounts: [], positions: [], orders: [] })
 export const linkBox = new Box<LinkState>({})
-export const agentBox = new Box<AgentStatus | null>(null)
+/** `settings` with the edits on their way; `allowed`: whether the server has agent access on */
+export const agentBox = new Box<(AgentStatus & { allowed: boolean }) | null>(null)
 export const lockBox = new Box<LockState | null>(null)
 export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
 export const unsavedBox = new Box(false)
 export const updatesBox = new Box<Updates | null>(null)
-export const updateOpenBox = new Box(false)
 export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
 /** price alerts, kept and watched by the server */
 export const alertsBox = new Box<AlertsView>({ alerts: [] })
@@ -105,7 +105,7 @@ function showAgent(status = confirmedAgent) {
   for (const patch of agentEdits) {
     settings = { ...settings, ...patch, permissions: { ...settings.permissions, ...patch.permissions } }
   }
-  agentBox.set({ ...status, settings })
+  agentBox.set({ ...status, settings, allowed: status.settings.enabled })
 }
 
 let agentRead = 0
@@ -207,7 +207,6 @@ export async function initAppStores() {
   newsBox.set(boot.news)
   unsavedBox.set(boot.unsaved)
   updatesBox.set(boot.updates)
-  updateOpenBox.set(boot.showUpdate)
   watchlistsBox.set(boot.watchlists)
   alertsBox.set(boot.alerts)
   if (boot.agent) showAgent(boot.agent)

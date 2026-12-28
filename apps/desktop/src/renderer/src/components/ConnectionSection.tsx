@@ -1,10 +1,10 @@
-import { useState } from 'react'
-import type { LockSettings } from '@shared/desktop'
+import { useEffect, useRef, useState } from 'react'
 import type { ConnState, Env, ServerLinkStatus } from '@shared/types'
 import { tasty } from '../api'
-import { lockBox, settingsBox, useLock, useSettings, useStatus, useUpdates } from '../store/app'
+import { closeSettings, settingsScreen, showSettings } from '../settingsScreen'
+import { useStatus, useUpdates } from '../store/app'
+import { Box } from '../store/box'
 import { cleanError } from './common'
-import { Modal } from './Modal'
 
 const ENV_NAME: Record<Env | 'unknown', string> = { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live (real money)', unknown: 'Unknown (not reported by the server yet)' }
 
@@ -23,65 +23,35 @@ function State({ state }: { state: ConnState | 'unpaired' }) {
   )
 }
 
-const IDLE_CHOICES = [1, 2, 5, 10, 15, 30, 60, 0]
+/** `open`: this window asked by itself to be paired, and stops once another window has done it. */
+const asking = new Box<'not yet' | 'open' | 'done'>('not yet')
 
-/** App lock preferences for this Mac (kept here, not on the server). */
-function AppLockSettings({ onError }: { onError: (e: string | null) => void }) {
-  const lock = useLock()
-  if (!lock) return null
-  const s = lock.settings
-  const set = (patch: Partial<LockSettings>) => {
-    lockBox.set({ ...lock, settings: { ...s, ...patch } })
-    onError(null)
-    void tasty.updateLock(patch).then(
-      (next) => lockBox.set(next),
-      (e) => {
-        // Weakening it takes Touch ID; refused, the old settings stand.
-        const cur = lockBox.get()
-        if (cur) lockBox.set({ ...cur, settings: s })
-        onError(cleanError(e))
-      }
-    )
-  }
-  const method = lock.touchId ? 'Touch ID' : 'your Mac password'
-  return (
-    <fieldset className="lock-settings">
-      <legend>This Mac</legend>
-      <label className="check">
-        <input type="checkbox" name="lock-enabled" checked={s.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
-        Lock with {method} at launch, on sleep and when idle
-      </label>
-      <div className="lock-row">
-        <span className="muted">Lock after</span>
-        <select name="lock-idle" value={s.idleMinutes} disabled={!s.enabled} onChange={(e) => set({ idleMinutes: Number(e.target.value) })}>
-          {IDLE_CHOICES.map((m) => (
-            <option key={m} value={m}>
-              {m === 0 ? 'never (sleep and screen lock only)' : `${m} min without activity`}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="lock-row">
-        <span className="muted">Orders</span>
-        <select name="lock-orders" value={s.orderAuth} onChange={(e) => set({ orderAuth: e.target.value as LockSettings['orderAuth'] })}>
-          <option value="every">{method} for every send, change and cancel</option>
-          <option value="unlock">{method} once per unlock</option>
-        </select>
-      </div>
-    </fieldset>
-  )
+/** A window that finds no server paired opens Settings to do it: once, and not over what is open there. */
+export function useAskToPair() {
+  const state = useStatus()?.server?.state
+  const at = settingsScreen.use()
+  useEffect(() => {
+    const was = asking.get()
+    if (was === 'not yet' && state === 'unpaired') {
+      if (!at) showSettings('connection')
+      if (!at || at.section === 'connection') asking.set(at ? 'done' : 'open')
+    } else if (was === 'open' && (!at || state === 'connected')) {
+      asking.set('done')
+      if (at?.section === 'connection') closeSettings()
+    }
+  }, [state, at])
 }
 
-/** Server settings: pairing, connection and device status, read-only, app lock. */
-export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose: () => void }) {
+/** The server this app runs against: how the connection stands, what this device may do there, and pairing. */
+export function ConnectionSection() {
   const status = useStatus()
   const updates = useUpdates()
-  const settings = useSettings()
   const server: ServerLinkStatus = status?.server ?? { state: 'unpaired', permissions: [] }
   const paired = server.state !== 'unpaired'
   const connected = server.state === 'connected'
   const updating = !!updates?.server?.restarting && !connected
-  const [pairing, setPairing] = useState(!paired)
+  const [again, setAgain] = useState(false)
+  const pairing = again || !paired
   const [linkOrCode, setLinkOrCode] = useState('')
   const [url, setUrl] = useState(server.url ?? '')
   const [name, setName] = useState('')
@@ -91,14 +61,13 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
 
   const isLink = linkOrCode.trim().toLowerCase().startsWith('tastydesk:')
 
-  const run = async (fn: () => Promise<unknown>, done?: string, close = false) => {
+  const run = async (fn: () => Promise<unknown>, done?: string) => {
     setBusy(true)
     setErr(null)
     setMsg(null)
     try {
       await fn()
       if (done) setMsg(done)
-      if (close) onClose()
     } catch (e) {
       setErr(cleanError(e))
     } finally {
@@ -109,24 +78,32 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
   const pair = () =>
     run(
       async () => {
-        onPair() // Keep the result and permissions visible for a user-initiated pairing.
+        asking.set('done') // Keep the result and permissions visible for a user-initiated pairing.
+        setAgain(true) // until it is done: the server is there before that
         await tasty.pairServer(isLink ? { link: linkOrCode, name } : { url, code: linkOrCode, name })
-        setPairing(false)
+        setAgain(false)
         setLinkOrCode('')
       },
       'Paired.'
     )
 
+  // The button that asked for the form is gone with the press.
+  const code = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (pairing && document.activeElement === document.body) code.current?.focus()
+  }, [pairing])
+
   const canTrade = server.permissions.includes('trade')
   const canReview = server.permissions.includes('preview')
   const grant = `tdsrv devices grant ${server.deviceId}`
   return (
-    <Modal className="server-dialog" label="Server" onEscape={onClose} onBackdrop={onClose}>
-        <h2>Server</h2>
-        <p className="muted">
-          Tasty Desk runs against your own Tasty Desk server, which holds the tastytrade login and streams to this app.
-          No brokerage secrets are stored here.
-        </p>
+    <>
+        {!paired && (
+          <p className="set-lead">
+            Tasty Desk runs against your own Tasty Desk server, which holds the tastytrade login and streams to this app.
+            No brokerage secrets are stored here.
+          </p>
+        )}
 
         {paired && (
           <dl className="server-info">
@@ -179,6 +156,12 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
           </p>
         )}
 
+        {connected && canTrade && !server.permissions.includes('modify') && !pairing && (
+          <p className="muted">
+            This device cannot change or cancel orders. To allow it, on the server run <code>{grant} modify</code>.
+          </p>
+        )}
+
         {pairing ? (
           // Enter in a field pairs, once: a held key does not try the code again.
           <form
@@ -190,7 +173,7 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
             }}
           >
             {server.deviceId ? (
-              <p className="muted">
+              <p className="set-lead">
                 Pairing again creates a new device with only the permissions in the code. The old device stays listed
                 on its server, where you can revoke it. To change permissions on this device, use{' '}
                 <code>tdsrv devices grant</code> or <code>tdsrv devices deny</code>.
@@ -206,7 +189,10 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
             <label>
               Pairing link or code
               <input
+                ref={code}
                 name="pair-input"
+                data-first
+                data-safe={paired ? undefined : true}
                 value={linkOrCode}
                 onChange={(e) => setLinkOrCode(e.target.value)}
                 placeholder="tastydesk://pair?… or 7KQ2M-9XD4P"
@@ -227,37 +213,37 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
           </form>
         ) : null}
 
-        {connected && (
-          <label className="check" title={status?.readOnlyLocked ? 'Locked on the server' : undefined}>
-            <input
-              type="checkbox"
-              name="read-only"
-              checked={!!settings?.readOnly}
-              disabled={!!status?.readOnlyLocked}
-              onChange={(e) => {
-                const readOnly = e.target.checked
-                const cur = settingsBox.get()
-                if (cur) settingsBox.set({ ...cur, readOnly })
-                setErr(null)
-                void tasty.updateSettings({ readOnly }).then(
-                  (next) => settingsBox.set(next),
-                  (x) => {
-                    setErr(cleanError(x))
-                    void tasty.settings().then((next) => settingsBox.set(next))
-                  }
-                )
-              }}
-            />
-            Read-only mode: review orders, never send, change or cancel
-            {status?.readOnlyLocked && <span className="muted"> (locked by the server)</span>}
-          </label>
-        )}
-
-        <AppLockSettings onError={setErr} />
-
         {msg && <p className="ok-box">{msg}</p>}
         {err && <p className="error-box">{err}</p>}
-        <div className="modal-actions">
+        <div className="set-actions">
+          {pairing && (
+            <button className="primary" type="submit" form="pair-form" disabled={busy || !linkOrCode.trim()}>
+              {busy ? 'Pairing…' : 'Pair'}
+            </button>
+          )}
+          {pairing && paired && (
+            <button disabled={busy} onClick={() => (setErr(null), setAgain(false))}>
+              Cancel
+            </button>
+          )}
+          {paired && !connected && !pairing && (
+            <button disabled={busy} onClick={() => void run(() => tasty.reconnectServer())}>
+              Reconnect
+            </button>
+          )}
+          {paired && !pairing && (
+            <button
+              disabled={busy}
+              onClick={() => {
+                setMsg(null)
+                setErr(null)
+                setUrl(server.url ?? '')
+                setAgain(true)
+              }}
+            >
+              Pair again…
+            </button>
+          )}
           {paired && (
             <button
               className="danger"
@@ -269,32 +255,7 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
               Forget server
             </button>
           )}
-          {paired && !pairing && (
-            <button
-              disabled={busy}
-              onClick={() => {
-                setMsg(null)
-                setErr(null)
-                setUrl(server.url ?? '')
-                setPairing(true)
-              }}
-            >
-              Pair again…
-            </button>
-          )}
-          <span className="spacer" />
-          {paired && !connected && !pairing && (
-            <button disabled={busy} onClick={() => void run(() => tasty.reconnectServer())}>
-              Reconnect
-            </button>
-          )}
-          <button onClick={onClose}>{pairing ? 'Cancel' : 'Close'}</button>
-          {pairing && (
-            <button className="primary" type="submit" form="pair-form" disabled={busy || !linkOrCode.trim()}>
-              {busy ? 'Pairing…' : 'Pair'}
-            </button>
-          )}
         </div>
-    </Modal>
+    </>
   )
 }

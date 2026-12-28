@@ -1216,10 +1216,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             {(reviewOnly || noReview) && (
               <div className="note warn">
                 {noReview
-                  ? 'This device has no preview permission: orders can be neither reviewed nor sent. Server shows how to allow it.'
+                  ? 'This device has no preview permission: orders can be neither reviewed nor sent. Settings > Connection shows how to allow it.'
                   : readOnly
                     ? 'Read-only: orders can be reviewed, not sent.'
-                    : 'This device has no trade permission: orders can be reviewed, not sent. Server shows how to allow it.'}
+                    : 'This device has no trade permission: orders can be reviewed, not sent. Settings > Connection shows how to allow it.'}
               </div>
             )}
           </div>

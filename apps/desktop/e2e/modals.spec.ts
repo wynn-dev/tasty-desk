@@ -11,12 +11,12 @@ test.afterEach(async () => {
   await a?.close()
 })
 
-/** Launch and connect; the server dialog that greets an unpaired profile may still be open. */
+/** Launch and connect; Settings, which greets an unpaired profile may still be open. */
 async function start(opts?: LaunchOptions) {
   a = await launch(opts)
   await expectConnected(a.page)
-  const greeting = a.page.locator('.server-dialog')
-  if (await greeting.count()) await greeting.getByRole('button', { name: /^(Close|Cancel)$/ }).click()
+  const greeting = a.page.locator('.settings')
+  if (await greeting.count()) await greeting.getByRole('button', { name: 'Close' }).click()
   await expect(greeting).toHaveCount(0)
   return a.page
 }
@@ -558,15 +558,17 @@ test('agent approval: the Touch ID prompt says what is approved; declining it le
   expect((await sent(page)).place).toBe(0)
 })
 
-test('server and agent dialogs: the desk behind takes no keys, Escape closes, focus returns', async () => {
+test('Settings: the desk behind takes no keys, Escape closes, focus returns', async () => {
   const page = await start()
   const { send } = await reviewedTicket(page)
-  for (const [opener, dialog] of [
-    ['.statusbar .env', '.server-dialog'],
-    ['.statusbar .agents-btn', '.agent-dialog']
+  const dialog = '.settings'
+  for (const [opener, section] of [
+    ['.statusbar .env', 'Connection'],
+    ['.statusbar .agents-btn', 'Agents'],
+    ['.statusbar .settings-btn', 'Look']
   ]) {
     await page.locator(opener).click()
-    await expect(page.locator(dialog)).toBeVisible()
+    await expect(page.locator(dialog).getByRole('tab', { selected: true })).toContainText(section)
     await send.evaluate((e: HTMLElement) => e.focus())
     await page.keyboard.press('Enter')
     for (let i = 0; i < 40; i++) {

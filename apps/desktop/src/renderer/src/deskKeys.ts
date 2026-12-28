@@ -33,8 +33,11 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
 
   // The page has a shortcut before the menu bar does, and the key after it maybe before the menu's message.
   const leave = (e: KeyboardEvent) => {
-    const to = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && PANEL_KEYS[Number(e.key) - 1]?.[0]
-    if (to && to !== 'ticket') leaveTicket()
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return
+    const to = !e.shiftKey && PANEL_KEYS[Number(e.key) - 1]?.[0]
+    // ⌘, and ⌘/ open Settings. By the key's place too, and with Shift: not every keyboard has them where ours does.
+    const settings = [',', '/'].includes(e.key) || ['Comma', 'Slash'].includes(e.code)
+    if (settings || (to && to !== 'ticket')) leaveTicket()
   }
 
   // Before the box or button that has the focus: there Enter means something else.
@@ -87,7 +90,7 @@ const KEYS = '[tabindex="0"]:not(button, input, select, a)'
 let coming: MutationObserver | undefined
 
 /** Out of a ticket, where ⌘↵ sends, the keys go to what is around it. */
-const leaveTicket = () => document.activeElement?.closest('[data-panel="ticket"]')?.closest<HTMLElement>('.dv-content-container')?.focus({ preventScroll: true })
+export const leaveTicket = () => document.activeElement?.closest('[data-panel="ticket"]')?.closest<HTMLElement>('.dv-content-container')?.focus({ preventScroll: true })
 
 /** Selects a panel and gives it the keys. Its rows take them as soon as they are there, unless the keys went anywhere else by then. */
 function goTo(api: DockviewApi, panel: Panel) {
@@ -139,7 +142,7 @@ function takeQuantity(ticket: Panel, tries = 20) {
 }
 
 /** Does what the menu asks. `add` puts a new panel of a kind on the desk. */
-export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'shortcuts' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
+export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'settings' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
   if (covered()) return
   if (c.do === 'closeTab') {
     const panel = api.activePanel ?? api.groups[0]?.activePanel

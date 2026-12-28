@@ -13,6 +13,7 @@ export async function updateProxy(server: SimServer, version: string, first: Par
   let state = first && ({ version, state: 'current', requested: false, canUpdate: true, automatic: true, ...first } as ServerUpdate)
   let away = false
   /** what the server says to a press */
+  let held: { method: string; calls: { go: () => void; refuse: (why: string) => void }[] } | undefined
   let onPress: () => void = () => {}
   /** what a look at the releases finds, or why there is no answer */
   let onCheck: () => void | string = () => {}
@@ -33,6 +34,11 @@ export async function updateProxy(server: SimServer, version: string, first: Par
     app.on('message', (d) => {
       const text = String(d)
       const m = JSON.parse(text)
+      if (held && m.method === held.method)
+        return void held.calls.push({
+          go: () => up.send(text),
+          refuse: (message) => app.send(JSON.stringify({ t: 'res', id: m.id, ok: false, error: { code: 'internal', message } }))
+        })
       if (!/^server\.(updateStatus|checkUpdate|update)$/.test(m.method)) return void (up.readyState === WebSocket.OPEN ? up.send(text) : queue.push(text))
       asked.push(m.method)
       if (m.method === 'server.update') onPress()
@@ -55,6 +61,12 @@ export async function updateProxy(server: SimServer, version: string, first: Par
     },
     onPress: (what: () => void) => void (onPress = what),
     onCheck: (what: () => void | string) => void (onCheck = what),
+    /** A slow connection: calls of `method` wait here until the test lets one through or refuses it. */
+    hold(method: string) {
+      const calls: NonNullable<typeof held>['calls'] = []
+      held = { method, calls }
+      return calls
+    },
     set(patch: Partial<ServerUpdate>) {
       state = { ...state!, ...patch }
       say()

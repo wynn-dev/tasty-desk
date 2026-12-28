@@ -40,6 +40,9 @@ export const POPOUT_MIN = { width: 480, height: 380 }
 /** The keys that send, change or cancel an order: ⌘↵ in a ticket, and what presses a button. */
 const acts = ({ key, code }: Input) => key === 'Enter' || key === ' ' || code === 'Space'
 
+/** The first half of a shortcut, such as ⌘↵: it does nothing by itself. */
+const MODIFIERS = new Set(['Meta', 'Shift', 'Control', 'Alt', 'CapsLock'])
+
 /** How many closed tabs and windows Reopen goes back. */
 const KEEP_CLOSED = 20
 
@@ -98,8 +101,13 @@ export class WindowManager {
   private profileKey = displayKey()
   private counter = 0
   private asks = 0
-  /** A menu is open, or going: macOS hands the page the keys pressed then before it runs the item that was chosen. */
-  menuOpen = false
+  /**
+   * A menu was opened, and nobody clicked or typed in a window since. macOS
+   * hands the page the keys pressed while the menu goes before it runs the item
+   * chosen, and a search in Help closes every menu once while Help stays open.
+   * So a menu closing does not end it: that only lets the next typing end it.
+   */
+  menu?: 'open' | 'closed'
   private saveTimer: NodeJS.Timeout | null = null
   /** runs while the screens are changing: nothing is saved, as the system moves windows then */
   private screensSettling?: NodeJS.Timeout
@@ -240,7 +248,11 @@ export class WindowManager {
       m.ready = false
       m.waiting.clear()
     })
-    win.webContents.on('before-input-event', (e, input) => (this.menuOpen || m.waiting.size) && acts(input) && e.preventDefault())
+    win.webContents.on('before-input-event', (e, input) => {
+      if (acts(input)) (this.menu || m.waiting.size) && e.preventDefault()
+      else if (this.menu === 'closed' && input.type === 'keyDown' && !MODIFIERS.has(input.key)) this.menu = undefined
+    })
+    win.webContents.on('before-mouse-event', (_, mouse) => mouse.type === 'mouseDown' && (this.menu = undefined))
     win.webContents.once('render-process-gone', there)
     // It gets keys until it is gone, and nothing stops it from going.
     win.on('close', () => m.waiting.add(++this.asks))

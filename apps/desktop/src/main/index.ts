@@ -1501,9 +1501,9 @@ function buildMenu() {
     ...menu.getMenuItemById('view')!.submenu!.items.slice(0, dev.length)
   ]
   for (const item of deskCommands) item.enabled = !lock.isLocked
-  // Not for a shortcut. The item chosen runs in the same step as the close, before the next key.
-  menu.on('menu-will-show', () => (windows.menuOpen = true))
-  menu.on('menu-will-close', () => (windows.menuOpen = false))
+  // Not for a shortcut. The first comes before any click or key in the menu.
+  menu.on('menu-will-show', () => (windows.menu = 'open'))
+  menu.on('menu-will-close', () => (windows.menu &&= 'closed'))
   Menu.setApplicationMenu(menu)
 }
 

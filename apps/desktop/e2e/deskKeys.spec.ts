@@ -272,8 +272,8 @@ const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
 const cut = (keyCode: string, label: string) => [{ keyCode, modifiers: [MOD] }, label]
 const SHOW = 'menu-will-show'
 const CLOSE = 'menu-will-close'
-/** An item chosen with the pointer, and keys right after: a Mac has the page take them until the menu is gone, and only then runs the item. */
-const chosen = (label: string, ...keys: (typeof ENTER)[]) => [SHOW, ...keys, CLOSE, label, ...keys]
+/** An item chosen with the pointer, and keys right after: a Mac has the page take them until the menu is gone, or longer if it was found by the search in Help, and only then runs the item. */
+const chosen = (label: string, ...keys: (typeof ENTER)[]) => [SHOW, ...keys, CLOSE, ...keys, label, ...keys]
 /** Keys, menu items by their names, the menu opening or closing, and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
 const press = (...keys: (typeof ENTER | string | number)[]) => pressIn(a.page, ...keys)
 const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) =>
@@ -501,7 +501,7 @@ for (const [name, ...keys] of [
   })
 }
 
-test('the keys come back after a menu command that is ignored; a menu opened and closed, and Edit, take none away', async () => {
+test('the keys come back after a menu command that is ignored, and with the next click or typing after a menu or an Edit item', async () => {
   const ticket = await reviewed()
   const { page } = a
   const price = ticket.locator('.price-row input')
@@ -530,10 +530,22 @@ test('the keys come back after a menu command that is ignored; a menu opened and
   await press('Undo', PLAIN)
   await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
   await price.click()
-  await press(SHOW, ENTER)
+  // a menu opened and closed again, or an Edit item: the keys are back with the next click or typing
+  await press(SHOW, ENTER, CLOSE, ENTER, SHOW, CLOSE, 'Copy', ENTER)
   expect(await sent()).toBe(0)
-  await press(CLOSE, SHOW, CLOSE, 'Copy', ENTER)
+  await price.click()
+  await press(ENTER)
   await expect.poll(() => sent()).toBe(1)
+
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await price.fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  await price.focus()
+  await press(SHOW, { keyCode: 'Left', modifiers: [] }, ENTER, CLOSE)
+  expect(await sent()).toBe(1)
+  await press({ keyCode: 'Left', modifiers: [] }, ENTER)
+  await expect.poll(() => sent()).toBe(2)
 })
 
 test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {

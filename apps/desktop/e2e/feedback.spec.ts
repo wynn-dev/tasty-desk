@@ -217,6 +217,18 @@ test('D10: without modify permission Orders says why it cannot cancel or change'
   await row.getByText('1.00 db').click()
   await expect(row.locator('input')).toHaveCount(0)
   phone.close()
+  // and Settings has what that text promises, also for a device that may send
+  const deviceId = JSON.parse(a.server.cli(['devices', 'list', '--json'])).find((d: { permissions: string[] }) => !d.permissions.includes('trade')).id
+  a.server.cli(['devices', 'grant', deviceId, 'trade'])
+  a.server.cli(['devices', 'deny', deviceId, 'modify'])
+  await page.locator('.statusbar .env').click()
+  const dialog = page.locator('.settings')
+  await expect(dialog.locator('.server-perms')).toHaveText(/trade/)
+  await expect(dialog).toContainText(`This device cannot change or cancel orders. To allow it, on the server run tdsrv devices grant ${deviceId} modify.`)
+  a.server.cli(['devices', 'grant', deviceId, 'modify'])
+  await expect(dialog).not.toContainText('cannot change or cancel')
+  await page.keyboard.press('Escape')
+  await expect(cancel).toBeEnabled()
 })
 
 test('D11: a stop has no dollar estimate, whatever price was typed before', async () => {

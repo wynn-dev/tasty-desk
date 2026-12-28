@@ -4,7 +4,7 @@ import { lookOf } from '@shared/looks'
 import { keyText, MENU_KEYS } from '@shared/shortcuts'
 import { anyNewer } from '@shared/update'
 import { useLook } from '../look'
-import { closeSettings, settingsScreen } from '../settingsScreen'
+import { closeSettings, refusals, settingsScreen } from '../settingsScreen'
 import { useAgent, useLock, useSettings, useStatus, useUpdates } from '../store/app'
 import { AgentSection } from './AgentSection'
 import { Icon } from './common'
@@ -41,7 +41,7 @@ function useStanding(): Record<SettingsSection, string | false | null | undefine
     connection: link === 'unpaired' ? 'Not paired' : link !== 'connected' || !status ? 'Offline' : { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live', unknown: undefined }[status.env],
     lock: lock && (!lock.enabled ? 'Off' : lock.idleMinutes ? `${lock.idleMinutes} min` : 'On'),
     orders: settings?.readOnly ? 'Read-only' : undefined,
-    agents: agent && (agent.running ? 'On' : agent.settings.enabled ? 'Not running' : 'Off'),
+    agents: agent && (agent.running ? 'On' : agent.allowed ? 'Not running' : 'Off'),
     updates: updates && anyNewer(updates) ? 'New version' : undefined,
     shortcuts: keyText(MENU_KEYS.shortcuts)
   }
@@ -55,6 +55,7 @@ export function Settings() {
 
 function Screen({ at }: { at: { section: SettingsSection; asked: boolean } }) {
   const standing = useStanding()
+  const refused = Object.entries(refusals.use())
   const list = useRef<HTMLDivElement>(null)
   const pane = useRef<HTMLDivElement>(null)
   const { name, body: Body } = SECTIONS.find((s) => s.id === at.section)!
@@ -107,6 +108,15 @@ function Screen({ at }: { at: { section: SettingsSection; asked: boolean } }) {
         <div key={at.section} ref={pane} id="set-pane" className={`set-pane set-${at.section}`} role="tabpanel" aria-labelledby={`set-tab-${at.section}`} tabIndex={at.section === 'shortcuts' ? 0 : -1}>
           <h3>{name}</h3>
           <Body />
+          {refused.length > 0 && (
+            <div className="set-refused">
+              {refused.map(([what, why]) => (
+                <p key={what} className="error-box" role="alert">
+                  <b>{what}.</b> {why}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </Modal>

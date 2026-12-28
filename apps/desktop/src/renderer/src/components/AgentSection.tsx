@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { plainNumber } from '@tasty-desk/core/typed'
 import { AGENT_PERMISSIONS, type AgentSettings, type InstrumentType } from '@shared/types'
 import { tasty } from '../api'
+import { change } from '../settingsScreen'
 import { updateAgent, useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 import { NumberField } from './NumberField'
@@ -66,14 +67,9 @@ export function AgentSection() {
   const admin = !!agent.canAdmin
   const deviceId = status?.server?.deviceId ?? '<device-id>'
 
-  const update = async (patch: Partial<AgentSettings>) => {
+  const update = (patch: Partial<AgentSettings>) => {
     setErr(null)
-    try {
-      await updateAgent(patch)
-    } catch (e) {
-      setErr(cleanError(e))
-      throw e
-    }
+    return change('Agents', () => updateAgent(patch))
   }
   const run = (fn: () => Promise<unknown>, done?: string) => {
     setErr(null)
@@ -133,7 +129,7 @@ export function AgentSection() {
               Running at <code>{agent.url}</code>
             </span>
           ) : (
-            s.enabled && <span className="muted">Not running</span>
+            agent.allowed && <span className="muted">Not running</span>
           )}
         </Field>
         {agent.error && <p className="error-box">{agent.error}</p>}

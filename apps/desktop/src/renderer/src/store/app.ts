@@ -19,7 +19,8 @@ export const statusBox = new Box<ConnectionStatus | null>(null)
 export const settingsBox = new Box<Settings | null>(null)
 export const accountBox = new Box<AccountSnapshot>({ accounts: [], positions: [], orders: [] })
 export const linkBox = new Box<LinkState>({})
-export const agentBox = new Box<AgentStatus | null>(null)
+/** `settings` with the edits on their way; `allowed`: whether the server has agent access on */
+export const agentBox = new Box<(AgentStatus & { allowed: boolean }) | null>(null)
 export const lockBox = new Box<LockState | null>(null)
 export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
@@ -104,7 +105,7 @@ function showAgent(status = confirmedAgent) {
   for (const patch of agentEdits) {
     settings = { ...settings, ...patch, permissions: { ...settings.permissions, ...patch.permissions } }
   }
-  agentBox.set({ ...status, settings })
+  agentBox.set({ ...status, settings, allowed: status.settings.enabled })
 }
 
 let agentRead = 0

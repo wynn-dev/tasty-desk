@@ -346,6 +346,40 @@ for (const [key, label, kind] of [['3', 'Option Chain', 'chain'], ['8', 'Time &&
   })
 }
 
+for (const [key, label] of [[',', 'Settings…'], ['/', 'Keyboard Shortcuts']]) {
+  test(`⌘${key} and ⌘↵ at once never send the order in the ticket, nor does ⌘↵ once Settings is closed`, async () => {
+    const ticket = await reviewed()
+    const { page } = a
+    const frozen = ticket.locator('.review-frozen')
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    // all but the seconds that are left
+    const text = async () => (await frozen.innerText()).replace(/valid \d+s/, '')
+    const terms = await text()
+    const [pressed, item] = cut(key, label)
+    const ways: [string, Parameters<typeof press>][] = [
+      ['before and with the message of the menu', [pressed, ENTER, item, ENTER, 35, ENTER]],
+      ['chosen in the menu with the pointer', [item, 100, ENTER]]
+    ]
+    for (const [way, keys] of ways)
+      for (const from of [frozen, ticket.locator('.price-row input'), quantity(page)]) {
+        await from.focus()
+        await press(...keys)
+        await expect(settings).toBeVisible()
+        expect(await sent(), way).toBe(0)
+        await page.keyboard.press('Escape')
+        await expect(settings).toHaveCount(0)
+        await expect(around(page, 'ticket')).toBeFocused()
+        await press(ENTER)
+        expect(await sent(), `${way}, closed again`).toBe(0)
+        expect(await text()).toBe(terms)
+      }
+    // the order was there to be sent all along
+    await frozen.focus()
+    await press(ENTER)
+    expect(await sent()).toBe(1)
+  })
+}
+
 test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {
   const ticket = await reviewed()
   const { page } = a

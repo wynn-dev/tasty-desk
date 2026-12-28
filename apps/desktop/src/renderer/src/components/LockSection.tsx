@@ -1,8 +1,7 @@
-import { useState } from 'react'
 import type { LockSettings } from '@shared/desktop'
 import { tasty } from '../api'
-import { lockBox, useLock } from '../store/app'
-import { cleanError } from './common'
+import { change } from '../settingsScreen'
+import { useLock } from '../store/app'
 import { Field } from './SettingsParts'
 
 const IDLE_CHOICES = [1, 2, 5, 10, 15, 30, 60, 0]
@@ -10,22 +9,10 @@ const IDLE_CHOICES = [1, 2, 5, 10, 15, 30, 60, 0]
 /** App lock preferences for this Mac (kept here, not on the server). */
 export function LockSection() {
   const lock = useLock()
-  const [err, setErr] = useState<string | null>(null)
   if (!lock) return null
   const s = lock.settings
-  const set = (patch: Partial<LockSettings>) => {
-    lockBox.set({ ...lock, settings: { ...s, ...patch } })
-    setErr(null)
-    void tasty.updateLock(patch).then(
-      (next) => lockBox.set(next),
-      (e) => {
-        // Weakening it takes Touch ID; refused, the old settings stand.
-        const cur = lockBox.get()
-        if (cur) lockBox.set({ ...cur, settings: s })
-        setErr(cleanError(e))
-      }
-    )
-  }
+  // Weakening it takes Touch ID. What is shown is what is in force: the main process tells every window when that changes.
+  const set = (patch: Partial<LockSettings>) => void change('App lock', () => tasty.updateLock(patch)).catch(() => {})
   const method = lock.touchId ? 'Touch ID' : 'your Mac password'
   const Method = lock.touchId ? 'Touch ID' : 'Your Mac password'
   return (
@@ -52,11 +39,6 @@ export function LockSection() {
         </select>
       </Field>
       <p className="set-hint set-after">Any choice that protects less has to be confirmed with {method}.</p>
-      {err && (
-        <p className="error-box" role="alert">
-          {err}
-        </p>
-      )}
     </>
   )
 }

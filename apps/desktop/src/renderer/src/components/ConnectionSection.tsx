@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ConnState, Env, ServerLinkStatus } from '@shared/types'
 import { tasty } from '../api'
-import { closeSettings, settingsScreen } from '../settingsScreen'
+import { closeSettings, settingsScreen, showSettings } from '../settingsScreen'
 import { useStatus, useUpdates } from '../store/app'
 import { Box } from '../store/box'
 import { cleanError } from './common'
@@ -33,7 +33,7 @@ export function useAskToPair() {
   useEffect(() => {
     const was = asking.get()
     if (was === 'not yet' && state === 'unpaired') {
-      if (!at) settingsScreen.set({ section: 'connection', asked: true })
+      if (!at) showSettings('connection')
       if (!at || at.section === 'connection') asking.set(at ? 'done' : 'open')
     } else if (was === 'open' && (!at || state === 'connected')) {
       asking.set('done')
@@ -153,6 +153,12 @@ export function ConnectionSection() {
         {connected && canReview && !canTrade && !pairing && (
           <p className="muted">
             This device can review orders but not send them. To allow it, on the server run <code>{grant} trade modify</code>.
+          </p>
+        )}
+
+        {connected && canTrade && !server.permissions.includes('modify') && !pairing && (
+          <p className="muted">
+            This device cannot change or cancel orders. To allow it, on the server run <code>{grant} modify</code>.
           </p>
         )}
 

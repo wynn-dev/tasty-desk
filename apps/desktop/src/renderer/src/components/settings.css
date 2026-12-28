@@ -105,6 +105,17 @@
 .set-pane :is(p, .warn-box, .error-box, .ok-box) {
   margin: 0;
 }
+/* in sight also in a section that scrolls */
+.set-refused {
+  position: sticky;
+  /* over the edge that the section keeps free, too */
+  bottom: -20px;
+  margin-bottom: -20px;
+  padding-bottom: 20px;
+  display: grid;
+  gap: 6px;
+  background: var(--panel-2);
+}
 .set-lead,
 .set-hint {
   max-width: 600px;

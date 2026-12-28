@@ -1,12 +1,18 @@
 import { expect, test, type Page } from '@playwright/test'
+import { startSimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, pickSymbol, type Launched, type TestHooks } from './app'
+import { updateProxy } from './updateProxy'
 
 // The Settings screen: how it opens, that it never does while the app is locked, what its sections set, and that nothing behind it hears a key.
 // Pairing, the protection of the lock, agents and updates have specs of their own.
 
 let a: Launched
 let keep = false
+let proxy: Awaited<ReturnType<typeof updateProxy>> | undefined
 test.afterEach(async () => {
+  await proxy?.stop()
+  if (proxy) keep = true
+  proxy = undefined
   if (keep) await a.server.stop()
   keep = false
   await a?.close()
@@ -177,7 +183,7 @@ test('each section sets the real thing, and it is still so after a restart', asy
   await expect(tab('Lock & Touch ID')).toContainText('10 min')
   await screen().getByLabel('Orders').selectOption('unlock')
   await to('Orders & alerts')
-  await screen().getByRole('checkbox', { name: /^Read-only mode/ }).check()
+  await screen().getByRole('checkbox', { name: /^Read-only mode/ }).click()
   await expect(tab('Orders & alerts')).toContainText('Read-only')
   await screen().getByRole('checkbox', { name: /^Play a sound/ }).uncheck()
   await expect(page.locator('.statusbar').getByRole('button', { name: 'Order and alert sound' })).toHaveAttribute('aria-pressed', 'false')
@@ -274,6 +280,82 @@ test('less protection takes Touch ID, and a refused change snaps back', async ()
   expect(await prompts()).toBe(n)
 })
 
+test('read-only is said to be on or off only once the server has it so, and a refusal is seen in any section', async () => {
+  const server = await startSimServer()
+  proxy = await updateProxy(server, '1.0.0', null)
+  const page = await open({ server, env: proxy.env() })
+  const calls = proxy.hold('server.setReadOnly')
+  const box = screen().getByRole('checkbox', { name: /^Read-only mode/ })
+  const word = tab('Orders & alerts')
+  const badge = page.locator('.statusbar').getByText('READ-ONLY', { exact: true })
+  const real = () => page.evaluate(async () => (await window.tasty.settings()).readOnly)
+  const says = async (on: boolean) => {
+    await expect(box).toBeChecked({ checked: on })
+    await expect(word.getByText('Read-only')).toHaveCount(on ? 1 : 0)
+    await expect(badge).toHaveCount(on ? 1 : 0)
+    expect(await real()).toBe(on)
+  }
+  await to('Orders & alerts')
+  for (const on of [true, false]) {
+    const turning = screen().getByText(on ? 'Turning on…' : 'Turning off…')
+    // refused, while another section is open
+    await box.click()
+    await expect.poll(() => calls.length).toBe(1)
+    await expect(turning).toBeVisible()
+    await says(!on)
+    // a second press while the first is on its way asks for nothing
+    await box.click({ force: true })
+    await to('Look')
+    await to('Orders & alerts')
+    await expect(turning).toBeVisible()
+    await to('Look')
+    calls.shift()!.refuse('The disk is full')
+    await expect(screen().getByRole('alert')).toHaveText('Read-only mode. The disk is full')
+    await to('Orders & alerts')
+    await expect(screen().getByRole('alert')).toContainText('The disk is full')
+    await expect(turning).toHaveCount(0)
+    await says(!on)
+    expect(calls).toHaveLength(0)
+
+    // let through, only late
+    await box.click()
+    await expect.poll(() => calls.length).toBe(1)
+    await expect(screen().getByRole('alert')).toHaveCount(0)
+    await page.waitForTimeout(500)
+    await expect(turning).toBeVisible()
+    await says(!on)
+    calls.shift()!.go()
+    await expect(turning).toHaveCount(0)
+    await says(on)
+  }
+})
+
+test('two windows change the lock at once: both show what is in force', async () => {
+  const page = await open()
+  const opened = a.app.waitForEvent('window')
+  await choose('newWindow')
+  const other = await opened
+  await expect(gear(other)).toBeVisible()
+  await hooks((t) => (t.auth = 'wait'))
+  const orders = (p: Page) => screen(p).getByLabel('Orders')
+  const n = await hooks((t) => t.prompts.length)
+  for (const p of [page, other]) {
+    await gear(p).click()
+    await screen(p).getByRole('tab', { name: 'Lock & Touch ID' }).click()
+    await orders(p).selectOption('unlock')
+  }
+  await expect.poll(() => hooks((t) => t.prompts.length)).toBe(n + 1)
+  // not yet in force: not shown as if it were
+  for (const p of [page, other]) await expect(orders(p)).toHaveValue('every')
+  // one is accepted, the other then refused
+  await hooks((t) => t.settle!(true))
+  await expect.poll(() => hooks((t) => t.prompts.length)).toBe(n + 2)
+  await hooks((t) => t.settle!(false))
+  await expect(screen(other).getByRole('alert')).toContainText('App lock.')
+  for (const p of [page, other]) await expect(orders(p)).toHaveValue('unlock')
+  expect(await page.evaluate(async () => (await window.tasty.init()).boot.lock.settings.orderAuth)).toBe('unlock')
+})
+
 test('an order under review survives it, and no key reaches the desk behind', async () => {
   const page = await open()
   await page.evaluate(() => window.tasty.updateLock({ orderAuth: 'unlock' }))
@@ -312,7 +394,8 @@ test('an order under review survives it, and no key reaches the desk behind', as
   await page.keyboard.press('Escape')
   await expect(screen()).toHaveCount(0)
   expect(await text()).toBe(terms)
-  await expect(send).toBeFocused()
+  // the keys are beside the ticket, not where one of them sends
+  expect(await page.evaluate(() => !!document.activeElement?.closest('[data-panel="ticket"]'))).toBe(false)
   // the same review, still good to send, by the key that did nothing before
   await price.focus()
   await page.keyboard.press('Meta+Enter')

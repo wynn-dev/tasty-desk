@@ -25,7 +25,7 @@ import { Settings } from './components/Settings'
 import { StatusBar } from './components/StatusBar'
 import { bringForward, deskKeys, kindOf, runCommand } from './deskKeys'
 import { returnTo } from './dockLayout'
-import { openSettings, settingsScreen } from './settingsScreen'
+import { openSettings, showSettings } from './settingsScreen'
 import { closeMoved, placeOf, watchClosed } from './panelPlace'
 import { Box } from './store/box'
 import { lockBox, pickLinked, showOrdersBox, useFreshness, useLinked, useLock, useUnsaved, useWatchlists, wasPicked } from './store/app'
@@ -468,7 +468,7 @@ export function App({ init }: { init: DesktopInit }) {
   useAskToPair()
   // the first thing to say after a start: an update that did not come
   useEffect(() => {
-    if (init.boot.showUpdate) settingsScreen.set({ section: 'updates', asked: true })
+    if (init.boot.showUpdate) showSettings('updates')
   }, [init])
 
   useEffect(

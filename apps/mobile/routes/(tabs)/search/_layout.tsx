@@ -1,6 +1,6 @@
 import { Stack } from 'one'
 import { TabStack, useTitle } from '../../../app/header'
-import { search, searchBar, searchLeft, searchShown } from '../../../lib/search'
+import { focusSearch, search, searchBar, searchLeft, searchShown } from '../../../lib/search'
 
 const type = (query: string) => search.set((s) => ({ ...s, query }))
 
@@ -32,7 +32,7 @@ export default function SearchLayout() {
         listeners={{
           // the tab starts the search itself (tabBarSearchAutoFocus), but on the first visit it is up before its field is
           transitionEnd: (e) => {
-            if (!e.data.closing && !search.get().query) searchBar.current?.focus()
+            if (!e.data.closing) focusSearch()
           },
           blur: searchLeft,
           focus: searchShown

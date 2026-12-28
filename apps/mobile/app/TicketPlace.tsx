@@ -2,11 +2,12 @@
 // goes on and can still be moved, or a panel beside it where the window is wide
 // enough. The same ticket: what was typed stays through a fold.
 import * as UI from 'one/ui'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { useKeyboardHeight } from '../lib/keyboard'
 import { chooseLayout, clearIn, panesIn, sheetFills } from '../lib/layout'
 import { closeTicket, ticketOpen } from '../lib/nav'
 import { ticketPhase } from '../lib/orders'
+import { coverSearch } from '../lib/search'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useTextScale } from '../lib/textScale'
@@ -27,6 +28,10 @@ export function useTicketBeside(): boolean {
 export function TicketPlace() {
   const open = useStore(ticketOpen)
   const beside = useTicketBeside()
+  useLayoutEffect(() => {
+    // A panel goes away at once. A sheet has its own dismissal callback.
+    if (open || beside) coverSearch(open)
+  }, [open, beside])
   return beside ? open ? <TicketPanel /> : null : <TicketSheet open={open} />
 }
 
@@ -56,7 +61,7 @@ function TicketSheet({ open }: { open: boolean }) {
   // iOS adds the home indicator's room to a height it is given, and says nothing of it inside
   const foot = shape && !fills ? shape.insets.bottom : 0
   return (
-    <UI.Sheet.Root open={open} modal={false} snapPoints={stops} defaultSnapPoint={stops[0]} onOpenChange={(o) => !o && closeTicket()}>
+    <UI.Sheet.Root open={open} modal={false} snapPoints={stops} defaultSnapPoint={stops[0]} onOpenChange={(o) => !o && closeTicket()} onOpenChangeComplete={(o) => !o && coverSearch(ticketOpen.get())}>
       <UI.Sheet.Viewport {...held}>
         <UI.Sheet.Popup>
           <SheetBody tall open={open} testID="ticket-sheet" style={{ flex: 'none', height: keys ? height : height + foot, position: 'relative', backgroundColor: 'transparent', '--foot': `${foot}px`, '--below': fills ? '0px' : `${keys}px` }}>

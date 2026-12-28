@@ -119,6 +119,8 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
 
   // no half row looks out over a Review that is held at the foot, nor under the name while the keyboard is up
   const [cut, setCut] = useState(0)
+  // a sheet that takes the height the keyboard leaves it does not draw this again by itself
+  useSize(body)
   useLayoutEffect(() => {
     const b = body.current
     const rows = b && held ? rowsOf(b) : []

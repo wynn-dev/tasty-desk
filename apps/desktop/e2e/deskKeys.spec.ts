@@ -280,13 +280,13 @@ const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) 
       if (typeof one === 'number') await new Promise((done) => setTimeout(done, one))
       else if (typeof one === 'string') Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === one).click({}, window, window.webContents)
       // a button is pressed by the character Return makes, which only a real key brings by itself
-      else for (const type of one.modifiers.length ? ['keyDown', 'keyUp'] : ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
+      else if (!window.isDestroyed()) for (const type of one.modifiers.length ? ['keyDown', 'keyUp'] : ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
     }
   }, keys)
 /** Orders that went to the simulator, once whatever was on its way has had its time. */
-async function sent() {
-  await a.page.waitForTimeout(500)
-  return a.page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'place' && i.dispatch !== undefined).length)
+async function sent(page = a.page) {
+  await page.waitForTimeout(500)
+  return page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'place' && i.dispatch !== undefined).length)
 }
 /** The other windows are asked for a panel: that takes `ms`, and they have it or not. */
 const others = (ms: number, have = false) =>
@@ -462,6 +462,26 @@ test('no key sends while a new window opens or a closed tab comes back, nor in a
   await pressIn(own, ENTER)
   expect(await sent()).toBe(2)
 })
+
+for (const [name, ...keys] of [
+  ['Close Tab in the menu', 'Close Tab', ENTER],
+  ['Close Window in the menu', 'Close Window', ENTER],
+  ['⌘W', { keyCode: 'w', modifiers: ['meta'] }, ENTER, 'Close Tab', ENTER],
+  ['⌘N', { keyCode: 'n', modifiers: ['meta'] }, ENTER, 'New Window', ENTER],
+  ['⇧⌘T', { keyCode: 'T', modifiers: ['meta', 'shift'] }, ENTER, 'Reopen Last Closed', ENTER]
+] as [string, ...Parameters<typeof press>][]) {
+  test(`${name} and ⌘↵ at once never send the order in the ticket`, async () => {
+    await reviewed()
+    const { page } = a
+    const [other] = await Promise.all([a.app.waitForEvent('window'), page.evaluate(() => window.tasty.newWindow())])
+    await expectConnected(other)
+    await tab(page, /^Watchlist/).locator('.dv-default-tab-action').click()
+    await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+    await panel(page, 'ticket').locator('.review-frozen').click()
+    await press(...keys)
+    expect(await sent(other)).toBe(0)
+  })
+}
 
 test('the keys come back after a menu command that is ignored, and Edit takes none away', async () => {
   const ticket = await reviewed()

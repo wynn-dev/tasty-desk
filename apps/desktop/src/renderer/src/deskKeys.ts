@@ -37,7 +37,10 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
     const to = !e.shiftKey && PANEL_KEYS[Number(e.key) - 1]?.[0]
     // ⌘, and ⌘/ open Settings. By the key's place too, and with Shift: not every keyboard has them where ours does.
     const settings = [',', '/'].includes(e.key) || ['Comma', 'Slash'].includes(e.code)
-    if (settings || (to && to !== 'ticket')) leaveTicket()
+    // ⌘N, ⌘W with or without Shift, ⇧⌘T: another window, or this tab or window gone. (⌃N in a field is the Mac's own.)
+    const key = e.key.toLowerCase()
+    const window = e.metaKey && (key === 'n' || key === 'w' || (key === 't' && e.shiftKey))
+    if (settings || window || (to && to !== 'ticket')) leaveTicket()
   }
 
   // Before the box or button that has the focus: there Enter means something else.

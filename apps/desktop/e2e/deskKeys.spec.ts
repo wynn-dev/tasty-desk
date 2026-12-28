@@ -270,7 +270,11 @@ const MOD = process.platform === 'darwin' ? 'meta' : 'control'
 const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
 /** A shortcut as the app gets it: the page has the key first, then the menu bar does what its item says. */
 const cut = (keyCode: string, label: string) => [{ keyCode, modifiers: [MOD] }, label]
-/** Keys, menu items by their names and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
+const SHOW = 'menu-will-show'
+const CLOSE = 'menu-will-close'
+/** An item chosen with the pointer, and keys right after: a Mac has the page take them until the menu is gone, and only then runs the item. */
+const chosen = (label: string, ...keys: (typeof ENTER)[]) => [SHOW, ...keys, CLOSE, label, ...keys]
+/** Keys, menu items by their names, the menu opening or closing, and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
 const press = (...keys: (typeof ENTER | string | number)[]) => pressIn(a.page, ...keys)
 const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) =>
   (await a.app.browserWindow(page)).evaluate(async (window, keys) => {
@@ -278,6 +282,7 @@ const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) 
     window.webContents.setIgnoreMenuShortcuts(true)
     for (const one of keys) {
       if (typeof one === 'number') await new Promise((done) => setTimeout(done, one))
+      else if (one === 'menu-will-show' || one === 'menu-will-close') Menu.getApplicationMenu().emit(one)
       else if (typeof one === 'string') Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === one).click({}, window, window.webContents)
       // a button is pressed by the character Return makes, which only a real key brings by itself
       else if (!window.isDestroyed()) for (const type of one.modifiers.length ? ['keyDown', 'keyUp'] : ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
@@ -400,7 +405,7 @@ for (const [label, count] of [['Settings…', 10], ['Option Chain', 10], ['Check
     for (const [name, from, keys] of places)
       for (let i = 0; i < count; i++) {
         await from.focus()
-        await press(label, ...keys)
+        await press(...chosen(label, ...keys))
         if (label === 'Order Quantity') await expect(quantity(page)).toBeFocused()
         else if (label === 'Watchlist') await expect(selected(page)).toHaveText(/^Watchlist/)
         else if (label === 'Option Chain') await expect(panel(page, 'chain').locator(':focus')).toBeVisible()
@@ -425,12 +430,12 @@ test('no key sends while a new window opens or a closed tab comes back, nor in a
   await tab(page, /^Watchlist/).locator('.dv-default-tab-action').click()
   await expect(panel(page, 'watchlist')).toHaveCount(0)
   await frozen.focus()
-  await press('Reopen Last Closed', ENTER)
+  await press(...chosen('Reopen Last Closed', ENTER))
   await expect(panel(page, 'watchlist')).toBeVisible()
   expect(await sent()).toBe(0)
 
   await frozen.focus()
-  const [other] = await Promise.all([a.app.waitForEvent('window'), press('New Window', ENTER)])
+  const [other] = await Promise.all([a.app.waitForEvent('window'), press(...chosen('New Window', ENTER))])
   await expectConnected(other)
   expect(await sent()).toBe(0)
   await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
@@ -453,7 +458,7 @@ test('no key sends while a new window opens or a closed tab comes back, nor in a
   for (const label of ['Chart', 'Settings…']) {
     await (await a.app.browserWindow(own)).evaluate((w) => w.focus())
     await ticket.locator('.review-frozen').focus()
-    await pressIn(own, label, ENTER)
+    await pressIn(own, ...chosen(label, ENTER))
     expect(await sent(), label).toBe(1)
   }
   await expect(own.getByRole('dialog', { name: 'Settings' })).toBeVisible()
@@ -464,8 +469,8 @@ test('no key sends while a new window opens or a closed tab comes back, nor in a
 })
 
 for (const [name, ...keys] of [
-  ['Close Tab in the menu', 'Close Tab', ENTER],
-  ['Close Window in the menu', 'Close Window', ENTER],
+  ['Close Tab in the menu', ...chosen('Close Tab', ENTER)],
+  ['Close Window in the menu', ...chosen('Close Window', ENTER)],
   ['⌘W', { keyCode: 'w', modifiers: ['meta'] }, ENTER, 'Close Tab', ENTER],
   ['⌘N', { keyCode: 'n', modifiers: ['meta'] }, ENTER, 'New Window', ENTER],
   ['⇧⌘T', { keyCode: 'T', modifiers: ['meta', 'shift'] }, ENTER, 'Reopen Last Closed', ENTER]
@@ -483,7 +488,7 @@ for (const [name, ...keys] of [
   })
 }
 
-test('the keys come back after a menu command that is ignored, and Edit takes none away', async () => {
+test('the keys come back after a menu command that is ignored; a menu opened and closed, and Edit, take none away', async () => {
   const ticket = await reviewed()
   const { page } = a
   const price = ticket.locator('.price-row input')
@@ -512,7 +517,9 @@ test('the keys come back after a menu command that is ignored, and Edit takes no
   await press('Undo', PLAIN)
   await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
   await price.click()
-  await press('Copy', ENTER)
+  await press(SHOW, ENTER)
+  expect(await sent()).toBe(0)
+  await press(CLOSE, SHOW, CLOSE, 'Copy', ENTER)
   expect(await sent()).toBe(1)
 })
 

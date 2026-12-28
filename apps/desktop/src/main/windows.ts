@@ -98,6 +98,8 @@ export class WindowManager {
   private profileKey = displayKey()
   private counter = 0
   private asks = 0
+  /** A menu is open, or going: macOS hands the page the keys pressed then before it runs the item that was chosen. */
+  menuOpen = false
   private saveTimer: NodeJS.Timeout | null = null
   /** runs while the screens are changing: nothing is saved, as the system moves windows then */
   private screensSettling?: NodeJS.Timeout
@@ -238,7 +240,7 @@ export class WindowManager {
       m.ready = false
       m.waiting.clear()
     })
-    win.webContents.on('before-input-event', (e, input) => m.waiting.size && acts(input) && e.preventDefault())
+    win.webContents.on('before-input-event', (e, input) => (this.menuOpen || m.waiting.size) && acts(input) && e.preventDefault())
     win.webContents.once('render-process-gone', there)
 
     const { track } = m

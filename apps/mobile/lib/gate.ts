@@ -14,13 +14,15 @@ export interface Gate {
   previewReason?: string
 }
 
+export const TRADE_KEY_SETUP = 'Sending requires a trade key. Set it up in Settings › This iPhone › Trade key.'
+
 /** Why this phone cannot sign orders (undefined when it can). */
 export function tradeKeyReason(c: Conn): string | undefined {
   switch (c.tradeKey) {
     case 'ready':
       return undefined
     case 'setup':
-      return 'This iPhone has no trade key yet. Turn it on in Settings › This iPhone › Trade key.'
+      return TRADE_KEY_SETUP
     case 'reset':
       return `The trade key on this phone changed (biometrics re-enrolled). On the server: tdsrv devices trade-key-reset ${c.device?.id ?? c.pairing?.deviceId ?? '<device-id>'}`
     case 'oldServer':

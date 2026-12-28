@@ -454,10 +454,13 @@
 }
 .tkChips {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 .tkChip {
-  flex: 1;
+  /* Two prices still fit side by side at the largest text size in the 298pt panel. */
+  flex: 1 1 calc(70px * var(--fs));
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -470,8 +473,13 @@
   background-color: var(--quiet);
   color: var(--text-strong);
   font-size: calc(14px * var(--fs));
+  line-height: min(calc(17px * var(--fs)), 30px);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+/* Leave room for futures quoted in 32nds, such as 117.03125. */
+.ticketPanel .tkChip {
+  font-size: min(calc(14px * var(--fs)), 25px);
 }
 .tkChip:disabled {
   opacity: 0.45;

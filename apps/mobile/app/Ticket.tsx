@@ -13,7 +13,7 @@ import { account } from '../lib/data'
 import { mistakesIn } from '../lib/draftErrors'
 import { draftTitle } from '../lib/draftWords'
 import { px } from '../lib/format'
-import { tradeGate, type Gate } from '../lib/gate'
+import { TRADE_KEY_SETUP, tradeGate, type Gate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
 import { tradable } from '../lib/openContract'
@@ -148,6 +148,13 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
       <ReviewButton draft={d} gate={gate} keys={keys > 0} />
     </div>
   )
+  // Setup scrolls with the fields so it cannot push the price out of a short sheet.
+  const after = (
+    <>
+      <NotSent phase={phase} box={why} />
+      {!keys && gate.reason === TRADE_KEY_SETUP ? <Why text={gate.reason} /> : null}
+    </>
+  )
   return (
     <div className="tk" data-testid={testID}>
       <div ref={head} className="tkHead">
@@ -168,7 +175,7 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
         }}
       >
         {view === 'form' ? (
-          <TicketForm draft={d} first={part} risk={risk} riskBox={riskBox} onTyping={setTyping} after={<NotSent phase={phase} box={why} />} foot={held ? null : <>{bottom}<div style={{ height: spare, flex: 'none' }} /></>} />
+          <TicketForm draft={d} first={part} risk={risk} riskBox={riskBox} onTyping={setTyping} after={after} foot={held ? null : <>{bottom}<div style={{ height: spare, flex: 'none' }} /></>} />
         ) : phase.kind === 'sent' ? (
           <TicketSent phase={phase} part={part} />
         ) : phase.kind !== 'editing' ? (
@@ -208,9 +215,7 @@ function ReviewButton({ draft: d, gate, keys }: { draft: TicketDraft; gate: Gate
   const why = [!d.legs.length && contract && !tradable(contract, positions) ? 'Its quotes are still on their way from the server.' : undefined, gate.reason, !gate.canPreview && gate.previewReason?.startsWith('This device') ? gate.previewReason : undefined].filter((x) => x !== undefined)
   return (
     <>
-      {why.map((w) => (
-        <Why key={w} text={w} />
-      ))}
+      {why.map((w) => (w === TRADE_KEY_SETUP ? null : <Why key={w} text={w} />))}
       <div className="tkRow">
         <button
           type="button"

@@ -1,6 +1,6 @@
 import { expect, test } from 'one/test'
 import { DUO_POSES } from '../lib/testing'
-import { exists, fixture, refixture, until } from './support/app'
+import { exists, fixture, refixture, shows, type, until } from './support/app'
 import { testServer } from './support/server'
 
 // Every pose at every text size, screen by screen: no text cut off, under the
@@ -41,6 +41,46 @@ for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[]) {
     { targets: ['ios'] }
   )
 }
+
+// The screen audit dismisses the keyboard, taking the price shortcuts with it.
+test(
+  'readable: Ask above the number pad is tappable at the largest text size',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'iphone', text: '2', tab: 'ticket', pair: s.pairLink() })
+    await until(app, exists(app, 'ticket-limit'), 'limit price')
+    await type(app, 'ticket-limit', '1')
+    // Tap the price on the second row, below Bid and Mid. The runner can tap a clipped Ask by ID.
+    const point = { locator: app.getByTestId('ticket-keys-bid'), x: 180, y: 82 }
+    await app.touch([
+      { phase: 'down', atMs: 0, point },
+      { phase: 'up', atMs: 60, point }
+    ])
+    await app.clock.advance(800)
+    await app.getByTestId('ticket-review').tap()
+    await until(app, exists(app, 'ticket-send'), 'reviewed price')
+    // SPY moves between reading the quote and tapping it. A miss would leave the $1 limit.
+    expect(/LMT \d{3}\.\d{2},/.test(await app.getByTestId('ticket-send').text())).toBe(true)
+  },
+  { targets: ['ios'] }
+)
+
+test(
+  'readable: trade key setup leaves room to type and returns on review without Send',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'iphone', text: '2', tab: 'ticket', pair: s.pairLink() })
+    const setup = exists(app, 'trade-disabled-reason')
+    await until(app, setup, 'trade key setup')
+    await type(app, 'ticket-limit', '1234.56')
+    expect(await setup()).toBe(false)
+    await app.getByTestId('ticket-review').tap()
+    await until(app, shows(app, 'Limit 1234.56, good for the day'), 'reviewed price')
+    await until(app, setup, 'trade key setup on review')
+    expect(await exists(app, 'ticket-send')()).toBe(false)
+  },
+  { targets: ['ios'] }
+)
 
 // What stands instead of the desk before it is set up. Both scroll.
 for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[])

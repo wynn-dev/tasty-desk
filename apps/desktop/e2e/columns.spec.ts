@@ -40,7 +40,7 @@ async function narrowUntil(page: Page, gone: string) {
   }
 }
 
-const DEFAULTS = ['Symbol', 'Qty', 'Open P/L', 'Day P/L', 'Avg', 'Mark', 'Δ', '']
+const DEFAULTS = ['Symbol', 'Qty', 'Value', 'Open P/L', 'Day P/L', 'Avg', 'Mark', 'Δ', '']
 
 test('a choice for Positions applies in every window at once and is there after a restart', async () => {
   a = await launch()
@@ -55,8 +55,9 @@ test('a choice for Positions applies in every window at once and is there after 
   // always there: nothing to choose
   await expect(menu.getByText(/^(Symbol|Close)$/)).toHaveCount(0)
   await menu.getByLabel('Average price').uncheck()
-  for (const name of ['Days to expiration', 'Market value', 'Theta']) await menu.getByLabel(name).check()
-  const chosen = ['Symbol', 'Qty', 'DTE', 'Open P/L', 'Day P/L', 'Mark', 'Value', 'Δ', 'Theta', '']
+  await expect(menu.getByLabel('Market value')).toBeChecked()
+  for (const name of ['Days to expiration', 'Theta']) await menu.getByLabel(name).check()
+  const chosen = ['Symbol', 'Qty', 'DTE', 'Value', 'Open P/L', 'Day P/L', 'Mark', 'Δ', 'Theta', '']
   for (const w of [page, pop]) await expect.poll(() => heads(w)).toEqual(chosen)
   await page.keyboard.press('Escape')
 
@@ -68,10 +69,10 @@ test('a choice for Positions applies in every window at once and is there after 
   expect((await cells(page, '/ESH7')).Value).toBe('—')
   const put = panel(page, 'positions').locator('tbody tr', { hasText: 'NVDA' })
   await expect(put.locator('td').nth(2)).toHaveText(/^\d+$/)
-  await expect(put.locator('td').nth(6)).toHaveText(/^-[\d,]+\.\d\d$/)
+  await expect(put.locator('td').nth(chosen.indexOf('Value'))).toHaveText(/^-[\d,]+\.\d\d$/)
   // a short option earns as the days go by
   await expect(put.locator('td').nth(8)).toHaveText(/^\d+\.\d\d$/)
-  const value = panel(page, 'positions').locator('tbody tr', { hasText: 'SPY' }).locator('td').nth(6)
+  const value = panel(page, 'positions').locator('tbody tr', { hasText: 'SPY' }).locator('td').nth(chosen.indexOf('Value'))
   const seen = new Set<string>()
   await expect.poll(async () => seen.add((await value.textContent())!).size, { timeout: 15_000 }).toBeGreaterThan(2)
 
@@ -85,6 +86,7 @@ test('a choice for Positions applies in every window at once and is there after 
     })
     .toBeLessThan(0.02)
   await menu.getByLabel('Day change %').uncheck()
+  await menu.getByLabel('Market value').uncheck()
   await page.keyboard.press('Escape')
 
   await page.waitForTimeout(1000) // the write to the server is debounced
@@ -95,7 +97,7 @@ test('a choice for Positions applies in every window at once and is there after 
     await expect.poll(() => a.app.windows().length).toBe(2)
     for (const w of a.app.windows()) {
       if (!(await panel(w, 'positions').count())) await showTab(w, 'Positions')
-      await expect.poll(() => heads(w)).toEqual(chosen)
+      await expect.poll(() => heads(w)).toEqual(chosen.filter((name) => name !== 'Value'))
       if (await w.locator('[data-panel="watchlist"]').count()) page = w
     }
     await (await openColumns(page, 'positions')).getByRole('button', { name: 'Reset' }).click()
@@ -200,7 +202,7 @@ test('with more columns than fit, the symbol and Close stay in view and only who
   await expect(panel(page, 'ticket').locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('50')
 })
 
-test('in the smallest window Positions shows Open P/L, and says how many columns there still are to the side', async () => {
+test('in the smallest window Positions shows Value and P/L, and says how many columns there still are to the side', async () => {
   a = await launch()
   await expectConnected(a.page)
   const [pop] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(() => window.tasty.popout({ component: 'positions', params: { link: 'none' } }, 200, 200))])
@@ -215,7 +217,7 @@ test('in the smallest window Positions shows Open P/L, and says how many columns
     await a.page.evaluate((l) => window.tasty.setLook(l as any), look)
     await expect(pop.locator('html')).toHaveAttribute('data-look', look)
     await pos.locator('.positions-list').evaluate((el) => (el.scrollLeft = 0))
-    for (const head of ['Open P/L', 'Day P/L']) await expect(pos.locator('th', { hasText: head }), look).not.toHaveClass(/under/)
+    for (const head of ['Value', 'Open P/L', 'Day P/L']) await expect(pos.locator('th', { hasText: head }), look).not.toHaveClass(/under/)
     await expect.poll(async () => (await said()) - (await hidden()), look).toBe(0)
     // a Mac's font is narrow enough in Workstation for all of them to fit
     expect((await said()) > 0, look).toBe(await pos.locator('.positions-list').evaluate((el) => el.scrollWidth > el.clientWidth))

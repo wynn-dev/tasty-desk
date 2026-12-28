@@ -79,6 +79,7 @@ one check   # also writes the generated types a fresh checkout lacks
 one release ios --build-number "$BUILD" --expected-bundle-id "$BUNDLE_ID" --archive-only --out "$WORK/archive"
 ARCHIVE=$(find "$WORK/archive" -name '*.xcarchive' -prune)
 [ -d "$ARCHIVE" ] || die "expected one archive, found: ${ARCHIVE:-none}"
+node scripts/check-ios-privacy.mjs "$(find "$ARCHIVE/Products/Applications" -maxdepth 1 -name '*.app')"
 
 step "Signing certificate"
 use_key "$KEY_BUNDLE"
@@ -125,6 +126,7 @@ IPA=$(find "$WORK/export" -name '*.ipa')
 step "Check $IPA"
 unzip -q "$IPA" -d "$WORK/ipa"
 APP=$(find "$WORK/ipa/Payload" -maxdepth 1 -name '*.app')
+node scripts/check-ios-privacy.mjs "$APP"
 info() { plutil -extract "$1" raw "$APP/Info.plist"; }
 [ "$(info CFBundleIdentifier)" = "$BUNDLE_ID" ] || die "wrong bundle id: $(info CFBundleIdentifier)"
 [ "$(info CFBundleVersion)" = "$BUILD" ] || die "wrong build number: $(info CFBundleVersion)"

@@ -7,9 +7,24 @@ declare module 'one' {
   export namespace OneRouter {
     export interface __routes<T extends string = string> extends Record<string, unknown> {
       StaticRoutes:
+        | `/(tabs)/chart`
+        | `/(tabs)/lists`
+        | `/(tabs)/options`
+        | `/(tabs)/portfolio/diagnostics`
+        | `/(tabs)/portfolio/settings`
+        | `/(tabs)/portfolio`
+        | `/(tabs)/search`
+        | `/(tabs)`
         | `/`
         | `/bench`
+        | `/chart`
         | `/fixture`
+        | `/lists`
+        | `/options`
+        | `/portfolio/diagnostics`
+        | `/portfolio/settings`
+        | `/portfolio`
+        | `/search`
       DynamicRoutes: `/${string}`
       DynamicRouteTemplate: `/[...link]`
       IsTyped: true

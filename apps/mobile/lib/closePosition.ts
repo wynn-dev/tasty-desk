@@ -58,7 +58,7 @@ export interface CloseFacts {
 
 export const SAY = {
   kind: 'Close is only for a stock held in whole shares.',
-  server: 'This server cannot close a position from the iPhone yet. Update it.',
+  server: 'Update the server to use Close here. You can still use the trade ticket.',
   loading: 'Still loading the account from the server. Try again in a moment.',
   other: 'Another server or account is shown now. Nothing was sent.',
   changed: 'The position changed. Nothing was sent.',

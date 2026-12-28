@@ -236,6 +236,11 @@ describe('underBars', () => {
     expect(underBars(duo, false, true).bottom).toBe(84)
     expect(underBars({ ...pro, right: 0, bottom: 20 }, false).bottom).toBe(80)
   })
+  it('leaves Search its field below the bar in a rail window, where the tabs are no part of that row', () => {
+    expect(underBars(duo, false, true, true).bottom).toBe(84 + 56)
+    expect(underBars(duo, true, true, true).bottom).toBe(underBars(duo, true).bottom)
+    expect(underBars(pro, false, true, true).bottom).toBe(143)
+  })
   it('starts rows at the top where the tabs stand at the right, under the navigation bar elsewhere', () => {
     expect(railed(duo)).toBe(true)
     expect(rowsTop(duo, 54)).toBe(14)

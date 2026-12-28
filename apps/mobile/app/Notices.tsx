@@ -75,7 +75,7 @@ export function FloatingNotices() {
   const left = Math.max(bars.left, chart?.x ?? 0)
   const end = Math.min((shape?.width ?? 0) - bars.right, chart ? chart.x + chart.width : Infinity)
   // on the chart's floor, which is lower while the ticket is beside it and no bar is up
-  const bottom = (column ? underBars(bars, ticket) : bars).bottom + (strip ? STRIP : 0)
+  const bottom = (column ? underBars(bars, ticket, false, tab === 'search') : bars).bottom + (strip ? STRIP : 0)
   const x = left + 8
   const width = Math.min(end - left - 16, 440)
   const there = !!shape && list.length > 0 && h > 0

@@ -107,9 +107,11 @@ test(
     await until(app, async () => !(await shows(app, 'Enter a stop price')()), 'the reason gone')
 
     await failReview()
-    // wherever the ticket was scrolled to; its other way pulls the sheet down
+    // wherever the ticket was scrolled to
     await scrollTicket(app, 'down')
     await failReview()
+    // the reason was in view there and nothing moved: the prices are above it, a scroll away
+    await scrollTicket(app, 'up')
     await type(app, 'ticket-stop', '1000')
     await until(app, async () => !(await shows(app, 'Enter a stop price')()), 'the reason gone after a second failure')
     expect(sends()).toBe(before)

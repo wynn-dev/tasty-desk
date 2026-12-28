@@ -31,7 +31,7 @@ import { pt, useTextScale } from '../lib/textScale'
 import { tickAt, ticks } from '../lib/ticks'
 import { Seg } from './bits'
 import { Glyph } from './Glyph'
-import { PriceBox } from './PriceBox'
+import { PriceBox, tappedBeside } from './PriceBox'
 import { Row } from './TicketParts'
 import { TicketRisk } from './TicketRisk'
 
@@ -226,7 +226,13 @@ function Size({ draft: d, off, onTyping, unit }: { draft: TicketDraft; off?: boo
       <button type="button" className="tkStep" aria-label="Less" disabled={off || d.quantity <= 1} onClick={by(-1)}>
         <Glyph name="minus" size={15} tone="text" />
       </button>
-      <div className="tkCount" onClick={() => box.current?.focus()}>
+      <div
+        className="tkCount"
+        onClick={() => {
+          tappedBeside()
+          box.current?.focus()
+        }}
+      >
         <input
           ref={box}
           className="tkCountIn"

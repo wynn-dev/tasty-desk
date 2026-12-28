@@ -365,6 +365,18 @@ describe('a tap on a price that follows the market', () => {
     expect(opened.map((p) => p['data-testid'])).toEqual([last])
   })
 
+  it.each([['ticket-limit', 'ticket-qty'], ['ticket-sl', 'ticket-qty'], ['ticket-qty', 'ticket-limit']])('of taps on %s and %s before one render, the last has the keyboard', async (first, last) => {
+    await act(async () => {
+      for (const id of [first, last]) {
+        if (id === 'ticket-qty') screen!.root.findAll((x) => x.type === 'div' && x.props.className === 'tkCount')[0].props.onClick()
+        else byId('div', `${id}-tap`).props.onClick()
+      }
+    })
+    expect(opened.at(-1)!['data-testid']).toBe(last)
+    // the prices stand still from the first touch on either way
+    expect(ticket.get()).toMatchObject({ limit: 100, offered: undefined, quantity: 1 })
+  })
+
   it('leaves the field to the finger while it is typed in', async () => {
     await act(async () => box().props.onFocus())
     expect(top()).toBe(box())

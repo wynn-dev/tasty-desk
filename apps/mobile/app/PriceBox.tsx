@@ -24,6 +24,8 @@ interface Props {
 const ASKED = 1000
 /** The box tapped last: of two taps before one render, only its field opens. */
 let tapped: unknown
+/** A field beside them that opens by itself was tapped: none of them does after it. */
+export const tappedBeside = () => void (tapped = undefined)
 
 /**
  * iOS draws the digits a program puts into a field at the system's size, beside

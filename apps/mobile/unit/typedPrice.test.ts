@@ -23,6 +23,8 @@ const { act, create } = createRequire(new URL('../../desktop/package.json', impo
 // the second flag: no word per test about the renderer's age
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true, requestAnimationFrame: () => 0 })
 
+/** the fields asked to open, each as it was put there */
+const opened: Record<string, any>[] = []
 const reviewed = vi.hoisted(() => [] as number[])
 const ready = vi.hoisted(() => ({ pairing: {}, state: 'ready', tradeKey: 'ready', device: { id: 'dev_1', permissions: ['read', 'preview', 'trade', 'modify'] }, status: { env: 'mock', api: 'connected', hasCredentials: true } }))
 
@@ -71,7 +73,7 @@ vi.mock('../lib/orders', async () => {
 })
 
 let screen: { root: { findAll(is: (n: Node) => boolean): Node[] }; toJSON(): unknown; unmount(): void } | undefined
-const show = (what: ReactNode) => act(async () => void (screen = create(what)))
+const show = (what: ReactNode) => act(async () => void (screen = create(what, { createNodeMock: (e: Node) => (e.type === 'input' ? { focus: () => opened.push(e.props) } : null) })))
 const byId = (type: string, id: string) => screen!.root.findAll((x) => x.type === type && x.props['data-testid'] === id)[0]
 const paste = (id: string, value: string) => act(async () => byId('input', id).props.onChange({ target: { value } }))
 /** Each key gives the field's text so far and that key. */
@@ -101,6 +103,7 @@ const boxes = {
 
 beforeEach(() => {
   reviewed.length = 0
+  opened.length = 0
   for (const p of [ticketPhase, changePhase]) p.set({ kind: 'editing' })
   ticks.set(new Map([AAPL, EURO, BOND].map((t) => [t.symbol, t])))
 })
@@ -265,5 +268,52 @@ describe('Change price', () => {
     await type('change-input', '117,125')
     await act(async () => review().props.onClick())
     expect(reviewed).toEqual([117.125])
+  })
+})
+
+describe('a tap on a price that follows the market', () => {
+  const offer = (limit: number) => act(async () => ticket.set((d) => ({ ...d, limit })))
+  const box = () => byId('input', 'ticket-limit')
+  /** What a finger comes down on. */
+  const top = () => byId('div', 'ticket-limit-tap') ?? box()
+  beforeEach(async () => {
+    stage('AAPL', 'Equity')
+    ticket.set((d) => ({ ...d, orderType: 'Limit', limit: 100, offered: true }))
+    await show(createElement(Ticket, {}))
+  })
+  afterEach(() => void vi.useRealTimers())
+
+  it('is not lost when the price changes under the finger: it opens the field that is there then', async () => {
+    const finger = top()
+    const before = box()
+    await offer(100.01)
+    expect(box()).not.toBe(before)
+    expect(top()).toBe(finger)
+    await act(async () => finger.props.onPointerDown())
+    expect(ticket.get()).toMatchObject({ limit: 100.01, offered: undefined })
+    await act(async () => finger.props.onClick())
+    expect(opened.map((p) => p.value)).toEqual(['100.01'])
+  })
+
+  it('stops the price also where only the tap is told', async () => {
+    await act(async () => top().props.onClick())
+    expect(ticket.get()).toMatchObject({ limit: 100, offered: undefined })
+  })
+
+  it('opens the next field too, when one more price comes before the keyboard; much later none opens by itself', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    await act(async () => top().props.onClick())
+    await offer(100.02)
+    expect(box().props).toMatchObject({ value: '100.02', autoFocus: true })
+    vi.advanceTimersByTime(1000)
+    await offer(100.03)
+    expect(box().props).toMatchObject({ value: '100.03', autoFocus: false })
+  })
+
+  it('leaves the field to the finger while it is typed in', async () => {
+    await act(async () => box().props.onFocus())
+    expect(top()).toBe(box())
+    await act(async () => box().props.onBlur())
+    expect(top()).not.toBe(box())
   })
 })

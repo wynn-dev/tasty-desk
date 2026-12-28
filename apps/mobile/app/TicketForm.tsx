@@ -286,10 +286,10 @@ const pickType = (t: OrderType) => editTicket((x) => withMid(withOrderType(x, t)
 const TypeMenu = ({ draft: d }: { draft: TicketDraft }) => <Pick value={d.orderType} options={TYPES} onPick={pickType} testID="ticket-type" name="Order type" className="tkPick tkPickIn" />
 
 /** A label over its value, and one line that is always there: what it comes to, or what is wrong with it. */
-function Field({ label, tone, under, wrong, on, onTouch, children }: { label: string; tone?: string; under?: ReactNode; wrong?: string; on?: boolean; onTouch?: () => void; children: ReactNode }) {
+function Field({ label, tone, under, wrong, on, children }: { label: string; tone?: string; under?: ReactNode; wrong?: string; on?: boolean; children: ReactNode }) {
   return (
     <div className={on ? 'tkField tkFieldOn' : 'tkField'}>
-      <div onPointerDown={onTouch}>{children}</div>
+      <div>{children}</div>
       <span className={`tkLabel ${tone ?? 'muted'}`}>{label}</span>
       <div className="tkFoot">{wrong ? <span className="tkUnder down">{wrong}</span> : typeof under === 'string' ? <span className="tkUnder">{under}</span> : under}</div>
     </div>
@@ -360,7 +360,7 @@ function PriceFieldBox({
   // from the first touch the prices are the person's: nothing moves under the finger or the caret
   const still = () => editTicket(standStill)
   return (
-    <Field label={label} tone={tone} wrong={wrong[field]} under={under ?? (gain === undefined ? undefined : pnl(gain, 0))} on={here || !exit} onTouch={still}>
+    <Field label={label} tone={tone} wrong={wrong[field]} under={under ?? (gain === undefined ? undefined : pnl(gain, 0))} on={here || !exit}>
       <PriceBox
         value={text}
         label={label}
@@ -376,6 +376,7 @@ function PriceFieldBox({
           if (exit && value === undefined) editTicket((x) => (x.bracket?.[exit] === undefined ? typeExit(x, exit, '', lastExit(x, exit)) : x))
         }}
         onBlur={() => setHere(false)}
+        onTouch={still}
         onChange={(t) => {
           setText(t)
           const v = read(t)

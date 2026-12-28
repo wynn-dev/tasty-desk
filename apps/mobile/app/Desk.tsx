@@ -74,7 +74,7 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   )
 }
 
-const place = (r: Rect) => ({ position: 'absolute' as const, left: r.x, top: r.y, width: r.width, height: r.height, overflow: 'hidden' as const })
+const place = (r: Rect) => ({ position: 'absolute' as const, left: r.x, top: r.y, width: r.width, height: r.height, overflow: 'clip' as const })
 
 /** The edge between the two, dragged by hand. */
 function Sash({ across, at, tab, shape }: { across: boolean; at: number; tab: Tab; shape: LayoutInput }) {

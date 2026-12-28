@@ -157,3 +157,52 @@ test(
   },
   { targets: ['ios'] }
 )
+
+// A sheet's content is laid out beside the window. When Search's field got the
+// keyboard after the ticket had been open, iOS scrolled the whole app 136 points
+// to the left to show it, and every tab stayed there.
+test(
+  'ticket: once it has closed, Search still stands in the whole width of the screen',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'iphone', tab: 'portfolio', pair: s.pairLink() })
+    const keys = (up: boolean) => until(app, async () => ((await app.native()).keyboardFrame !== null) === up, up ? 'the keyboard' : 'no keyboard')
+    await until(app, exists(app, 'held-NVDA-0'), 'the option that is held')
+    await app.getByTestId('held-NVDA-0').tap()
+    await until(app, exists(app, 'held-NVDA-0-trade'), 'position opened')
+    await app.getByTestId('held-NVDA-0-trade').tap()
+    await until(app, exists(app, 'ticket-close-held'), 'the ticket')
+    await app.clock.advance(600)
+    await app.getByTestId('ticket-close-held').tap()
+    await until(app, exists(app, 'ticket-limit'), 'its price')
+    await app.getByTestId('ticket-limit').tap()
+    await keys(true)
+    await app.getByTestId('ticket-keys-close').tap()
+    await keys(false)
+    await app.clock.advance(600)
+    const sheet = app.getByTestId('ticket-sheet')
+    await app.swipe({ locator: sheet, x: 200, y: 10 }, { locator: sheet, x: 200, y: 400 }, { durationMs: 200 })
+    await until(app, async () => (await app.getByTestId('ticket-sheet').count()) === 0, 'the ticket closed')
+
+    await app.getByTestId('tab-search').tap()
+    await keys(true)
+    await until(app, async () => (await exists(app, 'search-result-NVDA')()) && (await exists(app, 'search-result-SPY')()), 'the last two symbols')
+    await app.clock.advance(1000)
+    // a place on the screen, not in the row: 136 points further left the row would end before it, however often it is touched
+    const there = { x: 320, y: 145 }
+    await until(
+      app,
+      async () => {
+        if (await exists(app, 'page-chart')()) return true
+        await app.touch([
+          { phase: 'down', atMs: 0, point: there },
+          { phase: 'up', atMs: 60, point: there }
+        ])
+        return false
+      },
+      'a symbol picked at the right of its row',
+      8000
+    )
+  },
+  { targets: ['ios'] }
+)

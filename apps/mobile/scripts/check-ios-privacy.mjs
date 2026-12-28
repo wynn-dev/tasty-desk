@@ -2,7 +2,9 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 
-const file = join(process.argv[2], 'PrivacyInfo.xcprivacy')
+const app = process.argv[2]
+if (!app) throw new Error('Missing iOS app bundle')
+const file = join(app, 'PrivacyInfo.xcprivacy')
 execFileSync('plutil', ['-lint', file], { stdio: 'inherit' })
 const manifest = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' }))
 

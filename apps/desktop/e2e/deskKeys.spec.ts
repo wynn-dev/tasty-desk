@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SHORTCUTS } from '../src/shared/shortcuts'
-import { expectConnected, launch, panel, pickSymbol, type Launched, type TestHooks } from './app'
+import { expectConnected, launch, panel, pickSymbol, showTab, type Launched, type TestHooks } from './app'
 
 // Typing a symbol anywhere, closing and reopening, one panel filling the
 // window, and the list of shortcuts.
@@ -550,6 +550,39 @@ test('the keys come back after a menu command that is ignored, and with the next
   expect(await sent()).toBe(1)
   await press({ keyCode: 'Left', modifiers: [] }, ENTER)
   await expect.poll(() => sent()).toBe(2)
+})
+
+test('a shortcut and Return at once never press Send in the ticket or Send change in Orders; Return by itself does', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await send.focus()
+  const [quick, item] = cut('j', 'Order Quantity')
+  await press(quick!, PLAIN, item!)
+  await expect(quantity(page)).toBeFocused()
+  expect(await sent()).toBe(0)
+  await send.focus()
+  await press(PLAIN)
+  await expect.poll(() => sent()).toBe(1)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByText('1.00 db').click()
+  await orders.getByLabel('New limit price').fill('1.5')
+  await orders.getByLabel('New limit price').press('Enter')
+  const change = orders.getByRole('button', { name: 'Send change' })
+  const changes = async () => (await sent(), page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'replace' && i.dispatch !== undefined).length))
+  for (const [key, label] of [[',', 'Settings…'], ['/', 'Keyboard Shortcuts'], ['2', 'Chart'], ['4', 'Order Ticket'], ['j', 'Order Quantity']] as const)
+    for (const act of [PLAIN, SPACE]) {
+      await change.focus()
+      const [pressed, item] = cut(key, label)
+      await press(pressed!, act, item!, act)
+      expect(await changes(), `${label}, ${act.keyCode}`).toBe(0)
+      await page.keyboard.press('Escape')
+      await expect(change).toBeEnabled()
+    }
+  await change.focus()
+  await press(PLAIN)
+  await expect.poll(changes).toBe(1)
 })
 
 test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {

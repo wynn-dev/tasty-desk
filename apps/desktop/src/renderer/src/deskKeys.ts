@@ -40,7 +40,8 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
     // ⌘N, ⌘W with or without Shift, ⇧⌘T: another window, or this tab or window gone. (⌃N in a field is the Mac's own.)
     const key = e.key.toLowerCase()
     const window = e.metaKey && (key === 'n' || key === 'w' || (key === 't' && e.shiftKey))
-    if (settings || window || (to && to !== 'ticket')) leaveTicket()
+    // ⌘J goes to the quantity. ⌘4 in the ticket goes nowhere.
+    if (settings || window || key === 'j' || (to && !(to === 'ticket' && document.activeElement?.closest('[data-panel="ticket"]')))) leaveTicket()
   }
 
   // Before the box or button that has the focus: there Enter means something else.
@@ -92,8 +93,8 @@ const KEYS = '[tabindex="0"]:not(button, input, select, a)'
 /** the panel gone to whose rows are not there yet */
 let coming: MutationObserver | undefined
 
-/** Out of a ticket, where ⌘↵ sends, the keys go to what is around it. */
-export const leaveTicket = () => document.activeElement?.closest('[data-panel="ticket"]')?.closest<HTMLElement>('.dv-content-container')?.focus({ preventScroll: true })
+/** Out of a ticket, where ⌘↵ sends, or off a button that acts, such as Send change in Orders, the keys go to what is around it. */
+export const leaveTicket = () => document.activeElement?.closest(`[data-panel="ticket"], ${ACTS}`)?.closest<HTMLElement>('.dv-content-container')?.focus({ preventScroll: true })
 
 /** Selects a panel and gives it the keys. Its rows take them as soon as they are there, unless the keys went anywhere else by then. */
 function goTo(api: DockviewApi, panel: Panel) {

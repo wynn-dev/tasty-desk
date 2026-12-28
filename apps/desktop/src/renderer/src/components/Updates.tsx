@@ -112,6 +112,11 @@ export function UpdateSection() {
               If it runs system-wide
             </a>
           )}
+          {server.connected && server.update?.canUpdate && (
+            <div className="set-hint">
+              {server.update.automatic ? 'Automatic updates: on. autoUpdate in its config.json turns them off.' : 'Automatic updates: off, by autoUpdate in its config.json.'}
+            </div>
+          )}
         </Half>
       )}
       {!updating && holds.map((h) => (

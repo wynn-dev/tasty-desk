@@ -26,11 +26,19 @@ export function OrdersSection() {
   }
   return (
     <>
-      <Field name="Orders" hint={connected ? 'Holds for every device paired with this server, and for agents.' : 'Kept on the server: connect to change it.'}>
-        <label className="check" title={locked ? 'Locked on the server' : undefined}>
+      <Field
+        name="Orders"
+        hint={
+          !connected
+            ? 'Kept on the server: connect to change it.'
+            : locked
+              ? 'Locked: the server’s config or start options set it to read-only. It can only be turned off there.'
+              : 'Holds for every device paired with this server, and for agents.'
+        }
+      >
+        <label className="check">
           <input type="checkbox" name="read-only" checked={!!settings?.readOnly} disabled={!connected || locked} onChange={(e) => setReadOnly(e.target.checked)} />
           Read-only mode: review orders, never send, change or cancel
-          {locked && <span className="muted"> (locked by the server)</span>}
         </label>
       </Field>
       {err && (

@@ -10,8 +10,9 @@ test.afterEach(async () => a?.close())
 
 const hooks = <T>(a: Launched, fn: (t: TestHooks) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
 
+// By the server's badge: the gear steps aside while the status bar shows an order's result.
 const openLock = async (page: Page) => {
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.locator('.statusbar .env').click()
   await page.getByRole('tab', { name: 'Lock & Touch ID' }).click()
 }
 

@@ -396,6 +396,10 @@ test('one button updates the server, waits until it is back, then the app', asyn
   await expect(half('Mac app')).toContainText('Ready.')
   await expect(half('Server')).toContainText('99.0.0 → 99.0.1')
   await expect(box()).toContainText('Server and app restart for a moment.')
+  // the one switch is this app's; of the server it is said
+  await expect(half('Mac app').getByRole('checkbox', { name: 'Update automatically' })).toBeChecked()
+  await expect(box().getByRole('checkbox')).toHaveCount(1)
+  await expect(half('Server')).toContainText('Automatic updates: on. autoUpdate in its config.json turns them off.')
   server.onPress(() => server.set({ state: 'waiting', requested: true, reason: 'An order is being sent.' }))
   await button('Update both').click()
   await expect(half('Server')).toContainText('An order is being sent.')
@@ -443,10 +447,11 @@ test('what is typed while the server updates is asked about before the app resta
 
 test('an OK given before the server updates does not count after it', async () => {
   newest = '99.0.1'
-  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1' })
+  const server = await openWith('99.0.0', { state: 'available', latest: '99.0.1', automatic: false })
   const { page } = a
   await choose()
   await expect(half('Mac app')).toContainText('Ready.')
+  await expect(half('Server')).toContainText('Automatic updates: off, by autoUpdate in its config.json.')
   await page.keyboard.press('Escape')
   server.onPress(() => server.set({ state: 'waiting', requested: true }))
   const said = page.evaluate(() => window.tasty.updateNow(['draft', 'unsaved', 'sending']))

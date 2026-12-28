@@ -22,6 +22,8 @@ interface Props {
 
 /** Until the field says that it has the keyboard, a tap on it counts for this long (ms). */
 const ASKED = 1000
+/** The box tapped last: of two taps before one render, only its field opens. */
+let tapped: unknown
 
 /**
  * iOS draws the digits a program puts into a field at the system's size, beside
@@ -45,7 +47,7 @@ export function PriceBox({ value, onChange, label, testID, disabled, placeholder
     box.current++
   }
   useEffect(() => {
-    if (!taps) return
+    if (!taps || tapped !== box) return
     asked.current = performance.now()
     field.current?.focus()
   }, [taps])
@@ -87,6 +89,7 @@ export function PriceBox({ value, onChange, label, testID, disabled, placeholder
           data-testid={`${testID}-tap`}
           onPointerDown={onTouch}
           onClick={() => {
+            tapped = box
             onTouch()
             onOpen?.()
             // after what these two wrote, which the store tells in a microtask

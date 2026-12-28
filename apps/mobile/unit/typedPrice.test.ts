@@ -340,6 +340,17 @@ describe('a tap on a price that follows the market', () => {
     }
   })
 
+  it.each([['ticket-tp', 'ticket-limit'], ['ticket-sl', 'ticket-tp'], ['ticket-limit', 'ticket-sl']])('of taps on %s and %s before one render, only the last opens', async (first, last) => {
+    await act(async () => {
+      for (const id of [first, last]) {
+        const finger = byId('div', `${id}-tap`)
+        finger.props.onPointerDown()
+        finger.props.onClick()
+      }
+    })
+    expect(opened.map((p) => p['data-testid'])).toEqual([last])
+  })
+
   it('leaves the field to the finger while it is typed in', async () => {
     await act(async () => box().props.onFocus())
     expect(top()).toBe(box())

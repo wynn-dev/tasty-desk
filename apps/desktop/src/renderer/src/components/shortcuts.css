@@ -1,28 +1,11 @@
-.modal.shortcuts-dialog {
-  width: min(860px, calc(100vw - 32px));
-  overflow: hidden;
-}
-/* the list scrolls, so Done stays in sight in a small window */
+/* Settings > Shortcuts */
 .shortcuts {
-  columns: 3 230px;
-  column-gap: 32px;
-  overflow-y: auto;
-  padding-right: 8px;
-  margin-right: -8px;
-  min-height: 0;
-  outline: none;
+  columns: 3 200px;
+  column-gap: 28px;
 }
 .shortcuts section {
   break-inside: avoid;
   margin-bottom: 14px;
-}
-.shortcuts h3 {
-  margin: 0 0 4px;
-  padding-bottom: 3px;
-  border-bottom: 1px solid var(--line);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
 }
 .shortcuts dl {
   margin: 0;

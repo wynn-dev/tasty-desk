@@ -336,6 +336,91 @@ test('what happened is whole in the status bar at every width a desk can have, w
   await sweepLooks('a full bar, refused')
 })
 
+for (const { beside, wide } of [
+  { beside: 'a result', wide: 1280 },
+  { beside: 'order news', wide: 820 }
+])
+  test(`beside ${beside} the gear gives way in a narrow window: ⌘, and the badge of the server open Settings, and what is wrong with the server is whole, READ-ONLY or not`, async () => {
+    const server = await simServer({ on: 'submit', kind: 'fail-before' })
+    a = await launch({ server })
+    const { page, app } = a
+    await expectConnected(page)
+    const [pop] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: 'Move to a new window' }).first().click()])
+    await expectConnected(pop)
+    const bar = pop.locator('.statusbar')
+    const [env, gear] = [bar.locator('.env'), bar.locator('.settings-btn')]
+    const win = await app.browserWindow(pop)
+    const send = (channel: string, data: unknown) => win.evaluate((w, [channel, data]) => w.webContents.send(channel as string, data), [channel, data] as const)
+    const size = async (width: number) => {
+      await win.evaluate((w, width) => w.setBounds({ x: 0, y: 0, width, height: 380 }), width)
+      await pop.waitForFunction((width) => innerWidth === width, width)
+    }
+    await size(480)
+    await expect(gear).toBeInViewport({ ratio: 1 })
+    if (beside === 'a result') {
+      await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
+      await expect(bar.locator('.results-more')).toContainText('1 result')
+    } else {
+      const at = Date.now()
+      await send('news:update', { items: [{ id: '5WT00001:1', accountNumber: '5WT00001', orderId: '1', kind: 'fill', words: 'Bought 10 AAPL', price: ' at 182.41', at, told: at }], muted: false })
+      await expect(bar.locator('.news-words')).toHaveText('Bought 10 AAPL')
+    }
+
+    const chosen = pop.getByRole('dialog', { name: 'Settings' }).getByRole('tab', { selected: true })
+    const shut = async () => {
+      await pop.keyboard.press('Escape')
+      await expect(chosen).toHaveCount(0)
+    }
+    await expect(gear).toBeHidden()
+    await env.click()
+    await expect(chosen).toContainText('Connection')
+    await shut()
+    await win.evaluate((w) => {
+      const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+      Menu.getApplicationMenu().getMenuItemById('settings').click({}, w, w.webContents)
+    })
+    await expect(chosen).toContainText('Look')
+    await shut()
+    await size(wide)
+    await expect(gear).toBeInViewport({ ratio: 1 })
+
+    await page.evaluate(() => Promise.all([(window as any).tasty.updateAgent({ enabled: true }), (window as any).tasty.updateSettings({ readOnly: true })]))
+    await expect(bar.getByText('READ-ONLY')).toBeAttached()
+    await expect(bar.locator('.agents-btn .badge.on')).toBeAttached()
+    /** In every look at the width where the name of a server that is up goes beside order news, and in the smallest window. */
+    const states = async (state: string, up = false) => {
+      for (const look of ['workstation', 'terminal', 'daylight', 'graphite']) {
+        await page.evaluate((l) => (window as any).tasty.setLook(l), look)
+        await expect(pop.locator('html')).toHaveAttribute('data-look', look)
+        for (const width of [540, 480]) {
+          await size(width)
+          const what = `${state}, ${look}, ${width}`
+          await expect(gear, what).toBeHidden()
+          if (up && beside === 'order news') {
+            await expect(env, what).toBeHidden()
+            await expect(pop.locator('.titlebar .env-tag'), what).toBeInViewport({ ratio: 1 })
+            continue
+          }
+          await expect(env, what).toBeInViewport({ ratio: 1 })
+          expect(await env.evaluate((el) => el.scrollWidth - el.clientWidth), `${what}: the badge is cut`).toBeLessThanOrEqual(0)
+        }
+      }
+    }
+    await states('up', true)
+    const status = await pop.evaluate(() => (window as any).tasty.status())
+    await send('status:update', { ...status, env: 'unknown' })
+    await expect(env).toHaveText('UNKNOWN')
+    await states('unknown')
+    await server.stop()
+    servers = []
+    await expect(env).toHaveText('OFFLINE')
+    await states('offline')
+    const updates = await pop.evaluate(async () => (await (window as any).tasty.init()).boot.updates)
+    await send('update:state', { ...updates, server: { ...updates.server, restarting: true } })
+    await expect(env).toHaveText('SERVER IS UPDATING')
+    await states('updating')
+  })
+
 test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })
   const { page } = a

@@ -6,6 +6,7 @@ import { tickFor } from '@shared/orders'
 import type { Instrument, PriceAlert } from '@shared/types'
 import { tasty } from '../api'
 import { fmtAsOf, fmtExact } from '../format'
+import { closeSettings } from '../settingsScreen'
 import { useAlerts, useLock } from '../store/app'
 import { Box } from '../store/box'
 import { useQuote } from '../store/quotes'
@@ -21,6 +22,12 @@ const openBox = new Box<{ by: Element | Point | null; on?: On; reached?: boolean
 /** Open the list beside `by`, ready for a price of `on`; pressed there again, it closes. */
 export function openAlerts(by: Element | Point | null, on?: On) {
   openBox.set(openBox.get()?.by === by ? null : { by, on })
+}
+
+/** From Settings, which closes first: the keys go back to where they were, and from there to the list. */
+export function showAlerts() {
+  closeSettings()
+  setTimeout(() => openBox.set({ by: document.querySelector('.alerts-btn') }))
 }
 
 /** After a click on a reached one, in the status bar or on a notification. */
@@ -63,11 +70,11 @@ const WIDTH = 372
 /** room for a new one and a few that wait */
 const ROOM = 240
 /** Under what was pressed, or over it in the lower half of the window; always whole within it, also where that fills the window. */
-export function place(by: Element | Point | null, width = WIDTH): CSSProperties {
+function place(by: Element | Point | null): CSSProperties {
   const r = by instanceof Element ? (by.isConnected ? by.getBoundingClientRect() : undefined) : by && new DOMRect(by.x, by.y, 1)
   // the status bar hides its button when it has more to say
   const at = r?.width ? r : { left: innerWidth, top: innerHeight - 26, bottom: innerHeight }
-  const left = `clamp(8px, ${Math.round(at.left)}px, calc(100vw - ${width + 8}px))`
+  const left = `clamp(8px, ${Math.round(at.left)}px, calc(100vw - ${WIDTH + 8}px))`
   if (at.top > innerHeight / 2) return { left, bottom: innerHeight - at.top + 5, maxHeight: at.top - 13 }
   const top = Math.min(at.bottom + 5, Math.max(8, innerHeight - ROOM - 8))
   return { left, top, maxHeight: innerHeight - top - 8 }

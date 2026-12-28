@@ -185,9 +185,9 @@ export async function expectConnected(page: Page) {
   const bar = page.locator('.statusbar')
   for (const label of ['Server', 'API', 'Quotes', 'Account'])
     await expect(bar.locator('.conn', { hasText: label })).toHaveClass(/conn-connected/, { timeout: 30_000 })
-  // On a slow start the window opens before the pairing link is used, and asks for one: put that dialog away.
+  // On a slow start the window opens before the pairing link is used, and asks for one: put that away.
   const pairing = page.locator('.modal', { hasText: 'Pairing link or code' })
-  if (await pairing.isVisible()) await pairing.getByRole('button', { name: /^(Close|Cancel)$/ }).click()
+  if (await pairing.isVisible()) await pairing.getByRole('button', { name: 'Close' }).click()
 }
 
 export async function pickSymbol(scope: ReturnType<Page['locator']>, symbol: string) {

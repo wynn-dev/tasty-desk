@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { plainNumber } from '@tasty-desk/core/typed'
 import { AGENT_PERMISSIONS, type AgentSettings, type InstrumentType } from '@shared/types'
 import { tasty } from '../api'
+import { change } from '../settingsScreen'
 import { updateAgent, useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
-import { Modal } from './Modal'
 import { NumberField } from './NumberField'
+import { Field, Group } from './SettingsParts'
 
 const INSTRUMENTS: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
 
@@ -46,7 +47,8 @@ function NumberSetting({
   )
 }
 
-export function AgentDialog({ onClose }: { onClose: () => void }) {
+/** What AI agents may do through this server (MCP). */
+export function AgentSection() {
   const agent = useAgent()
   const accountList = useAccount().accounts
   const status = useStatus()
@@ -60,19 +62,14 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
     return () => clearTimeout(t)
   }, [copied])
 
-  if (!agent) return null
+  if (!agent) return <p className="set-lead">Set on the server: connect to it first.</p>
   const s = agent.settings
   const admin = !!agent.canAdmin
   const deviceId = status?.server?.deviceId ?? '<device-id>'
 
-  const update = async (patch: Partial<AgentSettings>) => {
+  const update = (patch: Partial<AgentSettings>) => {
     setErr(null)
-    try {
-      await updateAgent(patch)
-    } catch (e) {
-      setErr(cleanError(e))
-      throw e
-    }
+    return change('Agents', () => updateAgent(patch))
   }
   const run = (fn: () => Promise<unknown>, done?: string) => {
     setErr(null)
@@ -90,9 +87,8 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
   const trading = s.permissions['orders:place'] || s.permissions['orders:modify']
 
   return (
-    <Modal className="agent-dialog" label="Agent access" onEscape={onClose} onBackdrop={onClose}>
-        <h2>Agent access</h2>
-        <p className="muted">
+    <>
+        <p className="set-lead">
           Lets AI agents (for example Claude Code) use your Tasty Desk server through MCP. Only programs with the token
           can connect, and order actions wait for your approval on a paired device.
         </p>
@@ -123,25 +119,24 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
         )}
 
         <fieldset className="agent-fields" disabled={!admin}>
-        <label className="check">
-          <input type="checkbox" name="agent-enabled" checked={s.enabled} onChange={(e) => void update({ enabled: e.target.checked }).catch(() => {})} />
-          Allow agent access
-        </label>
-        <div className="agent-state">
+        <Field name="Access">
+          <label className="check">
+            <input type="checkbox" name="agent-enabled" checked={s.enabled} onChange={(e) => void update({ enabled: e.target.checked }).catch(() => {})} />
+            Allow agent access
+          </label>
           {agent.running ? (
             <span className="agent-running">
               Running at <code>{agent.url}</code>
             </span>
           ) : (
-            <span className="muted">{s.enabled ? 'Not running' : 'Off'}</span>
+            agent.allowed && <span className="muted">Not running</span>
           )}
-        </div>
+        </Field>
         {agent.error && <p className="error-box">{agent.error}</p>}
 
-        <div className="agent-token">
-          <span className="muted">Token</span>
-          <code>{agent.tokenHint ? `••••${agent.tokenHint}` : 'none yet'}</code>
-          <span className="spacer" />
+        <Field name="Token">
+          <div className="agent-token">
+          {agent.tokenHint ? <code>{`••••${agent.tokenHint}`}</code> : <span className="muted">None yet</span>}
           <button className="small" disabled={!agent.tokenHint} onClick={() => run(() => tasty.copyAgent('token'), 'Token copied')}>
             Copy token
           </button>
@@ -151,11 +146,12 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           <button className="small" disabled={!agent.tokenHint} onClick={() => run(() => tasty.regenerateAgentToken(), 'New token made')}>
             Regenerate
           </button>
-        </div>
-        {copied && <p className="ok-box">{copied}</p>}
-        <pre className="agent-snippet">{snippet}</pre>
+          {copied && <span className="agent-copied" role="status">{copied}</span>}
+          </div>
+          {agent.tokenHint && <pre className="agent-snippet">{snippet}</pre>}
+        </Field>
 
-        <h3>Permissions</h3>
+        <Group title="Permissions">
         <div className="agent-perms">
           {AGENT_PERMISSIONS.map((p) => (
             <label key={p.id} className="check agent-perm">
@@ -171,8 +167,9 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
 
-        <h3>Accounts agents may use</h3>
-        <p className="muted">Agents see and trade only the accounts ticked here. None by default.</p>
+        </Group>
+        <Group title="Accounts">
+        <p className="set-hint">Agents see and trade only the accounts ticked here. None by default.</p>
         <div className="agent-accounts">
           {accountList.map((a) => (
             <label key={a.accountNumber} className="check">
@@ -193,7 +190,8 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
 
-        <h3>Order safety</h3>
+        </Group>
+        <Group title="Order safety">
         <label className="check">
           <input
             type="checkbox"
@@ -212,7 +210,7 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
             onCommit={(maxActionsPerMinute) => update({ maxActionsPerMinute })}
           />
         </div>
-        <p className="muted agent-cap-note">
+        <p className="set-hint">
           The cap is on net premium (price × units × multiplier; market orders at a fresh bid/ask), for each order of a bracket. It
           does not limit the risk of short options, or what stop and market orders fill at. Cancels count as order actions.
         </p>
@@ -237,9 +235,10 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
 
+        </Group>
         </fieldset>
 
-        <h3>Recent activity</h3>
+        <Group title="Recent activity">
         {agent.audit.length ? (
           <div className="agent-audit">
             <table className="grid">
@@ -258,14 +257,9 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
         ) : (
           <p className="muted">No agent activity yet.</p>
         )}
+        </Group>
 
-        {err && <p className="error-box">{err}</p>}
-        <div className="modal-actions">
-          <span className="spacer" />
-          <button className="primary" onClick={onClose}>
-            Done
-          </button>
-        </div>
-    </Modal>
+        {err && <p className="error-box" role="alert">{err}</p>}
+    </>
   )
 }

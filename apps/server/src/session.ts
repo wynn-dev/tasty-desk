@@ -171,7 +171,7 @@ export class ServerSession {
     if (this.opts.forceReadOnly)
       throw new Error('This server was started read-only (TASTY_FORCE_READONLY); orders cannot be sent, changed or cancelled.')
     if (this.opts.config.readOnly) throw new Error('The server config sets read-only; orders cannot be sent, changed or cancelled.')
-    if (this.opts.store.getKv<boolean>('readOnly') === true) throw new Error('Read-only mode is on. Turn it off in Server settings to trade.')
+    if (this.opts.store.getKv<boolean>('readOnly') === true) throw new Error("Read-only mode is on. Turn it off in the app's settings to trade.")
   }
 
   // ------------------------------------------------------------ lifecycle

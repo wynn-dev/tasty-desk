@@ -14,7 +14,7 @@ const ACCT = '5WT00001'
 
 async function enableAgents(page: Page, perms: string[] = []) {
   await page.locator('.statusbar .agents-btn').click()
-  const dialog = page.locator('.agent-dialog')
+  const dialog = page.locator('.settings')
   await expect(dialog).toBeVisible()
   await dialog.locator('input[name="agent-enabled"]').check()
   await expect(dialog.locator('.agent-running')).toContainText('/mcp')
@@ -28,7 +28,7 @@ async function enableAgents(page: Page, perms: string[] = []) {
 /** Click "Copy token" and read it back from the clipboard, like a user pasting it. */
 async function token(a: Launched): Promise<string> {
   await a.app.evaluate(({ clipboard }) => clipboard.writeText(''))
-  await a.page.locator('.agent-dialog').getByRole('button', { name: 'Copy token' }).click()
+  await a.page.locator('.settings').getByRole('button', { name: 'Copy token' }).click()
   await expect.poll(() => a.app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^[A-Za-z0-9_-]{43}$/)
   return a.app.evaluate(({ clipboard }) => clipboard.readText())
 }
@@ -131,7 +131,7 @@ test('agents read data, need the token, and every order is approved in the app',
 
   // Turn on placing.
   await dialog.locator('input[name="perm-orders:place"]').check()
-  await dialog.getByRole('button', { name: 'Done' }).click()
+  await dialog.getByRole('button', { name: 'Close' }).click()
   const listed = (await (await mcp.post('tools/list', {})).json()).result.tools.map((t: { name: string }) => t.name)
   expect(listed).toContain('place_order')
 
@@ -173,19 +173,19 @@ test('agents read data, need the token, and every order is approved in the app',
 
   // The dialog shows the audit trail.
   await page.locator('.statusbar .agents-btn').click()
-  const audit = page.locator('.agent-dialog .agent-audit')
+  const audit = page.locator('.settings .agent-audit')
   await expect(audit.locator('tr', { hasText: 'place_order' })).toHaveCount(4)
   await expect(audit.locator('tr', { hasText: 'get_quotes' })).toHaveCount(1)
 
   // Regenerating the token cuts off the old one at once.
-  await page.locator('.agent-dialog').getByRole('button', { name: 'Regenerate' }).click()
+  await page.locator('.settings').getByRole('button', { name: 'Regenerate' }).click()
   await expect.poll(async () => (await mcp.post('tools/list', {})).status).toBe(401)
   const fresh = await token(a)
   expect(fresh).not.toBe(tok)
   expect((await client(mcpUrl, fresh).post('tools/list', {})).status).toBe(200)
 
   // Turning it off hides the endpoint.
-  await page.locator('.agent-dialog input[name="agent-enabled"]').uncheck()
+  await page.locator('.settings input[name="agent-enabled"]').uncheck()
   await expect(page.locator('.statusbar .agents-btn .badge.on')).toHaveCount(0)
   expect((await client(mcpUrl, fresh).post('tools/list', {})).status).toBe(404)
 })
@@ -197,7 +197,7 @@ test('agents cannot trade when the server is forced read-only', async () => {
   const dialog = await enableAgents(page, ['orders:place', 'orders:modify'])
   await expect(dialog).toContainText('Read-only mode is on')
   const mcp = client(`${a.server.url}/mcp`, await token(a))
-  await dialog.getByRole('button', { name: 'Done' }).click()
+  await dialog.getByRole('button', { name: 'Close' }).click()
   const p = await mcp.call('preview_order', limitBuy('AAPL', 1, 1))
   expect(p.isError, p.text).toBe(false)
   const r = await mcp.call('place_order', { intentId: p.json().intentId, accountNumber: ACCT })
@@ -233,7 +233,7 @@ test('a device without admin sees agent settings but cannot change them', async 
   const { page } = a
   await expectConnected(page)
   await page.locator('.statusbar .agents-btn').click()
-  const dialog = page.locator('.agent-dialog')
+  const dialog = page.locator('.settings')
   await expect(dialog.locator('.agent-locked')).toContainText('tdsrv devices grant')
   await expect(dialog.locator('input[name="agent-enabled"]')).toBeDisabled()
   await expect(dialog.getByRole('button', { name: 'Copy token' })).toBeDisabled()

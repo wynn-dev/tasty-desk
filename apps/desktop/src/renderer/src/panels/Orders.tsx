@@ -107,7 +107,7 @@ export function useNoChanges(): string | undefined {
   const readOnly = !!useSettings()?.readOnly
   const noModify = useLacks('modify')
   const offline = useOffline()
-  return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : offline
+  return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Settings > Connection shows how to allow it' : offline
 }
 
 /**

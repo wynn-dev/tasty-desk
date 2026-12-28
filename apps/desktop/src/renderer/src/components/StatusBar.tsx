@@ -3,6 +3,7 @@ import type { ConnState, Env, PerfStats } from '@shared/types'
 import { tasty } from '../api'
 import { fmtAsOf, fmtTimeET } from '../format'
 import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus, useUpdates } from '../store/app'
+import { openSettings } from '../settingsScreen'
 import { AlertsButton } from './Alerts'
 import { cleanError, Icon } from './common'
 import { NewsSound, OrderNews } from './OrderNews'
@@ -52,17 +53,7 @@ const Clock = memo(function Clock() {
   )
 })
 
-export function StatusBar({
-  onOpenConnection,
-  onOpenAgents,
-  onOpenLook,
-  perf
-}: {
-  onOpenConnection: () => void
-  onOpenAgents: () => void
-  onOpenLook: () => void
-  perf: boolean
-}) {
+export function StatusBar({ perf }: { perf: boolean }) {
   const status = useStatus()
   const agent = useAgent()
   const settings = useSettings()
@@ -88,9 +79,9 @@ export function StatusBar({
     <div className={`statusbar${offline ? ' offline' : ''}`}>
       <button
         className={`env ${serverUp ? `env-${status.env}` : updating ? 'env-updating' : 'env-offline'}`}
-        onClick={onOpenConnection}
+        onClick={() => openSettings('connection')}
         title={[
-          server.url ? `Server: ${server.url}` : 'Server settings',
+          server.url ? `Server: ${server.url}` : 'Pair with a server',
           updating && 'The server is updating. It restarts and comes back by itself.',
           offline && !updating && !refused && 'Not connected. Trying again by itself.',
           offline && !updating && server.error,
@@ -101,7 +92,7 @@ export function StatusBar({
       </button>
       {offline && !updating && <Reconnect />}
       {refused && (
-        <button className="link-btn note down" title={server.error} onClick={onOpenConnection}>
+        <button className="link-btn note down" title={server.error} onClick={() => openSettings('connection')}>
           The server refused this device
         </button>
       )}
@@ -140,7 +131,7 @@ export function StatusBar({
         </select>
       ) : null}
       {server.state === 'unpaired' && (
-        <button className="link-btn note" onClick={onOpenConnection}>
+        <button className="link-btn note" onClick={() => openSettings('connection')}>
           Pair with your Tasty Desk server…
         </button>
       )}
@@ -158,12 +149,9 @@ export function StatusBar({
       )}
       <Clock />
       <UpdateButton />
-      <button className="look-btn" onClick={onOpenLook} title="Choose how Tasty Desk looks">
-        Look
-      </button>
       <button
         className={`agents-btn${agent?.running ? ' on' : ''}`}
-        onClick={onOpenAgents}
+        onClick={() => openSettings('agents')}
         title={agent?.running ? `Agent access is on: ${agent.url}` : (agent?.error ?? 'Agent access (MCP) is off')}
       >
         Agents
@@ -172,6 +160,9 @@ export function StatusBar({
       </button>
       <AlertsButton />
       <NewsSound />
+      <button className="icon settings-btn" title="Settings (⌘,)" aria-label="Settings" onClick={() => openSettings()}>
+        <Icon name="gear" />
+      </button>
       {lock?.settings.enabled !== undefined && (
         <button className="icon lock-btn" title="Lock Tasty Desk (⇧⌘L)" aria-label="Lock Tasty Desk" onClick={() => tasty.lockNow()}>
           <Icon name="lock" />

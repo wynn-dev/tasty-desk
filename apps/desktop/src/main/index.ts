@@ -585,7 +585,7 @@ function pushStatus() {
  */
 async function call<M extends MethodName>(method: M, ...args: Params<M> extends void ? [] : [Params<M>]): Promise<Result<M>> {
   const c = link.client
-  if (!c) throw new Error('Not paired with a Tasty Desk server. Open Server settings to pair.')
+  if (!c) throw new Error('Not paired with a Tasty Desk server. Pair in Settings > Connection.')
   if (ORDER_ACTIONS.includes(method)) await authorize(`${method}:${JSON.stringify(args[0] ?? null)}`, orderPrompt(method, args[0], intents))
   try {
     const result = await c.call(method, ...args)
@@ -769,7 +769,7 @@ const cancelPlans = new Map<number, CancelPlan>()
 
 function client() {
   const c = link.client
-  if (!c) throw new Error('Not paired with a Tasty Desk server. Open Server settings to pair.')
+  if (!c) throw new Error('Not paired with a Tasty Desk server. Pair in Settings > Connection.')
   return c
 }
 
@@ -1241,6 +1241,11 @@ function registerIpc() {
     updates.setAuto(on === true)
   })
   handle(IPC.updateNow, (_e, accepted: RestartHold[], only: unknown) => updateNow(Array.isArray(accepted) ? accepted : [], only === 'app' || only === 'server' ? only : undefined))
+  // by the steps of View > Zoom In and Out, and between sizes the desk still works at
+  ipcMain.on(SEND.zoomStep, (e, by: unknown) => {
+    const at = e.sender.getZoomLevel()
+    e.sender.setZoomLevel(by === 1 ? Math.min(3, at + 0.5) : by === -1 ? Math.max(-2, at - 0.5) : 0)
+  })
   ipcMain.on(SEND.draft, (e, held: unknown) => {
     if (held === true) drafts.add(e.sender)
     else drafts.delete(e.sender)
@@ -1413,7 +1418,7 @@ const undoItem = (what: 'undo' | 'redo', label: string, accelerator: string): Me
 function showUpdate() {
   if (lock.isLocked) return
   void lookForUpdates('check')
-  windows.sendToFocused(EVT.showUpdate, undefined)
+  windows.command({ do: 'settings', section: 'updates' })
 }
 
 function buildMenu() {
@@ -1427,6 +1432,8 @@ function buildMenu() {
       submenu: [
         { role: 'about' },
         { id: 'update', label: 'Check for Updates…', click: showUpdate },
+        { type: 'separator' },
+        { id: 'settings', label: 'Settings…', accelerator: MENU_KEYS.settings, click: () => !lock.isLocked && windows.command({ do: 'settings' }) },
         { type: 'separator' },
         { role: 'services' },
         { type: 'separator' },
@@ -1477,12 +1484,13 @@ function buildMenu() {
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: MENU_KEYS.shortcuts, click: () => !lock.isLocked && windows.command({ do: 'shortcuts' }) }]
+      submenu: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: MENU_KEYS.shortcuts, click: () => !lock.isLocked && windows.command({ do: 'settings', section: 'shortcuts' }) }]
     }
   ]
   const menu = Menu.buildFromTemplate(template)
   deskCommands = [
     menu.getMenuItemById('update')!,
+    menu.getMenuItemById('settings')!,
     menu.getMenuItemById('newWindow')!,
     menu.getMenuItemById('reopen')!,
     menu.getMenuItemById('lock')!,

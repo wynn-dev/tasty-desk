@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { startSimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, pickSymbol, type Launched } from './app'
 
-// Pairing through the Server dialog, live permission changes and revocation,
+// Pairing through Settings, live permission changes and revocation,
 // all driven from the server CLI the way an owner would.
 
 let a: Launched
@@ -12,17 +12,17 @@ test.afterEach(async () => {
   await a?.close()
 })
 
-test('background pairing closes only the automatic Server prompt', async () => {
+test('background pairing closes only the automatic pairing prompt', async () => {
   a = await launch({ permissions: false })
   const { page, app, server } = a
-  const prompt = page.locator('.modal.server-dialog')
+  const prompt = page.locator('.modal.settings')
   await expect(prompt).toBeVisible()
 
   const next = app.waitForEvent('window')
   await page.evaluate(() => window.tasty.newWindow())
   const other = await next
-  const settings = other.locator('.modal.server-dialog')
-  await settings.getByRole('button', { name: 'Cancel' }).click()
+  const settings = other.locator('.modal.settings')
+  await settings.getByRole('button', { name: 'Close' }).click()
   await other.locator('.statusbar .env').click()
   await expect(settings).toBeVisible()
 
@@ -37,7 +37,7 @@ test('pairs with a link, trades only after a grant, and drops at once when revok
   a = await launch({ permissions: false })
   const { page, server } = a
   // Unpaired: the dialog opens by itself and nothing streams.
-  const modal = page.locator('.modal.server-dialog')
+  const modal = page.locator('.modal.settings')
   await expect(modal).toBeVisible()
   await expect(page.locator('.statusbar .env')).toHaveText('NOT PAIRED')
 
@@ -102,7 +102,7 @@ test('pairs with a link, trades only after a grant, and drops at once when revok
 async function launchSelected() {
   a = await launch({ permissions: false })
   const { page, server } = a
-  const modal = page.locator('.server-dialog')
+  const modal = page.locator('.settings')
   await modal.locator('input[name="pair-input"]').fill(server.pair('read,preview').link)
   await modal.getByRole('button', { name: 'Pair', exact: true }).click()
   await modal.getByRole('button', { name: 'Close' }).click()
@@ -115,14 +115,14 @@ async function launchSelected() {
 test('Enter in any field of the pairing window pairs, once per press', async () => {
   a = await launch({ permissions: false })
   const { page, server } = a
-  const modal = page.locator('.modal.server-dialog')
+  const modal = page.locator('.modal.settings')
   const input = modal.locator('input[name="pair-input"]')
   await page.evaluate(() => {
     // the button says so each time a code is tried
     let busy = false
     ;(window as any).tries = 0
     new MutationObserver(() => {
-      const now = document.querySelector('.server-dialog .primary')?.textContent === 'Pairing…'
+      const now = document.querySelector('.settings .primary')?.textContent === 'Pairing…'
       if (now && !busy) (window as any).tries++
       busy = now
     }).observe(document.body, { subtree: true, childList: true, characterData: true })
@@ -178,7 +178,7 @@ test('Pair again drops the previous desk, including late replies and the offline
   })
   try {
     await page.locator('.statusbar .env').click()
-    const modal = page.locator('.server-dialog')
+    const modal = page.locator('.settings')
     await modal.getByRole('button', { name: /Pair again/ }).click()
     await modal.locator('input[name="pair-input"]').fill(b.pair('read,preview').link)
     await modal.getByRole('button', { name: 'Pair', exact: true }).click()
@@ -220,7 +220,7 @@ test('the same server at a new address keeps the cached desk before connecting',
 test('Pair again on the same server uses only the new code’s grants and survives restart', async () => {
   a = await launch({ permissions: false })
   const { home, server, page } = a
-  const modal = page.locator('.server-dialog')
+  const modal = page.locator('.settings')
   const input = modal.locator('input[name="pair-input"]')
   const pair = modal.getByRole('button', { name: 'Pair', exact: true })
   await input.fill(server.pair('read,preview').link)

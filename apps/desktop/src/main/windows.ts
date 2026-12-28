@@ -1,7 +1,7 @@
 import { BrowserWindow, screen, shell, type BaseWindow, type Input, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
-import { EVT } from '@shared/ipc'
+import { EVT, SEND } from '@shared/ipc'
 import { LOOK_ARG, lookOf } from '@shared/looks'
 import type { LinkColor, PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
@@ -54,19 +54,24 @@ const KEEP_CLOSED = 20
 
 const panelsIn = (layout: unknown) => (layout as { panels?: Record<string, { contentComponent?: string }> } | undefined)?.panels ?? {}
 
-/** The minimum for a window with this saved layout, or these panels to open. */
-function minimumFor(layout: unknown, seed: PanelSeed[] = []) {
+/** Keep at least the same page area as at actual size, as far as the display allows. */
+function minimumFor(layout: unknown, seed: PanelSeed[] = [], zoom = 1) {
   const panels = (layout as { panels?: Record<string, unknown> } | undefined)?.panels
-  return (panels ? Object.keys(panels).length : seed.length) > 1 ? DESK_MIN : POPOUT_MIN
+  const base = (panels ? Object.keys(panels).length : seed.length) > 1 ? DESK_MIN : POPOUT_MIN
+  const scale = Math.max(1, zoom)
+  return { width: Math.ceil(base.width * scale), height: Math.ceil(base.height * scale) }
 }
 
-/** `b`, no smaller than `min`; when that makes it grow, moved to stay inside its display. */
-function atLeast(b: Rectangle, min: typeof DESK_MIN): Rectangle {
-  if (b.width >= min.width && b.height >= min.height) return b
+/** Cap the minimum on this display and move a window that has to grow back inside it. */
+function fit(b: Rectangle, wanted: typeof DESK_MIN) {
+  const a = screen.getDisplayMatching(b).workArea
+  const min = { width: Math.min(wanted.width, a.width), height: Math.min(wanted.height, a.height) }
+  if (b.width >= min.width && b.height >= min.height) return { min, bounds: b }
   const width = Math.max(b.width, min.width)
   const height = Math.max(b.height, min.height)
-  const a = screen.getDisplayMatching(b).workArea
-  return { x: Math.max(a.x, Math.min(b.x, a.x + a.width - width)), y: Math.max(a.y, Math.min(b.y, a.y + a.height - height)), width, height }
+  const x = Math.max(a.x, Math.min(b.x, a.x + a.width - width))
+  const y = Math.max(a.y, Math.min(b.y, a.y + a.height - height))
+  return { min, bounds: { x, y, width, height } }
 }
 
 function clampToPrimary(b: Rectangle): Rectangle {
@@ -182,11 +187,10 @@ export class WindowManager {
   /** `quietly`: without taking the focus from the window, or the app, being typed in. */
   create(record?: WindowRecord, seed?: PanelSeed[], at?: { x: number; y: number }, quietly = false): BrowserWindow {
     const id = record?.id && !this.windows.has(record.id) ? record.id : this.newId()
-    const min = minimumFor(record?.layout, seed)
-    let bounds: Rectangle =
-      record?.bounds ?? (at ? this.beside({ ...at, width: 720, height: 520 }, min, at) : this.beside(clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 })))
-    if (!visibleOnSomeDisplay(bounds)) bounds = clampToPrimary(bounds)
-    bounds = atLeast(bounds, min)
+    const wanted = minimumFor(record?.layout, seed, this.all()[0]?.webContents.getZoomFactor())
+    const start =
+      record?.bounds ?? (at ? this.beside({ ...at, width: 720, height: 520 }, wanted, at) : this.beside(clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 })))
+    const { bounds, min } = fit(visibleOnSomeDisplay(start) ? start : clampToPrimary(start), wanted)
 
     const win = new BrowserWindow({
       ...bounds,
@@ -221,7 +225,7 @@ export class WindowManager {
         if (this.screensSettling || displayKey() !== this.profileKey) return
         m.record.maximized = win.isMaximized()
         m.record.fullscreen = win.isFullScreen()
-        if (!m.record.maximized && !m.record.fullscreen) m.record.bounds = win.getBounds()
+        if (!m.record.maximized && !m.record.fullscreen) this.sizeWindow(m)
         this.schedulePersist()
       },
       seed,
@@ -234,6 +238,11 @@ export class WindowManager {
     const there = () => front?.waiting.delete(ask)
     this.windows.set(id, m)
     this.byWebContents.set(win.webContents.id, m)
+    // Includes Chromium restoring the page zoom at startup.
+    win.webContents.ipc.on(SEND.zoomChanged, () => {
+      this.sizeWindow(m)
+      this.schedulePersist()
+    })
 
     if (record?.maximized) win.maximize()
     if (record?.fullscreen) win.setFullScreen(true)
@@ -277,6 +286,7 @@ export class WindowManager {
     win.on('resized', track)
     win.on('maximize', track)
     win.on('unmaximize', track)
+    win.on('restore', track)
     win.on('enter-full-screen', track)
     win.on('leave-full-screen', track)
     if (process.platform === 'darwin') {
@@ -344,16 +354,20 @@ export class WindowManager {
     // Emptied, it closes: what it had last is what Reopen brings back.
     if (this.windows.size > 1 && !Object.keys(panelsIn(layout)).length) return
     m.record.layout = layout
-    // A second panel makes a popout a desk; back to one, it may shrink again.
-    const min = minimumFor(layout)
-    m.win.setMinimumSize(min.width, min.height)
-    const now = m.win.getBounds()
-    const next = atLeast(now, min)
-    if (next !== now) {
-      m.win.setBounds(next)
-      m.record.bounds = next
-    }
+    this.sizeWindow(m)
     this.schedulePersist()
+  }
+
+  /** Recheck after a zoom, a move between displays, or a panel joining or leaving a window. */
+  private sizeWindow(m: Managed, restore?: Rectangle) {
+    const { win, record } = m
+    const now = restore ?? win.getBounds()
+    const { min, bounds } = fit(now, minimumFor(record.layout, m.seed, win.webContents.getZoomFactor()))
+    const [width, height] = win.getMinimumSize()
+    if (width !== min.width || height !== min.height) win.setMinimumSize(min.width, min.height)
+    if (!restore && (win.isMaximized() || win.isFullScreen() || win.isMinimized())) return
+    if (restore || bounds !== now) win.setBounds(bounds)
+    record.bounds = bounds
   }
 
   /** Close an emptied window (all its panels were popped out or closed). */
@@ -519,7 +533,11 @@ export class WindowManager {
 
   private onDisplaysChanged() {
     if (!this.screensSettling) {
-      if (displayKey() === this.profileKey) return
+      if (displayKey() === this.profileKey) {
+        // The Dock can change the work area without changing the displays.
+        for (const m of this.windows.values()) this.sizeWindow(m)
+        return
+      }
       // as it was left on the screens that were there
       this.persist()
     }
@@ -549,10 +567,7 @@ export class WindowManager {
         m.record.layout = rec.layout
         m.win.webContents.send(EVT.dockLayout, rec.layout)
       }
-      const min = minimumFor(m.record.layout, m.seed)
-      m.win.setMinimumSize(min.width, min.height)
-      m.record.bounds = atLeast(visibleOnSomeDisplay(rec.bounds) ? rec.bounds : clampToPrimary(rec.bounds), min)
-      m.win.setBounds(m.record.bounds)
+      this.sizeWindow(m, visibleOnSomeDisplay(rec.bounds) ? rec.bounds : clampToPrimary(rec.bounds))
       m.record.maximized = rec.maximized
       if (rec.maximized) m.win.maximize()
     }

@@ -5,7 +5,7 @@
 .modal.settings {
   width: min(980px, calc(100vw - 32px));
   height: min(680px, calc(100vh - 32px));
-  max-height: none;
+  max-height: calc(100% - 12px);
   padding: 0;
   gap: 0;
   overflow: hidden;
@@ -268,7 +268,11 @@
 @media (max-width: 560px) {
   .modal.settings {
     width: calc(100vw - 12px);
-    height: calc(100vh - 12px);
+    height: calc(100% - 12px);
+  }
+  /* Leave the name and radio button below the preview in view. */
+  .set-look .lp {
+    max-height: 44vh;
   }
   .set-body {
     grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);

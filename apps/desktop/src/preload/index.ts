@@ -16,19 +16,28 @@ if (look) {
   }
 }
 
+// Chromium shares page zoom across windows, including changes from the View menu.
 // The Mac window buttons stay the same size when the page zooms.
-if (process.platform === 'darwin') {
-  let fullScreen = false
-  const updateInset = () => {
-    document.documentElement.style.setProperty('--titlebar-zoom', String(fullScreen ? 1 : webFrame.getZoomFactor()))
+let fullScreen = false
+let zoom = 0
+function updateZoom() {
+  const factor = webFrame.getZoomFactor()
+  if (factor !== zoom) {
+    zoom = factor
+    ipcRenderer.send(SEND.zoomChanged)
   }
-  window.addEventListener('DOMContentLoaded', updateInset)
-  window.addEventListener('resize', updateInset)
-  ipcRenderer.on(EVT.fullScreen, (_, full: boolean) => {
-    fullScreen = full
-    updateInset()
-  })
+  if (process.platform === 'darwin') {
+    const style = document.documentElement.style
+    style.setProperty('--titlebar-zoom', String(fullScreen ? 1 : zoom))
+    style.setProperty('--window-buttons-height', fullScreen ? '0px' : `${30 / zoom}px`)
+  }
 }
+window.addEventListener('DOMContentLoaded', updateZoom)
+window.addEventListener('resize', updateZoom)
+ipcRenderer.on(EVT.fullScreen, (_, full: boolean) => {
+  fullScreen = full
+  updateZoom()
+})
 
 const events: Record<string, string> = {
   quotes: EVT.quotes,

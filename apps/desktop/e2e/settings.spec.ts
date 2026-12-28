@@ -262,14 +262,14 @@ test('less protection takes Touch ID, and a refused change snaps back', async ()
   ]) {
     await change()
     await expect.poll(prompts).toBe(++n)
-    await expect(refused).toContainText('Not changed')
+    await expect(refused).toContainText('Not changed: authentication was cancelled.')
     await back()
   }
   await to('Orders & alerts')
   const readOnly = screen().getByRole('checkbox', { name: /^Read-only mode/ })
   await readOnly.click()
   await expect.poll(prompts).toBe(++n)
-  await expect(refused).toContainText('Not changed')
+  await expect(refused).toContainText('Not changed: authentication was cancelled.')
   await expect(readOnly).toBeChecked()
   expect(await stands()).toEqual(before)
 

@@ -119,6 +119,7 @@ export const SEND = {
   updateCheck: 'update:check',
   updateAuto: 'update:auto',
   zoomStep: 'win:zoomStep',
+  zoomChanged: 'win:zoomChanged',
   draft: 'win:draft',
   deskDone: 'win:deskDone'
 } as const

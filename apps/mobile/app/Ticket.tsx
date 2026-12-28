@@ -90,11 +90,11 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
   const toStart = () => requestAnimationFrame(() => (held && why.current ? why.current.scrollIntoView({ block: 'nearest' }) : body.current?.scrollTo({ top: 0 })))
   const said = phase.kind === 'failed' ? phase : phase.kind === 'reviewed' ? phase.intent.id : view
   useEffect(() => void toStart(), [said])
-  // and so does the ticket once it is opened or its keyboard went, where only its top may show
+  // and so does the ticket once it is opened, its keyboard went or its Review took the foot, where only its top may show
   const [up, inSheet] = [keys > 0, !!onNeeds]
   useEffect(() => {
     if (open && !up && inSheet) toStart()
-  }, [open, up, inSheet])
+  }, [open, up, inSheet, held])
 
   const head = useRef<HTMLDivElement | null>(null)
   const part = useRef<HTMLDivElement | null>(null)

@@ -4,10 +4,10 @@ import { mount } from './hooks'
 
 const { call, addSymbol, selectSymbol } = vi.hoisted(() => ({ call: vi.fn(), addSymbol: vi.fn(async () => {}), selectSymbol: vi.fn() }))
 vi.mock('react', async (real) => ({ ...(await real<object>()), ...(await import('./hooks')).hooks }))
-vi.mock('../lib/conn', () => ({ call, conn: { get: () => ({ state: 'ready' }) } }))
+vi.mock('../lib/conn', () => ({ call, conn: { get: () => ({ state: 'ready' }) }, onServer() {} }))
 vi.mock('one/ios', () => ({ iOS: { NavigationStack: 'nav', Toolbar: 'header', ToolbarItem: 'button', Button: 'button' } }))
 vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div' } }))
-vi.mock('../lib/store', () => ({ useStore: (s: { get(): unknown }, select?: (x: unknown) => unknown) => select ? select(s.get()) : s.get() }))
+vi.mock('../lib/store', () => ({ createStore: (v: unknown) => ({ get: () => v }), useStore: (s: { get(): unknown }, select?: (x: unknown) => unknown) => select ? select(s.get()) : s.get() }))
 vi.mock('../lib/data', () => ({ watchlists: { get: () => ({ lists: [] }) } }))
 vi.mock('../lib/recentSymbols', () => ({ recentSymbols: { get: () => [] } }))
 vi.mock('../lib/quotes', () => ({}))

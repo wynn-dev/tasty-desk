@@ -16,6 +16,8 @@ const field = {
   autoCapitalize: 'characters' as const,
   hideWhenScrolling: false,
   obscureBackground: false,
+  // the title stays, so no row moves as the keyboard comes and goes
+  hideNavigationBar: false,
   onChange: (e: { target: { value: string } }) => type(e.target.value),
   onCancelButtonPress: () => type(''),
   onSearchButtonPress: (e: { nativeEvent: { text: string } }) => search.set((s) => ({ query: e.nativeEvent.text, submit: s.submit + 1 }))

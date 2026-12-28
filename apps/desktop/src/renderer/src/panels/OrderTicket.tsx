@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 import { isBuy, needsWhole, resolveAction, roundToTick, stepPrice, tickFor, tooSmall } from '@shared/orders'
-import { nameOf, nameOfSymbol } from '@shared/symbols'
+import { isOption, nameOf, nameOfSymbol } from '@shared/symbols'
 import { exitResult, type ExitResult } from '@tasty-desk/core/brackets'
 import { changedExits, changedLine } from '@tasty-desk/core/changed'
 import { isDone, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
@@ -630,7 +630,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
         if (o.replace || sentOrSending || closeSrc || lookup || !legs.length) {
           const t = ticketLegs(o.legs)
-          if (!o.replace && sentOrSending) setLegDraft((n) => n + 1)
+          const optionPick = !o.source && t.legs.length === 1 && isOption(t.legs[0].instrument.instrumentType)
+          if (sentOrSending && (!o.replace || optionPick)) setLegDraft((n) => n + 1)
           startDraft(t.legs, o.usualSize ? undefined : t.qty)
           if (o.replace && o.price !== undefined) {
             setPrice(quoteText(o.price))

@@ -163,10 +163,12 @@ const api: TastyApi = {
 
   setUserState: (key, value, source) => ipcRenderer.send(SEND.userStateSet, key, value, source),
 
-  on: ((evt: string, cb: (p: unknown) => void) => {
+  deskDone: (id) => ipcRenderer.send(SEND.deskDone, id),
+
+  on: ((evt: string, cb: (...payload: unknown[]) => void) => {
     const ch = events[evt]
     if (!ch) throw new Error(`unknown event ${evt}`)
-    const listener = (_e: IpcRendererEvent, payload: unknown) => cb(payload)
+    const listener = (_e: IpcRendererEvent, ...payload: unknown[]) => cb(...payload)
     ipcRenderer.on(ch, listener)
     return () => ipcRenderer.removeListener(ch, listener)
   }) as TastyApi['on']

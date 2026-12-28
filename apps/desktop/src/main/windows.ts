@@ -1,4 +1,4 @@
-import { BrowserWindow, screen, shell, type BaseWindow, type Rectangle } from 'electron'
+import { BrowserWindow, screen, shell, type BaseWindow, type Input, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
 import { EVT } from '@shared/ipc'
@@ -36,6 +36,9 @@ function visibleOnSomeDisplay(b: Rectangle): boolean {
 /** Smallest windows: several panels need a desk's room; one alone, a popout, works in less. */
 export const DESK_MIN = { width: 720, height: 480 }
 export const POPOUT_MIN = { width: 480, height: 380 }
+
+/** The keys that send, change or cancel an order: ⌘↵ in a ticket, and what presses a button. */
+const acts = ({ key, code }: Input) => key === 'Enter' || key === ' ' || code === 'Space'
 
 /** How many closed tabs and windows Reopen goes back. */
 const KEEP_CLOSED = 20
@@ -82,6 +85,8 @@ interface Managed {
   seed?: PanelSeed[]
   /** its desk is there and takes commands */
   ready?: boolean
+  /** what the person asked for that is not done yet: until it is, no key that acts reaches the page */
+  waiting: Set<number>
   /** its last panel moved to another window: nothing to reopen */
   movedBack?: boolean
 }
@@ -92,6 +97,7 @@ export class WindowManager {
   private quitting = false
   private profileKey = displayKey()
   private counter = 0
+  private asks = 0
   private saveTimer: NodeJS.Timeout | null = null
   /** runs while the screens are changing: nothing is saved, as the system moves windows then */
   private screensSettling?: NodeJS.Timeout
@@ -201,8 +207,14 @@ export class WindowManager {
         if (!m.record.maximized && !m.record.fullscreen) m.record.bounds = win.getBounds()
         this.schedulePersist()
       },
-      seed
+      seed,
+      waiting: new Set()
     }
+    // The window in front still has the keys until this one is there.
+    const front = quietly ? undefined : this.front()
+    const ask = ++this.asks
+    front?.waiting.add(ask)
+    const there = () => front?.waiting.delete(ask)
     this.windows.set(id, m)
     this.byWebContents.set(win.webContents.id, m)
 
@@ -213,6 +225,7 @@ export class WindowManager {
     win.once('ready-to-show', () => {
       if (quietly) win.showInactive()
       else win.show()
+      there()
       syncVisibility()
     })
     win.on('show', syncVisibility)
@@ -220,7 +233,13 @@ export class WindowManager {
     win.on('minimize', syncVisibility)
     win.on('restore', syncVisibility)
     win.on('focus', syncVisibility)
-    win.webContents.on('did-navigate', () => { m.visible = undefined })
+    win.webContents.on('did-navigate', () => {
+      m.visible = undefined
+      m.ready = false
+      m.waiting.clear()
+    })
+    win.webContents.on('before-input-event', (e, input) => m.waiting.size && acts(input) && e.preventDefault())
+    win.webContents.once('render-process-gone', there)
 
     const { track } = m
     // A window tool sets a size in one step, which ends without `resized`. It is
@@ -244,6 +263,7 @@ export class WindowManager {
       win.on('leave-full-screen', syncFullScreen)
     }
     win.on('closed', () => {
+      there()
       this.windows.delete(id)
       this.byWebContents.delete(wcId)
       // A window the user closes is gone from the layout; on quit we keep everything.
@@ -319,9 +339,24 @@ export class WindowManager {
     if (m && this.windows.size > 1) m.win.close()
   }
 
-  sendToFocused(channel: string, payload: unknown) {
-    const w = BrowserWindow.getFocusedWindow() ?? this.all()[0]
-    w?.webContents.send(channel, payload)
+  private front(): Managed | undefined {
+    const w = BrowserWindow.getFocusedWindow()
+    return w ? this.byWebContents.get(w.webContents.id) : undefined
+  }
+
+  /**
+   * Asks something of a window's desk. The next key can reach the page before this does, and would still act on what
+   * has the focus there, so the keys that act wait until the page says it is done. A page still loading takes no commands.
+   */
+  private tell(m: Managed, command: DeskCommand) {
+    const id = ++this.asks
+    if (m.ready) m.waiting.add(id)
+    m.win.webContents.send(EVT.desk, command, id)
+  }
+
+  /** The page did what it was asked, or will not. */
+  done(webContentsId: number, id: number) {
+    this.byWebContents.get(webContentsId)?.waiting.delete(id)
   }
 
   /** The window to show a panel of this kind in: `from` or else the one in front, unless only another has one. */
@@ -333,12 +368,14 @@ export class WindowManager {
   }
 
   command(command: DeskCommand) {
-    this.sendToFocused(EVT.desk, command)
+    const m = this.front() ?? [...this.windows.values()][0]
+    if (m) this.tell(m, command)
   }
 
   /** Only in the window in front: with none there, nothing closes unseen. */
   closeTab(front: BaseWindow | undefined) {
-    if (front instanceof BrowserWindow) front.webContents.send(EVT.desk, { do: 'closeTab' } satisfies DeskCommand)
+    const m = front instanceof BrowserWindow && this.byWebContents.get(front.webContents.id)
+    if (m) this.tell(m, { do: 'closeTab' })
   }
 
   /** The window's desk has been drawn. */
@@ -382,7 +419,7 @@ export class WindowManager {
   private show(m: Managed, command: DeskCommand) {
     if (m.win.isMinimized()) m.win.restore()
     m.win.show()
-    m.win.webContents.send(EVT.desk, command)
+    this.tell(m, command)
   }
 
   askOther(webContentsId: number, kind: PanelKind, command: DeskCommand): boolean {

@@ -133,15 +133,19 @@ function ticketFor(api: DockviewApi) {
 }
 
 /** The whole quantity, so the next key replaces it. A ticket without an order yet asks for its symbol. */
-function takeQuantity(ticket: Panel, tries = 20) {
+async function takeQuantity(ticket: Panel, tries = 20) {
   const content = ticket.view.content.element
   const box = content.querySelector<HTMLInputElement>('[data-quantity]') ?? (tries ? null : content.querySelector<HTMLInputElement>('.symbol-input input'))
-  if (!box) return void requestAnimationFrame(() => takeQuantity(ticket, tries - 1))
+  if (!box) {
+    if (!tries) return
+    await new Promise(requestAnimationFrame)
+    return takeQuantity(ticket, tries - 1)
+  }
   box.focus()
   box.select()
 }
 
-/** Does what the menu asks. `add` puts a new panel of a kind on the desk. */
+/** Does what the menu asks, and is done when that is. `add` puts a new panel of a kind on the desk. */
 export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'settings' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
   if (covered()) return
   if (c.do === 'closeTab') {

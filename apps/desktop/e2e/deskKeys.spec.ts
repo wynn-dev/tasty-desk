@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SHORTCUTS } from '../src/shared/shortcuts'
 import { expectConnected, launch, panel, pickSymbol, type Launched, type TestHooks } from './app'
 
@@ -271,14 +271,16 @@ const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
 /** A shortcut as the app gets it: the page has the key first, then the menu bar does what its item says. */
 const cut = (keyCode: string, label: string) => [{ keyCode, modifiers: [MOD] }, label]
 /** Keys, menu items by their names and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
-const press = async (...keys: (typeof ENTER | string | number)[]) =>
-  (await a.app.browserWindow(a.page)).evaluate(async (window, keys) => {
+const press = (...keys: (typeof ENTER | string | number)[]) => pressIn(a.page, ...keys)
+const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) =>
+  (await a.app.browserWindow(page)).evaluate(async (window, keys) => {
     const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
     window.webContents.setIgnoreMenuShortcuts(true)
     for (const one of keys) {
       if (typeof one === 'number') await new Promise((done) => setTimeout(done, one))
       else if (typeof one === 'string') Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === one).click({}, window, window.webContents)
-      else for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
+      // a button is pressed by the character Return makes, which only a real key brings by itself
+      else for (const type of one.modifiers.length ? ['keyDown', 'keyUp'] : ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
     }
   }, keys)
 /** Orders that went to the simulator, once whatever was on its way has had its time. */
@@ -379,6 +381,120 @@ for (const [key, label] of [[',', 'Settings…'], ['/', 'Keyboard Shortcuts']]) 
     expect(await sent()).toBe(1)
   })
 }
+
+const SPACE = { keyCode: 'Space', modifiers: [] as string[] }
+const PLAIN = { keyCode: 'Enter', modifiers: [] as string[] }
+
+for (const [label, count] of [['Settings…', 10], ['Option Chain', 10], ['Check for Updates…', 2], ['Keyboard Shortcuts', 2], ['Order Quantity', 2], ['Watchlist', 2]] as const) {
+  test(`${label} chosen in the menu, and no key at that moment sends the order behind it; a deliberate one after it does`, async () => {
+    test.setTimeout(180_000)
+    const ticket = await reviewed()
+    const { page } = a
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    const send = ticket.getByRole('button', { name: /^Send/ })
+    const places: [string, Locator, (typeof ENTER)[]][] = [
+      ['the summary', ticket.locator('.review-frozen'), [ENTER]],
+      ['the price', ticket.locator('.price-row input'), [ENTER]],
+      ['Send', send, [PLAIN, SPACE, ENTER]]
+    ]
+    for (const [name, from, keys] of places)
+      for (let i = 0; i < count; i++) {
+        await from.focus()
+        await press(label, ...keys)
+        if (label === 'Order Quantity') await expect(quantity(page)).toBeFocused()
+        else if (label === 'Watchlist') await expect(selected(page)).toHaveText(/^Watchlist/)
+        else if (label === 'Option Chain') await expect(panel(page, 'chain').locator(':focus')).toBeVisible()
+        else await expect(settings).toBeVisible()
+        expect(await sent(), `from ${name}, try ${i + 1}`).toBe(0)
+        if (await settings.count()) await page.keyboard.press('Escape')
+        else if (label === 'Option Chain') await menu('Close Tab')
+        await expect(settings).toHaveCount(0)
+        await expect(send).toBeEnabled()
+      }
+    await ticket.locator('.price-row input').click()
+    await press(ENTER)
+    expect(await sent()).toBe(1)
+  })
+}
+
+test('no key sends while a new window opens or a closed tab comes back, nor in a popped-out ticket its menu leads away from', async () => {
+  await reviewed()
+  const { page } = a
+  const frozen = panel(page, 'ticket').locator('.review-frozen')
+  await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+  await tab(page, /^Watchlist/).locator('.dv-default-tab-action').click()
+  await expect(panel(page, 'watchlist')).toHaveCount(0)
+  await frozen.focus()
+  await press('Reopen Last Closed', ENTER)
+  await expect(panel(page, 'watchlist')).toBeVisible()
+  expect(await sent()).toBe(0)
+
+  await frozen.focus()
+  const [other] = await Promise.all([a.app.waitForEvent('window'), press('New Window', ENTER)])
+  await expectConnected(other)
+  expect(await sent()).toBe(0)
+  await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+  await frozen.click()
+  await press(ENTER)
+  expect(await sent()).toBe(1)
+
+  // the ticket alone in a window of its own: the chart asked for is in the first one
+  const [own] = await Promise.all([
+    a.app.waitForEvent('window'),
+    page.locator('.dv-groupview').filter({ has: panel(page, 'ticket') }).getByRole('button', { name: 'Move to a new window' }).click()
+  ])
+  await expectConnected(own)
+  const ticket = panel(own, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await quantity(own).fill('1')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  for (const label of ['Chart', 'Settings…']) {
+    await (await a.app.browserWindow(own)).evaluate((w) => w.focus())
+    await ticket.locator('.review-frozen').focus()
+    await pressIn(own, label, ENTER)
+    expect(await sent(), label).toBe(1)
+  }
+  await expect(own.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+  await own.keyboard.press('Escape')
+  await ticket.locator('.review-frozen').click()
+  await pressIn(own, ENTER)
+  expect(await sent()).toBe(2)
+})
+
+test('the keys come back after a menu command that is ignored, and Edit takes none away', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  const price = ticket.locator('.price-row input')
+  // a dialog waits for its answer: Return is for that
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  await settings.getByRole('button', { name: 'Close' }).focus()
+  await press('Option Chain', 'Settings…', 'Order Quantity', 'Close Tab')
+  await page.waitForTimeout(300)
+  await press(PLAIN)
+  await expect(settings).toHaveCount(0)
+  await expect(panel(page, 'chain')).toHaveCount(0)
+  expect(await sent()).toBe(0)
+
+  // the page goes away with the command, and the next one is asked before it has its desk
+  await press('Settings…')
+  await page.reload({ waitUntil: 'commit' })
+  await press('Settings…', 'Option Chain')
+  await expectConnected(page)
+  if (await settings.count()) await page.keyboard.press('Escape')
+  await pickSymbol(ticket, 'MSFT')
+  await quantity(page).fill('1')
+  await price.fill('2')
+  await price.fill('1')
+  // Undo in the field, and Return at once reviews what it left there
+  await press('Undo', PLAIN)
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  await price.click()
+  await press('Copy', ENTER)
+  expect(await sent()).toBe(1)
+})
 
 test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {
   const ticket = await reviewed()

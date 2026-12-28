@@ -9,6 +9,7 @@ import {
   type IDockviewPanelProps,
   type SerializedDockview
 } from 'dockview-react'
+import { flushSync } from 'react-dom'
 import type { PanelPlace } from '@shared/desk'
 import type { DesktopInit } from '@shared/desktop'
 import type { PanelKind, PanelSeed } from '@shared/types'
@@ -23,7 +24,7 @@ import { ContextMenuHost, openNext, useMenuFallback, type BuildMenu } from './co
 import { LockScreen } from './components/LockScreen'
 import { Settings } from './components/Settings'
 import { StatusBar } from './components/StatusBar'
-import { bringForward, deskKeys, kindOf, runCommand } from './deskKeys'
+import { bringForward, deskKeys, kindOf, leaveTicket, runCommand } from './deskKeys'
 import { returnTo } from './dockLayout'
 import { openSettings, showSettings } from './settingsScreen'
 import { closeMoved, placeOf, watchClosed } from './panelPlace'
@@ -473,12 +474,20 @@ export function App({ init }: { init: DesktopInit }) {
 
   useEffect(
     () =>
-      tasty.on('desk', (c) => {
+      tasty.on('desk', async (c, id) => {
         const api = apiRef.current
-        if (!api || lockBox.get()?.locked) return
-        if (c.do === 'put') putPanel(api, c.panel.seed, c.panel.place)
-        else if (c.do === 'settings') openSettings(c.section)
-        else void runCommand(api, c, (kind) => newPanel(api, kind))
+        try {
+          if (!api || lockBox.get()?.locked) return
+          if (c.do === 'put') {
+            leaveTicket()
+            putPanel(api, c.panel.seed, c.panel.place)
+          }
+          // on the page, with the desk behind it deaf, before it counts as done
+          else if (c.do === 'settings') flushSync(() => openSettings(c.section))
+          else await runCommand(api, c, (kind) => newPanel(api, kind))
+        } finally {
+          tasty.deskDone(id)
+        }
       }),
     []
   )

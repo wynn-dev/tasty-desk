@@ -976,6 +976,7 @@ function registerIpc() {
   handle(IPC.popout, (e, seed: PanelSeed, x: number, y: number, place?: PanelPlace) => windows.popout(e.sender.id, seed, x, y, place))
   handle(IPC.moveBack, (e, seed: PanelSeed, alone: boolean) => windows.moveBack(e.sender.id, seed, alone))
   handle(IPC.askOtherWindow, (e, kind: PanelKind, command: DeskCommand) => windows.askOther(e.sender.id, kind, command))
+  ipcMain.on(SEND.deskDone, (e, id: number) => windows.done(e.sender.id, id))
   ipcMain.on(SEND.panelClosed, (e, panel: PlacedPanel, last: boolean) => windows.panelClosed(e.sender.id, panel, last))
   handle(IPC.newWindow, () => {
     windows.create(undefined, [{ component: 'watchlist' }])

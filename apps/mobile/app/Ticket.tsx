@@ -20,7 +20,7 @@ import { tradable } from '../lib/openContract'
 import { review, ticketPhase } from '../lib/orders'
 import { useFresh, useQuote } from '../lib/quotes'
 import { GAP, PLOT, riskIn } from '../lib/riskFit'
-import { aside, startFollowed, undoNewOrder, waiting } from '../lib/staging'
+import { aside, leadsTo, undoNewOrder, waiting } from '../lib/staging'
 import { ticket, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs, useTicks } from '../lib/subs'
@@ -34,7 +34,7 @@ import { Glyph } from './Glyph'
 import { IntentOutcome } from './IntentView'
 import { useSize } from './size'
 import { MarketPrices, TicketForm, type Typing } from './TicketForm'
-import { EditButton, reviewHead, sentTitle, TicketReview, TicketSent } from './TicketReview'
+import { EditButton, NewFollowed, reviewHead, sentTitle, TicketReview, TicketSent } from './TicketReview'
 import { Why } from './TicketParts'
 import { useVisible } from './visible'
 
@@ -269,7 +269,8 @@ function HeadEnd({ draft: d }: { draft: TicketDraft }) {
   const { symbol } = useStore(ui)
   const before = waiting(useStore(aside), d)
   const [leg, ...others] = d.legs
-  if (before?.legs.length) {
+  const to = leadsTo(d, useStore(aside), symbol)
+  if (to === 'back' && before) {
     const back = `Back to ${underlyingSymbol(before.legs[0].instrument.symbol)}`
     return (
       <button
@@ -287,20 +288,7 @@ function HeadEnd({ draft: d }: { draft: TicketDraft }) {
       </button>
     )
   }
-  if (leg && underlyingSymbol(leg.instrument.symbol) !== underlyingSymbol(symbol.symbol))
-    return (
-      <button
-        type="button"
-        className="tkHeadBtn"
-        data-testid="ticket-follow"
-        onClick={() => {
-          haptic.select()
-          startFollowed()
-        }}
-      >
-        {`New ${nameOf(symbol.symbol, symbol.instrumentType)} order`}
-      </button>
-    )
+  if (to === 'new') return <NewFollowed />
   return leg && !others.length ? <Market streamer={leg.instrument.streamerSymbol} /> : null
 }
 

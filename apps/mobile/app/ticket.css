@@ -583,6 +583,18 @@
   color: var(--muted);
   font-size: calc(16px * var(--fs));
 }
+.tkOther {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+/* on the line of the terms, so nothing moves for it: it takes taps down over the rows, which take none, and never up to Edit */
+.tkOther > .tkHeadBtn {
+  position: relative;
+  z-index: 1;
+  align-items: flex-start;
+  margin: 0 0 min(0px, calc(19px * var(--fs) - 44px)) auto;
+}
 .tkSaid {
   padding: 4px 0;
   font-size: calc(16px * var(--fs));

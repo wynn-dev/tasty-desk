@@ -2,6 +2,7 @@
 // the button that signs exactly that under it; and an order that went out while
 // nobody knows yet what became of it. Neither can be written in: Edit goes back.
 import { orderNow } from '@tasty-desk/core/changed'
+import { nameOf } from '@tasty-desk/core/symbols'
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { useEffect, useState, type RefObject } from 'react'
 import { everyOrder, positionQty } from '../lib/data'
@@ -11,7 +12,8 @@ import { intents } from '../lib/intents'
 import { signedWords, tail } from '../lib/orderFlow'
 import { editTicket, recheck, send } from '../lib/orders'
 import { askedWords, reviewWords } from '../lib/reviewWords'
-import { startFollowed } from '../lib/staging'
+import { makesRoom, startFollowed } from '../lib/staging'
+import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { buildOrder, describeChanged, envLabel, plainWords, type TicketDraft } from '../lib/ticket'
 import type { Phase, Sent } from '../lib/ticketMachine'
@@ -39,12 +41,37 @@ export const EditButton = () => (
   </button>
 )
 
+/** Starts an order for the symbol on the chart. The one that is here waits behind it, as it was written. */
+export function NewFollowed() {
+  const symbol = useStore(ui, (s) => s.symbol)
+  return (
+    <button
+      type="button"
+      className="tkHeadBtn"
+      data-testid="ticket-follow"
+      onClick={() => {
+        haptic.select()
+        startFollowed()
+      }}
+    >
+      {`New ${nameOf(symbol.symbol, symbol.instrumentType)} order`}
+    </button>
+  )
+}
+
 export function TicketReview({ phase: p, draft, gate, part }: { phase: InReview; draft: TicketDraft; gate: Gate; part: RefObject<HTMLDivElement | null> }) {
   const { terms } = reviewHead(p, draft)
   const intent = 'intent' in p ? p.intent : undefined
+  const symbol = useStore(ui, (s) => s.symbol)
+  const other = makesRoom(p, draft, symbol)
   return (
     <div ref={part} className="tkPart tkReview" data-testid={p.kind === 'reviewing' ? 'ticket-reviewing' : 'ticket-review-result'}>
-      {terms ? <span className="tkTerms2">{terms}</span> : null}
+      {terms || other ? (
+        <div className="tkTerms2 tkOther">
+          <span>{terms}</span>
+          {other ? <NewFollowed /> : null}
+        </div>
+      ) : null}
       {p.kind === 'reviewing' ? <Asked draft={draft} /> : p.kind === 'failed' ? <Refused messages={p.messages} account={intent?.accountNumber} /> : <Stored intent={p.intent} />}
       {(p.kind === 'reviewed' || p.kind === 'reviewing') && p.note ? <Alert text={p.note} testID="ticket-note" /> : null}
       {p.kind === 'reviewed' || p.kind === 'sending' ? (

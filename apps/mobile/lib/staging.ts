@@ -8,6 +8,7 @@ import { firstDraft, isNobodys } from './startDraft'
 import { ticket, ui } from './state'
 import { createStore } from './store'
 import { closingAll, draftOf, stageLeg, typePrice, type TicketDraft, type TicketLeg } from './ticket'
+import type { Phase } from './ticketMachine'
 import type { Instrument } from '@tasty-desk/core/types'
 
 const underlying = (l: Pick<TicketLeg, 'instrument'>) => underlyingSymbol(l.instrument.symbol)
@@ -75,6 +76,19 @@ export const startOrder = (instrument: Instrument, side: 'buy' | 'sell', price?:
 
 /** The order in the ticket becomes the one that ends this position: the other way, for all of `held`. */
 export const stageClose = (instrument: Instrument, held: number) => stage((d) => closingAll(d, instrument, held), false)
+
+/** This order is for another underlying than the chart's. */
+const elsewhere = (d: TicketDraft, chart: Instrument) => d.legs.length > 0 && !sameUnderlying(d, chart)
+
+/** Whether a review leads to an order for the chart's symbol. One on its way to the market never does: it stays until its answer. */
+export const makesRoom = (p: Phase, d: TicketDraft, chart: Instrument) => ['reviewing', 'reviewed', 'failed'].includes(p.kind) && elsewhere(d, chart)
+
+/** What the head of a written order leads to: back to the one that waits behind it, unless the chart shows a symbol that neither is for. */
+export function leadsTo(d: TicketDraft, a: Aside | null, chart: Instrument): 'back' | 'new' | undefined {
+  const before = waiting(a, d)
+  if (before?.legs.length && !(elsewhere(d, chart) && elsewhere(before, chart))) return 'back'
+  return elsewhere(d, chart) ? 'new' : undefined
+}
 
 /** What the ticket starts with for the symbol on the chart, in place of an order for another one, which waits behind it. */
 export const startFollowed = () => stage(() => firstDraft(ui.get().symbol), true)

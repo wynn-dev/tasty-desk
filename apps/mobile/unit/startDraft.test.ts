@@ -8,7 +8,7 @@ import { closeTicket, openTicket, ticketOpen } from '../lib/nav'
 import { openTrade } from '../lib/orderEntry'
 import { editTicket, newTicket, review, ticketPhase } from '../lib/orders'
 import { quoteTick } from '../lib/quotes'
-import { aside, startFollowed, tapStrike, undoNewOrder, waiting } from '../lib/staging'
+import { aside, leadsTo, makesRoom, startFollowed, tapStrike, undoNewOrder, waiting } from '../lib/staging'
 import { startedDraft } from '../lib/startDraft'
 import { ticket, ui } from '../lib/state'
 import { draftOf } from '../lib/ticket'
@@ -16,11 +16,11 @@ import type { Phase } from '../lib/ticketMachine'
 import { saysInTicket, viewOf } from '../lib/ticketView'
 import { intentOf } from './intents'
 
-const at = vi.hoisted(() => ({ calls: [] as string[], quotes: {} as Record<string, { bid: number; ask: number }>, kept: {} as Record<string, unknown> }))
+const at = vi.hoisted(() => ({ calls: [] as string[], quotes: {} as Record<string, { bid: number; ask: number }>, kept: {} as Record<string, unknown>, answer: undefined as ((intent: unknown) => void) | undefined }))
 vi.mock('../lib/conn', () => ({
   call: async (method: string, p: { accountNumber?: string }) => {
     at.calls.push(`${method} ${p.accountNumber ?? ''}`)
-    return method === 'account.select' ? null : new Promise(() => {})
+    return method === 'account.select' ? null : new Promise((r) => (at.answer = r))
   },
   conn: { get: () => ({ status: { env: 'sim' } }), subscribe: () => () => {} },
   onServer: () => {},
@@ -38,6 +38,7 @@ vi.mock('../lib/lock', () => ({ lock: { get: () => ({ locked: false }), subscrib
 
 const NVDA: Instrument = { symbol: 'NVDA', instrumentType: 'Equity', streamerSymbol: 'NVDA', tickSize: 0.05 }
 const SPY: Instrument = { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY', tickSize: 0.01 }
+const QQQ: Instrument = { symbol: 'QQQ', instrumentType: 'Equity', streamerSymbol: 'QQQ', tickSize: 0.01 }
 const CALL: Instrument = { symbol: 'NVDA  270115C00200000', instrumentType: 'Equity Option', streamerSymbol: '.NVDA270115C200', multiplier: 100, tickSize: 0.05 }
 const tick = () => new Promise<void>((r) => setTimeout(r))
 const show = async (symbol: Instrument) => {
@@ -217,6 +218,95 @@ describe('what nobody wrote', () => {
     expect(waiting(aside.get(), ticket.get())).toBe(mine)
     undoNewOrder()
     expect(ticket.get()).toEqual(mine)
+  })
+})
+
+describe('an order for the symbol on the chart, from the review of another', () => {
+  const start = async (instrument: Instrument, quantity: number) => {
+    await show(instrument)
+    await open()
+    editTicket((d) => ({ ...d, quantity }))
+    return ticket.get()
+  }
+
+  it('has nothing of the reviewed one, which waits as it was and has to be reviewed again', async () => {
+    const mine = await start(NVDA, 7)
+    ticketPhase.set({ kind: 'reviewed', intent: intentOf(), label: 'Buy', reviewedAt: 1 } as never)
+    await close()
+    await show(SPY)
+    await open()
+    expect(ticketPhase.get().kind).toBe('reviewed')
+    expect(makesRoom(ticketPhase.get(), ticket.get(), SPY)).toBe(true)
+    startFollowed()
+    expect(ticket.get()).toMatchObject({ legs: [{ instrument: SPY, side: 'buy' }], quantity: 1, limit: 685.01 })
+    expect(ticket.get().bracket).toBeUndefined()
+    expect(ticketPhase.get().kind).toBe('editing')
+    editTicket((d) => ({ ...d, quantity: 3 }))
+    expect(leadsTo(ticket.get(), aside.get(), SPY)).toBe('back')
+    undoNewOrder()
+    expect(ticket.get()).toEqual(mine)
+    expect(ticketPhase.get().kind).toBe('editing')
+    // nothing was asked, signed or sent on the way
+    expect(at.calls.filter((c) => !c.startsWith('account.select'))).toEqual([])
+  })
+
+  it('is not touched by the answer to the review it left', async () => {
+    await start(NVDA, 7)
+    void review()
+    await tick()
+    expect(at.calls.some((c) => /preview|review/i.test(c))).toBe(true)
+    await show(SPY)
+    expect(makesRoom(ticketPhase.get(), ticket.get(), SPY)).toBe(true)
+    startFollowed()
+    const now = ticket.get()
+    at.answer!(intentOf())
+    await tick()
+    expect([ticketPhase.get().kind, ticket.get()]).toEqual(['editing', now])
+  })
+
+  it('is not there while the reviewed one is on its way, and would change nothing', async () => {
+    const mine = await start(NVDA, 7)
+    ticketPhase.set({ kind: 'sending', intent: intentOf(), label: 'Buy' } as never)
+    await show(SPY)
+    const p = ticketPhase.get()
+    expect(makesRoom(p, mine, SPY)).toBe(false)
+    startFollowed()
+    expect([ticket.get(), ticketPhase.get(), aside.get()]).toEqual([mine, p, null])
+  })
+
+  it('is not there once it went out: that one is told of, and never waits to be sent again', async () => {
+    const mine = await start(NVDA, 7)
+    ticketPhase.set(sent('unknown'))
+    await show(SPY)
+    expect(ticketPhase.get()).toMatchObject({ kind: 'sent', intent: { outcome: 'unknown' } })
+    expect(makesRoom(ticketPhase.get(), mine, SPY)).toBe(false)
+    startFollowed()
+    expect(aside.get()).toBeNull()
+  })
+
+  it('is not there where the chart shows what the order is for, its contract too', async () => {
+    const p = { kind: 'reviewed', intent: intentOf(), label: 'Buy' } as never
+    expect(makesRoom(p, draftOf([{ instrument: NVDA, side: 'buy', ratio: 1 }]), NVDA)).toBe(false)
+    expect(makesRoom(p, draftOf([{ instrument: CALL, side: 'buy', ratio: 1 }]), NVDA)).toBe(false)
+    expect(makesRoom(p, draftOf([{ instrument: CALL, side: 'buy', ratio: 1 }]), SPY)).toBe(true)
+  })
+
+  it('stands before the way back once the chart shows a third symbol, and every one that waits is still reached', async () => {
+    const first = await start(NVDA, 7)
+    await show(SPY)
+    startFollowed()
+    editTicket((d) => ({ ...d, quantity: 3 }))
+    const second = ticket.get()
+    await show(QQQ)
+    expect(leadsTo(second, aside.get(), QQQ)).toBe('new')
+    startFollowed()
+    expect(leadsTo(ticket.get(), aside.get(), QQQ)).toBe('back')
+    undoNewOrder()
+    expect(ticket.get()).toEqual(second)
+    for (const chart of [SPY, NVDA]) expect(leadsTo(ticket.get(), aside.get(), chart)).toBe('back')
+    undoNewOrder()
+    expect(ticket.get()).toEqual(first)
+    expect([leadsTo(first, aside.get(), NVDA), leadsTo(first, aside.get(), QQQ)]).toEqual([undefined, 'new'])
   })
 })
 

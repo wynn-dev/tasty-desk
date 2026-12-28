@@ -44,6 +44,63 @@ test(
   { targets: ['ios'] }
 )
 
+const keyboard = async (app: App) => (await app.native()).keyboardFrame !== null
+
+async function search(app: App) {
+  await until(app, exists(app, 'tab-search'), 'the tabs')
+  await app.getByTestId('tab-search').tap()
+}
+
+// A row can look right and take no touch: each of these is one short touch, and it has to count.
+// It could go dead when the keyboard came up after it, so every other time the keyboard is up.
+test(
+  'search: opens with the keyboard, later with the last results, where one tap on the field brings it up; the first touch on a result opens its chart',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'iphone', tab: 'chart', pair: s.pairLink() })
+    await search(app)
+    await until(app, () => keyboard(app), 'the keyboard on the first visit', 5000)
+    for (let i = 0; i < 12; i++) {
+      if (i) await search(app)
+      await until(app, exists(app, 'search-result-SPY'), 'SPY')
+      await app.clock.advance([200, 500, 800][i % 3]!)
+      // now and then iOS reopens it by itself
+      if (i % 2 && !(await keyboard(app))) {
+        await app.getByText('Symbol or company').tap()
+        await until(app, () => keyboard(app), `the keyboard after tap ${i + 1} on the field`, 2500)
+      }
+      const there = { locator: app.getByTestId('search-result-SPY'), x: 120, y: 26 }
+      await app.touch([
+        { phase: 'down', atMs: 0, point: there },
+        { phase: 'up', atMs: 60, point: there }
+      ])
+      await until(app, exists(app, 'page-chart'), `the chart after touch ${i + 1}`, 2500)
+    }
+  },
+  { targets: ['ios'] }
+)
+
+test(
+  'search: the last result can be scrolled out from under the keyboard',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'iphone', tab: 'chart', pair: s.pairLink() })
+    await search(app)
+    await until(app, () => keyboard(app), 'the keyboard', 5000)
+    await app.getByText('Symbol or company').fill('S')
+    await until(app, exists(app, 'search-result-SPY'), 'the first of nine')
+    await app.clock.advance(800)
+    const list = { locator: app.getByTestId('search-page'), x: 150 }
+    await app.swipe({ ...list, y: 330 }, { ...list, y: 60 }, { durationMs: 250 })
+    await app.clock.advance(1200)
+    expect(await keyboard(app)).toBe(true)
+    await until(app, exists(app, 'search-result-SPX'), 'the ninth')
+    await app.getByTestId('search-result-SPX').tap()
+    await until(app, exists(app, 'page-chart'), 'its chart')
+  },
+  { targets: ['ios'] }
+)
+
 test(
   'watchlist: drag a native handle across several rows and back, syncing each drop',
   async () => {

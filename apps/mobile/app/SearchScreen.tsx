@@ -15,10 +15,19 @@ export function SearchScreen() {
     toggleCancelButton(show: boolean): void
   } | null>(null)
   const focused = useIsFocused()
+  // The first visit opens the keyboard. Later ones show the last results whole, and a tap on the field opens it:
+  // iOS takes it away again when the app asks for it on the way back, though not each time.
+  const visited = useRef(false)
   useEffect(() => {
     if (!focused) return
-    const t = setTimeout(() => field.current?.focus(), 300)
-    return () => clearTimeout(t)
+    const first = visited.current ? undefined : setTimeout(() => {
+      visited.current = true
+      field.current?.focus()
+    }, 300)
+    return () => {
+      clearTimeout(first)
+      field.current?.blur()
+    }
   }, [focused])
   const [query, setQuery] = useState('')
   const [submit, setSubmit] = useState(0)
@@ -30,7 +39,6 @@ export function SearchScreen() {
           ref: field,
           placement: 'stacked',
           allowToolbarIntegration: false,
-          autoFocus: true,
           autoCapitalize: 'characters',
           hideWhenScrolling: false,
           obscureBackground: false,

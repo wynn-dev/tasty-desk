@@ -8,6 +8,7 @@ import { call, conn } from '../lib/conn'
 import { watchlists } from '../lib/data'
 import { dayChange, dayChangePct, dir, pct, px } from '../lib/format'
 import { haptic } from '../lib/haptics'
+import { useKeyboardHeight } from '../lib/keyboard'
 import { addSymbol, listsLocked } from '../lib/lists'
 import { useFresh, useQuote } from '../lib/quotes'
 import { recentSymbols } from '../lib/recentSymbols'
@@ -70,6 +71,8 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
   const seq = useRef(0)
   const rows = !online ? [] : q ? results ?? [] : recent
   const scale = useTextScale()
+  // the sheet makes this room itself (SheetBody)
+  const keys = useKeyboardHeight()
   useQuoteSubs(rows.map(r => r.streamerSymbol))
 
   useEffect(() => {
@@ -148,19 +151,11 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
     <div className="col grow" data-testid="search-page">
       {message ? <span className={error ? 'down' : 'muted'} style={{ padding: 18 }}>{message}</span> : null}
       {spinner ? <UI.Spinner size="regular" aria-label="Searching" /> : null}
-      {/* The native list's Slot has no height in a One sheet with the keyboard up. */}
-      {showAdd ? (
-        <iOS.List listStyle="plain" style={{ flex: 1 }} swiftStyle={{ scrollContentBackground: 'hidden' }}>
-          {hits.map(hit => (
-            <iOS.VStack key={hit.key} swiftStyle={{ listRowSeparator: { visibility: 'hidden', edges: 'all' }, listRowInsets: { edges: 'all', length: 0 } }}>
-              <iOS.Slot height={height}>{hit}</iOS.Slot>
-            </iOS.VStack>
-          ))}
-        </iOS.List>
-      ) : <div className="col grow scroll">
+      {/* No iOS.List: a row of ours in one takes no touch from when the keyboard comes up until something in the row changes. */}
+      <div className="col grow scroll" style={showAdd ? { '--end': `${keys}px` } : undefined}>
         {hits}
         <div className="sheetEnd" />
-      </div>}
+      </div>
     </div>
   )
 }

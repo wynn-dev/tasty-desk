@@ -6,7 +6,7 @@ import { selectSymbol } from '../lib/state'
 
 const mock = vi.hoisted(() => ({ call: vi.fn(), add: vi.fn(), left: () => {} }))
 vi.mock('react', async real => ({ ...(await real<object>()), ...(await import('./hooks')).hooks }))
-vi.mock('one/ios', () => ({ iOS: { List: 'list', Slot: 'slot' } }))
+vi.mock('one/ios', () => ({ iOS: {} }))
 vi.mock('one/ui', () => ({ Spinner: 'spinner' }))
 vi.mock('../app/SheetBody', () => ({}))
 vi.mock('../app/theme', () => ({}))
@@ -18,6 +18,7 @@ vi.mock('../lib/conn', () => ({
   onServer: (name: string, cb: () => void) => { if (name === 'left') mock.left = cb }
 }))
 vi.mock('../lib/lists', () => ({ listsLocked: () => null, addSymbol: mock.add }))
+vi.mock('../lib/keyboard', () => ({ useKeyboardHeight: () => 0 }))
 vi.mock('../lib/haptics', () => ({ haptic: { error() {}, success() {} } }))
 vi.mock('../lib/quotes', () => ({}))
 vi.mock('../lib/subs', () => ({ useQuoteSubs() {} }))

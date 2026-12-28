@@ -1,5 +1,6 @@
 /* The watchlists and search. */
 .searchRow {
+  flex: none;
   padding: 0 10px 0 18px;
   color: var(--text);
   background-color: var(--bg);
@@ -28,7 +29,6 @@
   font-weight: 500;
 }
 .sheetBody .searchRow {
-  flex: none;
   background-color: transparent;
 }
 .listTitle {

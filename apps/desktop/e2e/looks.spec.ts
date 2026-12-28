@@ -36,8 +36,8 @@ test('a look applies to every window at once, leaves a half-filled ticket and th
   const pop = await opened
   await expect(panel(pop, 'orders')).toBeAttached()
 
-  await page.getByRole('button', { name: 'Look', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Look' })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
   const watchlist = 'canvas[aria-label="Watchlist"]'
   for (const [name, back, light] of [
     ['Workstation', '0,0,0', false],
@@ -55,7 +55,7 @@ test('a look applies to every window at once, leaves a half-filled ticket and th
     await expect(qty).toHaveValue('37')
     await expect(price).toHaveValue('123.45')
   }
-  await dialog.getByRole('button', { name: 'Done' }).click()
+  await dialog.getByRole('button', { name: 'Close' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(ticket.getByRole('button', { name: 'Sell', exact: true })).toHaveClass(/\bon\b/)
 

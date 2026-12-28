@@ -138,7 +138,7 @@ test('D10: without trade permission the ticket reviews, and says why it cannot s
   await expect(ticket.locator('.note.warn')).toContainText('no trade permission')
 })
 
-test('without preview permission the ticket and Server say so, and how to allow it', async () => {
+test('without preview permission the ticket and Settings say so, and how to allow it', async () => {
   const page = await open({ permissions: 'read' })
   const ticket = panel(page, 'ticket')
   await pickSymbol(ticket, 'AAPL')
@@ -150,7 +150,7 @@ test('without preview permission the ticket and Server say so, and how to allow 
   await expect(ticket.locator('.review.bad')).toHaveCount(0)
   await page.locator('.statusbar .env').click()
   const deviceId = JSON.parse(a.server.cli(['devices', 'list', '--json']))[0].id
-  const dialog = page.locator('.server-dialog')
+  const dialog = page.locator('.settings')
   await expect(dialog).not.toContainText('can review orders')
   await expect(dialog).toContainText(`tdsrv devices grant ${deviceId} preview trade modify`)
   // one grant and the dialog follows, without pairing again

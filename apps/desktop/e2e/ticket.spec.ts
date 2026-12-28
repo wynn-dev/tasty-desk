@@ -13,13 +13,13 @@ test.afterEach(async () => {
   await a?.close()
 })
 
-/** Launch, connect, and close the Server dialog if it opened before the pairing link was used (slow machines). */
+/** Launch, connect, and close Settings if it opened before the pairing link was used (slow machines). */
 async function open(opts?: LaunchOptions): Promise<Page> {
   a = await launch(opts)
   const { page } = a
   await expectConnected(page)
-  const dialog = page.locator('.modal.server-dialog')
-  if (await dialog.count()) await dialog.getByRole('button', { name: /^(Close|Cancel)$/ }).click()
+  const dialog = page.locator('.modal.settings')
+  if (await dialog.count()) await dialog.getByRole('button', { name: 'Close' }).click()
   return page
 }
 

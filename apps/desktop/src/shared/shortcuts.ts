@@ -1,6 +1,6 @@
 import type { PanelKind } from './types'
 
-// Every shortcut there is, for Help > Keyboard Shortcuts. The menu takes its
+// Every shortcut there is, for Settings > Shortcuts. The menu takes its
 // own from here, so the two never differ. A key a panel handles by itself is
 // added to the list below by hand, together with the key.
 
@@ -26,6 +26,7 @@ export const MENU_KEYS = {
   redo: 'Shift+CmdOrCtrl+Z',
   lock: 'Shift+CmdOrCtrl+L',
   quantity: 'CmdOrCtrl+J',
+  settings: 'CmdOrCtrl+,',
   shortcuts: 'CmdOrCtrl+/'
 }
 
@@ -134,6 +135,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       ['⌃⌘F', 'Full screen'],
       ['⌘+  ⌘−', 'Larger, smaller'],
       ['⌘0', 'Actual size'],
+      [keyText(MENU_KEYS.settings), 'Settings'],
       [keyText(MENU_KEYS.lock), 'Lock Tasty Desk'],
       ['⌘H', 'Hide Tasty Desk'],
       ['⌘Q', 'Quit'],

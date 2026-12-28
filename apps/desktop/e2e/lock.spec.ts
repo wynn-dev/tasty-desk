@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { mkdirSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expectConnected, launch, panel, tryPlaceOrder, runApp, type Launched, type TestHooks } from './app'
@@ -9,6 +9,11 @@ let a: Launched
 test.afterEach(async () => a?.close())
 
 const hooks = <T>(a: Launched, fn: (t: TestHooks) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
+
+const openLock = async (page: Page) => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('tab', { name: 'Lock & Touch ID' }).click()
+}
 
 const order = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
 const submit = (a: Launched) => tryPlaceOrder(a.page, order)
@@ -49,7 +54,7 @@ test('locks at launch, hides the account, unlocks with Touch ID and asks again f
 
   // "Once per unlock": after unlocking, orders go without another prompt.
   // Weakening the protection takes a Touch ID of its own; declined, nothing changes.
-  await page.locator('.statusbar .env').click()
+  await openLock(page)
   const perOrder = page.locator('.modal select[name="lock-orders"]')
   await perOrder.selectOption('unlock')
   await expect(page.locator('.modal .error-box')).toContainText('Not changed')
@@ -83,7 +88,7 @@ test('locks at launch, hides the account, unlocks with Touch ID and asks again f
 
   // Settings persist; turning the lock off means no lock screen next launch.
   await hooks(a, (t) => (t.auth = 'allow'))
-  await page.locator('.statusbar .env').click()
+  await openLock(page)
   const enabled = page.locator('.modal input[name="lock-enabled"]')
   await enabled.click()
   await expect(enabled).not.toBeChecked()
@@ -104,7 +109,7 @@ test('a lock setting that cannot be saved is refused, not shown as on', async ()
   const enabled = () => a.page.locator('.modal input[name="lock-enabled"]')
   const open = async () => {
     await expectConnected(a.page)
-    await a.page.locator('.statusbar .env').click()
+    await openLock(a.page)
   }
   const inForce = () => a.page.evaluate(() => (window as any).tasty.init().then((i: any) => i.boot.lock.settings.enabled))
   await open()

@@ -118,6 +118,7 @@ export const SEND = {
   surfaceUnsub: 'an:surfaceUnsub',
   updateCheck: 'update:check',
   updateAuto: 'update:auto',
+  zoomStep: 'win:zoomStep',
   draft: 'win:draft'
 } as const
 
@@ -160,8 +161,7 @@ export const EVT = {
   alarm: 'server:alarm',
   metrics: 'an:metrics',
   surface: 'an:surface',
-  update: 'update:state',
-  showUpdate: 'win:showUpdate'
+  update: 'update:state'
 } as const
 
 /** A candle update; `stale` marks bars from the startup cache. */
@@ -302,6 +302,10 @@ export interface TastyApi {
   /** Look for a newer Tasty Desk now, app and server. `opened`: only to show it, so nothing is downloaded that is not by itself. */
   checkUpdate(opened?: boolean): void
   setAutoUpdate(on: boolean): void
+  /** how large everything is drawn, 1 as it comes; a window has its `resize` when it changes */
+  zoom(): number
+  /** one step larger or smaller, as in the View menu; 0: as it comes. All windows share it, and it is kept. */
+  stepZoom(by: -1 | 0 | 1): void
   /** Updates the server, then installs the app's version and opens it. The app does not restart while something would be cut off that is not in `accepted`: that comes back. */
   updateNow(accepted: RestartHold[], only?: UpdateHalf): Promise<RestartHold[]>
   /** Whether this window holds order input that was not sent. */
@@ -353,8 +357,6 @@ export interface TastyApi {
   on(evt: 'metrics', cb: (p: MarketMetrics) => void): () => void
   on(evt: 'surface', cb: (p: VolSurface) => void): () => void
   on(evt: 'update', cb: (p: Updates) => void): () => void
-  /** to one window: Check for Updates… was chosen */
-  on(evt: 'showUpdate', cb: () => void): () => void
 }
 
 export {

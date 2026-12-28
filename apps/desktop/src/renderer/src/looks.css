@@ -1,7 +1,7 @@
 /*
  * The looks beside Graphite: first the tokens each one changes (styles.css has the
  * full set), then the few things a value alone can't say. Those rules stop at an
- * element with a look of its own, so the previews in the Look dialog stay true.
+ * element with a look of its own, so the previews in Settings > Look stay true.
  */
 
 /* ---------------------------------------------------------------- Workstation */
@@ -495,7 +495,6 @@
     color: #ff8080;
   }
   .statusbar button.agents-btn,
-  .statusbar button.look-btn,
   .statusbar button.update-btn {
     padding: 0 7px;
   }
@@ -1014,10 +1013,6 @@
   .agent-audit {
     border-color: #1c1e20 #8b9096 #8b9096 #1c1e20;
   }
-  .lock-settings legend {
-    text-transform: none;
-    letter-spacing: 0;
-  }
   .lock-screen {
     background: #54585d;
   }
@@ -1306,8 +1301,7 @@
   .titlebar .kv > span,
   .qs-cell span,
   .form-grid label > span,
-  .form-grid .field > span,
-  .lock-settings legend {
+  .form-grid .field > span {
     letter-spacing: 0;
     font-size: 10px;
   }
@@ -1827,7 +1821,6 @@
   .qs-cell span,
   .form-grid label > span,
   .form-grid .field > span,
-  .lock-settings legend,
   button.row-action {
     text-transform: none;
     letter-spacing: 0;
@@ -1936,7 +1929,7 @@
 /* Wider type: with a result in the status bar its lesser parts give way sooner, so READ-ONLY and every button stay whole. */
 @scope (:is([data-look='workstation'], [data-look='terminal'])) to ([data-look]) {
   @media (max-width: 1200px) {
-    .statusbar:has(.order-results.some) :is(.look-btn, .update-btn, .conn-connected .conn-label, .conn-detail) {
+    .statusbar:has(.order-results.some) :is(.update-btn, .conn-connected .conn-label, .conn-detail) {
       display: none;
     }
   }

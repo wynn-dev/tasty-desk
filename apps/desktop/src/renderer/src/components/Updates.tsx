@@ -1,30 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useState, type MouseEvent, type ReactNode } from 'react'
 import { anyNewer, HOLD_WORDS, releasePage, SERVER_BY_HAND, serverNext, serverUnsure, serverWords, stuck, toUpdate, updateWords, type RestartHold, type UpdateHalf } from '@shared/update'
 import { tasty } from '../api'
-import { updateOpenBox, useLock, useUpdates } from '../store/app'
-import { place } from './Alerts'
-import { cleanError, Icon } from './common'
+import { openSettings } from '../settingsScreen'
+import { useUpdates } from '../store/app'
+import { cleanError } from './common'
 
 /** In the status bar, only while there is something newer: an app that can be installed or takes a hand, or a server. */
 export function UpdateButton() {
-  const open = updateOpenBox.use()
   const u = useUpdates()
   if (!u || !(anyNewer(u) || u.both || u.server?.busy)) return null
   return (
-    <button className="update-btn" data-updates aria-expanded={open} title={stuck(u) ? 'A newer version could not be installed' : 'A newer version is ready'} onClick={() => (open || tasty.checkUpdate(true), updateOpenBox.set(!open))}>
+    <button className="update-btn" title={stuck(u) ? 'A newer version could not be installed' : 'A newer version is ready'} onClick={() => (tasty.checkUpdate(true), openSettings('updates'))}>
       Update
     </button>
   )
-}
-
-/** What there is to update, opened from the status bar or with Check for Updates… */
-export function Updates() {
-  const open = updateOpenBox.use()
-  const locked = useLock()?.locked
-  useEffect(() => tasty.on('showUpdate', () => updateOpenBox.set(true)), [])
-  // locking closes it; what is to be said at the start waits for the unlock
-  useEffect(() => (locked ? undefined : () => updateOpenBox.set(false)), [locked])
-  return open && !locked ? <UpdateBox /> : null
 }
 
 /** One line: what runs, what comes, and how it stands. */
@@ -58,32 +47,14 @@ function Command({ text }: { text: string }) {
   )
 }
 
-function UpdateBox() {
+/** What there is to update: this app, and its server. */
+export function UpdateSection() {
   const u = useUpdates()
-  const box = useRef<HTMLDivElement>(null)
   /** what a restart would cut into, once it was asked for */
   const [holds, setHolds] = useState<RestartHold[]>([])
   /** what was pressed last: going on is with that */
   const [pressed, setPressed] = useState<UpdateHalf>()
   const [err, setErr] = useState<string | null>(null)
-  const close = () => updateOpenBox.set(false)
-
-  useLayoutEffect(() => {
-    const back = document.activeElement as HTMLElement | null
-    const el = box.current!
-    el.focus({ preventScroll: true })
-    return () => {
-      if (el.contains(document.activeElement) || document.activeElement === document.body) back?.focus({ preventScroll: true })
-    }
-  }, [])
-  useEffect(() => {
-    const away = (e: PointerEvent) => !box.current?.contains(e.target as Element) && !(e.target as Element).closest('[data-updates]') && close()
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && close()
-    window.addEventListener('pointerdown', away, true)
-    window.addEventListener('keydown', esc)
-    window.addEventListener('resize', close)
-    return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', esc), window.removeEventListener('resize', close))
-  }, [])
   if (!u) return null
 
   const { app, server } = u
@@ -113,13 +84,7 @@ function UpdateBox() {
   /** a press looks first, and that decides */
   const depends = alone || apart || (can.server ? app.step === 'checking' || (app.step === 'failed' && !stuck(u)) : unsure)
   return (
-    <div ref={box} className="alert-list update-box" role="dialog" aria-label="Updates" tabIndex={-1} style={place(document.querySelector('.update-btn'), 340)}>
-      <h2>
-        Updates
-        <button className="icon" aria-label="Close" onClick={close}>
-          <Icon name="close" />
-        </button>
-      </h2>
+    <>
       <Half name="Mac app" version={app.version} next={app.next}>
         <span className={app.step === 'failed' ? 'update-failed' : 'update-is'}>{is}</span> {next}
         {app.next && <WhatsNew version={app.next} />}
@@ -190,7 +155,7 @@ function UpdateBox() {
           </button>
         )}
       </div>
-    </div>
+    </>
   )
 }
 

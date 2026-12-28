@@ -139,7 +139,7 @@ function takeQuantity(ticket: Panel, tries = 20) {
 }
 
 /** Does what the menu asks. `add` puts a new panel of a kind on the desk. */
-export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'shortcuts' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
+export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'settings' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
   if (covered()) return
   if (c.do === 'closeTab') {
     const panel = api.activePanel ?? api.groups[0]?.activePanel

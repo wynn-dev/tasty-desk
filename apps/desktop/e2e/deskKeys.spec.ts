@@ -105,7 +105,7 @@ test('typing goes nowhere from another box, a dialog, a menu or a review', async
   const chart = box(page, 'chart')
   const ticket = panel(page, 'ticket')
 
-  await page.getByRole('button', { name: 'Look', exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.keyboard.type('nv')
   await expect(chart).toHaveValue('SPY')
   await page.keyboard.press('Escape')
@@ -683,7 +683,7 @@ test('Keyboard Shortcuts lists every shortcut of the menu, once each', async () 
   const { page } = a
   await expectConnected(page)
   await menu('Keyboard Shortcuts')
-  const dialog = page.getByRole('dialog', { name: 'Keyboard Shortcuts' })
+  const dialog = page.getByRole('tabpanel', { name: 'Shortcuts' })
   await expect(dialog).toBeVisible()
   const listed = await dialog.locator('dd').allTextContents()
   expect(listed).toEqual(SHORTCUTS.flatMap((g) => g.rows.map(([keys]) => keys)))

@@ -238,8 +238,8 @@ test('a right-click beside a dialog closes it and nothing more', async () => {
   await pickSymbol(ticket, 'AAPL')
   await ticket.locator('[data-quantity]').fill('37')
   const list = (await panel(page, 'watchlist').locator('.grid-canvas').boundingBox())!
-  await page.getByRole('button', { name: 'Look', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: 'Look' })).toBeVisible()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
   await page.mouse.click(list.x + 60, list.y + 40, { button: 'right' })
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.waitForTimeout(200)

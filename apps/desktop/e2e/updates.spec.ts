@@ -55,7 +55,7 @@ const open = async (opts: LaunchOptions = {}) => {
 /** Once it went: as the version it was to install. */
 const reopen = () => open({ server: a.server, home: a.home, env: { TASTY_DESK_TEST_VERSION: newest as string } })
 const item = () => a.page.locator('.statusbar').getByRole('button', { name: 'Update', exact: true })
-const box = () => a.page.getByRole('dialog', { name: 'Updates' })
+const box = () => a.page.getByRole('tabpanel', { name: 'Updates' })
 const choose = () => a.app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('update')!.click())
 const staged = () => a.app.evaluate(() => (globalThis as any).__tastyTest.staged as string[])
 /** The app went by itself; the profile stays. */
@@ -93,7 +93,7 @@ test('found by itself: one quiet item, its box, and a restart that keeps the des
   await expect.poll(() => a.app.windows().length).toBe(2)
   // in whichever window: nothing is said of a failed install
   expect((await a.page.evaluate(() => window.tasty.init())).boot.updates.app).toMatchObject({ version: '99.0.1', step: 'idle' })
-  for (const w of a.app.windows()) await expect(w.getByRole('dialog', { name: 'Updates' })).toHaveCount(0)
+  for (const w of a.app.windows()) await expect(w.getByRole('dialog')).toHaveCount(0)
 })
 
 test('a restart that did not bring the new version says so, once, with what to do', async () => {
@@ -648,7 +648,7 @@ test('why the server was not updated is still said when the item is opened again
   server.onPress(() => server.set({ state: 'downloading', requested: true }))
   await button('Update both').click()
   await expect.poll(() => server.asked).toContain('server.update')
-  await item().click()
+  await a.page.keyboard.press('Escape')
   await expect(box()).toHaveCount(0)
   server.set({ state: 'failed', requested: false, reason: 'The disk is too full.', fix: 'Free some space.' })
   await item().click()

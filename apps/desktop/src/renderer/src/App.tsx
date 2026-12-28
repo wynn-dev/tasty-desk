@@ -16,21 +16,19 @@ import { setDesk, type Desk } from './actions'
 import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
-import { AgentDialog } from './components/AgentDialog'
 import { Alerts } from './components/Alerts'
+import { useAskToPair } from './components/ConnectionSection'
 import { Icon, PanelId, PanelLink } from './components/common'
 import { ContextMenuHost, openNext, useMenuFallback, type BuildMenu } from './components/ContextMenu'
 import { LockScreen } from './components/LockScreen'
-import { LookDialog } from './components/LookDialog'
-import { ServerDialog } from './components/ServerDialog'
-import { ShortcutsDialog } from './components/ShortcutsDialog'
+import { Settings } from './components/Settings'
 import { StatusBar } from './components/StatusBar'
-import { Updates } from './components/Updates'
-import { bringForward, covered, deskKeys, kindOf, runCommand } from './deskKeys'
+import { bringForward, deskKeys, kindOf, runCommand } from './deskKeys'
 import { returnTo } from './dockLayout'
+import { openSettings, settingsScreen } from './settingsScreen'
 import { closeMoved, placeOf, watchClosed } from './panelPlace'
 import { Box } from './store/box'
-import { lockBox, pickLinked, showOrdersBox, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
+import { lockBox, pickLinked, showOrdersBox, useFreshness, useLinked, useLock, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { lastSetup } from './panels/chart/setup'
@@ -461,21 +459,17 @@ function markFirstContent() {
 export function App({ init }: { init: DesktopInit }) {
   const apiRef = useRef<DockviewApi | null>(null)
   const dockRef = useRef<HTMLDivElement>(null)
-  const status = useStatus()
   const lock = useLock()
   const fresh = useFreshness()
   const locked = !!lock?.locked
-  const [connectionDialog, setConnectionDialog] = useState<'initial' | 'prompt' | 'manual' | 'closed'>('initial')
-  const [showAgents, setShowAgents] = useState(false)
-  const [showLooks, setShowLooks] = useState(false)
-  const [showShortcuts, setShowShortcuts] = useState(false)
   const [newDesk, setNewDesk] = useState(false)
   useFirstSymbol(newDesk)
 
+  useAskToPair()
+  // the first thing to say after a start: an update that did not come
   useEffect(() => {
-    if (status?.server?.state === 'unpaired' && connectionDialog === 'initial') setConnectionDialog('prompt')
-    if (status?.server?.state === 'connected' && connectionDialog === 'prompt') setConnectionDialog('closed')
-  }, [status?.server?.state, connectionDialog])
+    if (init.boot.showUpdate) settingsScreen.set({ section: 'updates', asked: true })
+  }, [init])
 
   useEffect(
     () =>
@@ -483,7 +477,7 @@ export function App({ init }: { init: DesktopInit }) {
         const api = apiRef.current
         if (!api || lockBox.get()?.locked) return
         if (c.do === 'put') putPanel(api, c.panel.seed, c.panel.place)
-        else if (c.do === 'shortcuts') setShowShortcuts((on) => on || !covered())
+        else if (c.do === 'settings') openSettings(c.section)
         else void runCommand(api, c, (kind) => newPanel(api, kind))
       }),
     []
@@ -584,15 +578,9 @@ export function App({ init }: { init: DesktopInit }) {
             <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
           </div>
         </div>
-        <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} onOpenLook={() => setShowLooks(true)} perf={!!init.perfHud} />
+        <StatusBar perf={!!init.perfHud} />
         <Alerts />
-        <Updates />
-        {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (
-          <ServerDialog onPair={() => setConnectionDialog('manual')} onClose={() => setConnectionDialog('closed')} />
-        )}
-        {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
-        {showLooks && <LookDialog onClose={() => setShowLooks(false)} />}
-        {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
+        <Settings />
         <AgentApprovalPrompt />
       </div>
       <LockScreen />

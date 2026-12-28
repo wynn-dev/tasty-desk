@@ -111,6 +111,61 @@ test(
   { targets: ['ios'] }
 )
 
+// The sheets of a change and a cancel scroll as a whole. Where they no longer do, Send is out of reach, and an order cannot be cancelled.
+test(
+  'orders: on the folded Duo with the largest text a swipe reaches Send in the sheets of a change and a cancel',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'ticket', pair: s.pairLink() })
+    const sent = (operation: string) => until(app, async () => s.intents()[0].operation === operation && s.intents()[0].dispatch === 'acknowledged', `${operation} sent`)
+    const swipeUp = async (id: string) => {
+      const sheet = app.getByTestId(id)
+      await app.clock.advance(1000)
+      await app.swipe({ locator: sheet, x: 60, y: 330 }, { locator: sheet, x: 60, y: 90 }, { durationMs: 200 })
+      await app.swipe({ locator: sheet, x: 60, y: 330 }, { locator: sheet, x: 60, y: 90 }, { durationMs: 200 })
+    }
+    /** Open the order in the list, where what can be done to it stands. */
+    const openOrder = async (id: string) => {
+      await until(app, exists(app, `open-${id}`), 'the order')
+      if (!(await exists(app, `change-${id}`)())) await app.getByTestId(`open-${id}`).tap()
+      await until(app, exists(app, `change-${id}`), 'the order opened')
+      await app.clock.advance(800)
+    }
+    await place(app)
+    await sent('place')
+    await until(app, async () => (await app.getByTestId('ticket-sheet').count()) === 0, 'the ticket closed')
+    await app.clock.advance(1000)
+    await app.getByTestId('answer-open').tap()
+    const placed = String(s.intents()[0].orderId)
+    await openOrder(placed)
+    await app.getByTestId(`change-${placed}`).tap()
+    await until(app, exists(app, 'change-input'), 'change price sheet')
+    await type(app, 'change-input', '1.04')
+    await app.getByTestId('change-review').tap()
+    await until(app, exists(app, 'change-send'), 'reviewed change')
+    await refixture(app, { text: '2' })
+    await app.clock.advance(1000)
+    expect(await exists(app, 'change-send')()).toBe(false)
+    await swipeUp('change-price')
+    await until(app, exists(app, 'change-send'), 'Send of the change, in view')
+    await confirm(app, 'change-send')
+    await sent('replace')
+    await until(app, async () => (await app.getByTestId('change-price').count()) === 0, 'change sheet closed')
+
+    await refixture(app, { text: '1' })
+    const changed = String(s.intents()[0].orderId)
+    await openOrder(changed)
+    await app.getByTestId(`cancel-order-${changed}`).tap()
+    await until(app, exists(app, 'cancel-send'), 'reviewed cancel')
+    await refixture(app, { text: '2' })
+    await swipeUp('cancel-review')
+    await until(app, exists(app, 'cancel-send'), 'Send of the cancel, in view')
+    await confirm(app, 'cancel-send')
+    await sent('cancel')
+  },
+  { targets: ['ios'] }
+)
+
 // Folding swaps every screen: what the person confirms, and its answer, is not on one of them.
 test(
   'orders: a fold takes neither the sheet of a cancel nor the answer to an order',

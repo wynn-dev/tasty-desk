@@ -10,6 +10,7 @@ import { account } from '../lib/data'
 import { changePhase, editTicket, ticketPhase } from '../lib/orders'
 import { atPrice } from '../lib/pricing'
 import { ticket } from '../lib/state'
+import { remember } from '../lib/startDraft'
 import { tapStrike, undoNewOrder } from '../lib/staging'
 import { emptyDraft, validateDraft, withOrderType } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
@@ -26,6 +27,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST
 /** the fields asked to open, each as it was put there */
 const opened: Record<string, any>[] = []
 const reviewed = vi.hoisted(() => [] as number[])
+const kept = vi.hoisted(() => new Map<string, unknown>())
 const ready = vi.hoisted(() => ({ pairing: {}, state: 'ready', tradeKey: 'ready', device: { id: 'dev_1', permissions: ['read', 'preview', 'trade', 'modify'] }, status: { env: 'mock', api: 'connected', hasCredentials: true } }))
 
 vi.mock('one', () => ({
@@ -39,7 +41,7 @@ vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'di
 vi.mock('one/ios', () => ({ iOS: { Image: 'i' } }))
 vi.mock('../app/TicketRisk', () => ({ TicketRisk: () => null }))
 vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
-vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
+vi.mock('../lib/persist', () => ({ readJson: (k: string) => kept.get(k), writeJson: (k: string, v: unknown) => void kept.set(k, v), stored: (k: string) => k }))
 vi.mock('../lib/held', () => ({ useHeld: () => undefined, closeHeld() {} }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
 vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, isFresh: () => false, stats: {}, quoteTick: {}, freshTick: {} }))
@@ -104,6 +106,7 @@ const boxes = {
 beforeEach(() => {
   reviewed.length = 0
   opened.length = 0
+  kept.clear()
   for (const p of [ticketPhase, changePhase]) p.set({ kind: 'editing' })
   ticks.set(new Map([AAPL, EURO, BOND].map((t) => [t.symbol, t])))
 })
@@ -308,6 +311,33 @@ describe('a tap on a price that follows the market', () => {
     vi.advanceTimersByTime(1000)
     await offer(100.03)
     expect(box().props).toMatchObject({ value: '100.03', autoFocus: false })
+  })
+
+  // a field replaced as it asks for the keyboard leaves the sheet, and Review with it, under the keyboard
+  it('opens the field once, with the price the draft has, when both come in the same moment', async () => {
+    const finger = top()
+    await act(async () => {
+      ticket.set((d) => ({ ...d, limit: 100.01 }))
+      finger.props.onPointerDown()
+      finger.props.onClick()
+    })
+    expect(ticket.get()).toMatchObject({ limit: 100.01, offered: undefined })
+    expect(opened.map((p) => p.value)).toEqual(['100.01'])
+    expect(box().props).toMatchObject({ value: '100.01', autoFocus: false })
+  })
+
+  it('opens an exit once too, with the price it starts at already in it', async () => {
+    remember({ ...ticket.get(), bracket: { takeProfit: 90, stopLoss: 105 } })
+    for (const [id, exit, price] of [['ticket-tp', 'takeProfit', 90], ['ticket-sl', 'stopLoss', 105]] as const) {
+      opened.length = 0
+      const finger = byId('div', `${id}-tap`)
+      await act(async () => finger.props.onPointerDown())
+      expect(ticket.get().bracket?.[exit]).toBeUndefined()
+      await act(async () => finger.props.onClick())
+      expect(ticket.get().bracket?.[exit]).toBe(price)
+      expect(opened.map((p) => p.value)).toEqual([`${price}.00`])
+      expect(byId('input', id).props.autoFocus).toBe(false)
+    }
   })
 
   it('leaves the field to the finger while it is typed in', async () => {

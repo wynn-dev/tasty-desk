@@ -350,15 +350,21 @@ function PriceFieldBox({
   const table = useStore(ticks) // learnt by `useNetPrices`, beside every price box
   // a spread's price steps are those of its first leg
   const read = (t: string) => parsePrice(t, (p) => tickAt(d.legs[0].instrument, p, table))
-  useEffect(() => {
+  // in the same render, not after it: a field that is opened must not get its text late
+  const [last, setLast] = useState({ value, said })
+  if (!Object.is(last.value, value) || last.said !== said) {
+    setLast({ value, said })
     // "1." stays while it is typed: it reads as the draft's 1
     if (Number.isNaN(value) ? text !== said : !Object.is(read(text), value)) setText(said)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value, said])
+  }
   const exit = field === 'takeProfit' || field === 'stopLoss' ? field : undefined
   const gain = exit && gainAt(d, value)
   // from the first touch the prices are the person's: nothing moves under the finger or the caret
   const still = () => editTicket(standStill)
+  const open = () => {
+    // an exit that is added starts as far away as the last one was
+    if (exit && value === undefined) editTicket((x) => (x.bracket?.[exit] === undefined ? typeExit(x, exit, '', lastExit(x, exit)) : x))
+  }
   return (
     <Field label={label} tone={tone} wrong={wrong[field]} under={under ?? (gain === undefined ? undefined : pnl(gain, 0))} on={here || !exit}>
       <PriceBox
@@ -372,11 +378,11 @@ function PriceFieldBox({
           setHere(true)
           onTyping(field)
           still()
-          // an exit that is added starts as far away as the last one was
-          if (exit && value === undefined) editTicket((x) => (x.bracket?.[exit] === undefined ? typeExit(x, exit, '', lastExit(x, exit)) : x))
+          open()
         }}
         onBlur={() => setHere(false)}
         onTouch={still}
+        onOpen={open}
         onChange={(t) => {
           setText(t)
           const v = read(t)

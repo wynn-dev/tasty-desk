@@ -1,7 +1,7 @@
 // A box for a price: typed in, or set by a button beside it. It keeps the text
 // as typed, comma too: `parsePrice` has to see it.
 import type { One } from 'one'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 interface Props {
   value: string
@@ -16,6 +16,8 @@ interface Props {
   onBlur?: () => void
   /** the text can change by itself: called with the first touch, which has to stop it */
   onTouch?: () => void
+  /** as a tap opens the field: what has to be in it by then */
+  onOpen?: () => void
 }
 
 /** Until the field says that it has the keyboard, a tap on it counts for this long (ms). */
@@ -27,18 +29,26 @@ const ASKED = 1000
  * where all of it is drawn alike. It takes over the keyboard, if that was up.
  * A finger goes with the field it came down on: one whose text changes by itself
  * has something over it that stays, and that opens whichever field is there.
+ * It opens once, when its text has settled: replaced in the moment the keyboard is
+ * asked for, iOS tells of one without a height and leaves the sheet under it.
  */
-export function PriceBox({ value, onChange, label, testID, disabled, placeholder, className = 'input', style, onFocus, onBlur, onTouch }: Props) {
+export function PriceBox({ value, onChange, label, testID, disabled, placeholder, className = 'input', style, onFocus, onBlur, onTouch, onOpen }: Props) {
   const typed = useRef(value)
   const box = useRef(0)
   const field = useRef<HTMLInputElement | null>(null)
   const editing = useRef(false)
   const asked = useRef(-ASKED)
   const [on, setOn] = useState(false)
+  const [taps, setTaps] = useState(0)
   if (typed.current !== value) {
     typed.current = value
     box.current++
   }
+  useEffect(() => {
+    if (!taps) return
+    asked.current = performance.now()
+    field.current?.focus()
+  }, [taps])
   return (
     <>
       <input
@@ -78,8 +88,9 @@ export function PriceBox({ value, onChange, label, testID, disabled, placeholder
           onPointerDown={onTouch}
           onClick={() => {
             onTouch()
-            asked.current = performance.now()
-            field.current?.focus()
+            onOpen?.()
+            // after what these two wrote, which the store tells in a microtask
+            queueMicrotask(() => setTaps((n) => n + 1))
           }}
         />
       ) : null}

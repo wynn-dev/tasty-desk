@@ -52,29 +52,38 @@ async function search(app: App) {
 }
 
 // A row can look right and take no touch: each of these is one short touch, and it has to count.
-// It could go dead when the keyboard came up after it, so every other time the keyboard is up.
+// It could go dead when the keyboard came up after it, so some are touched before that and some after.
 test(
-  'search: opens with the keyboard, later with the last results, where one tap on the field brings it up; the first touch on a result opens its chart',
+  'search: the keyboard comes up each time it opens empty and stays away from results; the first touch on a result opens its chart',
   async () => {
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'iphone', tab: 'chart', pair: s.pairLink() })
-    await search(app)
-    await until(app, () => keyboard(app), 'the keyboard on the first visit', 5000)
-    for (let i = 0; i < 12; i++) {
-      if (i) await search(app)
-      await until(app, exists(app, 'search-result-SPY'), 'SPY')
-      await app.clock.advance([200, 500, 800][i % 3]!)
-      // now and then iOS reopens it by itself
-      if (i % 2 && !(await keyboard(app))) {
-        await app.getByText('Symbol or company').tap()
-        await until(app, () => keyboard(app), `the keyboard after tap ${i + 1} on the field`, 2500)
-      }
-      const there = { locator: app.getByTestId('search-result-SPY'), x: 120, y: 26 }
+    const spy = app.getByTestId('search-result-SPY')
+    const open = async (n: string) => {
+      const there = { locator: spy, x: 120, y: 26 }
       await app.touch([
         { phase: 'down', atMs: 0, point: there },
         { phase: 'up', atMs: 60, point: there }
       ])
-      await until(app, exists(app, 'page-chart'), `the chart after touch ${i + 1}`, 2500)
+      await until(app, exists(app, 'page-chart'), `the chart after touch ${n}`, 2500)
+    }
+    for (let i = 0; i < 8; i++) {
+      await search(app)
+      await until(app, exists(app, 'search-result-SPY'), 'SPY')
+      if (i % 2) await until(app, () => keyboard(app), `the keyboard on opening ${i + 1}`, 5000)
+      await open(`${i + 1}`)
+    }
+    await search(app)
+    await until(app, () => keyboard(app), 'the keyboard', 5000)
+    await app.getByText('Symbol or company').fill('SP')
+    await until(app, exists(app, 'search-result-SPX'), 'what SP finds')
+    await open('on a result')
+    for (let i = 0; i < 6; i++) {
+      await search(app)
+      await until(app, exists(app, 'search-result-SPX'), 'the results again')
+      await app.clock.advance([200, 500, 800][i % 3]!)
+      expect(await keyboard(app)).toBe(false)
+      await open(`${i + 1} on return`)
     }
   },
   { targets: ['ios'] }

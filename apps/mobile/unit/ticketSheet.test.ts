@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { sheetRoom } from '../lib/layout'
 import { figuresHeight, GAP, graphHeight, PLOT, riskIn } from '../lib/riskFit'
 import { BAR_MAX, barText } from '../lib/textScale'
-import { cutOff, EDGE, ticketHeights, ticketRoom } from '../lib/ticketSheet'
+import { aboveKeys, cutOff, EDGE, ticketHeights, ticketRoom } from '../lib/ticketSheet'
 import { DUO_POSES } from '../lib/testing'
 
 const { closed, iphone, iphoneSide } = DUO_POSES
@@ -34,6 +34,25 @@ describe('how tall the ticket is', () => {
     expect(cutOff(rows, 150)).toBe(0) // between two
     expect(cutOff(rows, 100)).toBe(0) // the price stays, cut or not
     expect(cutOff(rows, 140)).toBe(0) // also when only the higher one beside it is cut
+  })
+
+  it('shows only whole rows above the keyboard, the one that is typed in among them', () => {
+    // what is held, side and size, three prices, how long it stands, order types
+    const rows = [[6, 44], [60, 42], [112, 77], [112, 77], [112, 77], [198, 42], [254, 35], [300, 42], [352, 24], [376, 24]].map(([top, height]) => ({ top, height }))
+    const [size, price] = [rows[1], rows[3]]
+    expect(aboveKeys(rows, price, 248)).toEqual({ from: 0, cut: 0 }) // all that matters most
+    expect(aboveKeys(rows, price, 270)).toEqual({ from: 0, cut: 16 }) // the order types would be cut
+    expect(aboveKeys(rows, price, 150)).toEqual({ from: 54, cut: 6 }) // no room for what is held
+    expect(aboveKeys(rows, price, 100)).toEqual({ from: 106, cut: 8 })
+    expect(aboveKeys(rows, size, 104)).toEqual({ from: 0, cut: 0 }) // prices would be cut at 112 only
+    expect(aboveKeys(rows, price, 60)).toEqual({ from: 106, cut: 0 }) // its name and its price
+    for (let view = 90; view < 420; view++)
+      for (const f of [size, price]) {
+        const { from, cut } = aboveKeys(rows, f, view)
+        const [top, foot] = [from, from + view - cut]
+        expect(f.top >= top && f.top + f.height <= foot + 1, `the field at ${view}`).toBe(true)
+        for (const r of rows) expect(r.top + r.height <= top || r.top >= foot - 1 || (r.top >= top && r.top + r.height <= foot + 1), `row ${r.top} at ${view}`).toBe(true)
+      }
   })
 
   it('has one height where a second is as good as the same', () => {

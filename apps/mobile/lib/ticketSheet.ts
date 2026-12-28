@@ -57,5 +57,18 @@ export function cutOff(rows: readonly TicketRow[], view: number): number {
   return rows.some((r) => r.keep && r.top + r.height > line) ? 0 : Math.ceil(view - line)
 }
 
+/** The body's own room over its first row. A row further down that comes first has as much: the gap before it is wider. */
+const OVER = 6
+
+/** Above the keyboard: how far the rows are scrolled and what stays empty under them, so that each in the `view` is whole, and the one with the field among them. */
+export function aboveKeys(rows: readonly TicketRow[], field: Pick<TicketRow, 'top' | 'height'>, view: number): { from: number; cut: number } {
+  const foot = field.top + field.height
+  const tops = rows.map((r) => r.top).filter((t) => t <= field.top)
+  const from = Math.max(0, Math.min(field.top, ...tops.filter((t) => foot <= Math.max(0, t - OVER) + view)) - OVER)
+  // where not even the field has room for all of itself, its top is what shows: its name and what is typed
+  const here = rows.map((r) => ({ top: r.top - from, height: r.height, keep: r.top < foot && r.top + r.height > field.top }))
+  return { from, cut: cutOff(here, view) }
+}
+
 /** How much of the window's height the sheet covers where it opens; 0 while there is none. A chart keeps its prices above it. */
 export const ticketCovers = createStore(0)

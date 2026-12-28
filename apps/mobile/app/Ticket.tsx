@@ -27,7 +27,7 @@ import { useQuoteSubs, useTicks } from '../lib/subs'
 import { barText, useTextScale } from '../lib/textScale'
 import { plainWords, type TicketDraft } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
-import { cutOff, type TicketRow } from '../lib/ticketSheet'
+import { aboveKeys, cutOff, type TicketRow } from '../lib/ticketSheet'
 import { saysInTicket, viewOf } from '../lib/ticketView'
 import { EnvTag } from './bits'
 import { Glyph } from './Glyph'
@@ -80,12 +80,9 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
   // (a review has nothing to hold: its Send follows what it is about, down to the edge of the sheet)
   const held = view === 'form' ? !onNeeds || keys > 0 || !!tight : !onNeeds
   const [typing, setTyping] = useState<Typing>()
-  // and the field being typed in scrolls clear of them
-  const field = useRef<HTMLElement | null>(null)
-  const showField = () => field.current?.scrollIntoView({ block: 'center' })
-  useEffect(() => {
-    if (keys) requestAnimationFrame(showField)
-  }, [keys])
+  // and the field being typed in is in view above them, on a row that starts at the top
+  const field = useRef<Element | null>(null)
+  const [from, setFrom] = useState(0)
 
   // each face starts at its top, but for why an order did not go out: where that has no room above a Review held at the foot, it scrolls into view
   const body = useRef<HTMLDivElement | null>(null)
@@ -120,13 +117,26 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
     if (headH && partH && open) onNeeds?.(needs)
   }, [needs, headH, partH, open, onNeeds])
 
-  // no half row looks out over a Review that is held at the foot
+  // no half row looks out over a Review that is held at the foot, nor under the name while the keyboard is up
   const [cut, setCut] = useState(0)
   useLayoutEffect(() => {
     const b = body.current
-    const now = b && held && !keys ? cutOff(rowsOf(b), b.getBoundingClientRect().height + cut) : 0
-    if (Math.abs(now - cut) > 1) setCut(now)
+    const rows = b && held ? rowsOf(b) : []
+    const view = (b?.getBoundingClientRect().height ?? 0) + cut
+    const at = keys && b && field.current ? rowIn(b, field.current) : undefined
+    const now = at?.height ? aboveKeys(rows, at, view) : { from: 0, cut: keys ? 0 : cutOff(rows, view) }
+    if (Math.abs(now.cut - cut) > 1) setCut(now.cut)
+    if (Math.abs(now.from - from) > 1) setFrom(now.from)
   })
+  const scrollThere = () => {
+    if (keys && field.current) body.current?.scrollTo({ top: from })
+  }
+  // for a moment after a field gets the keyboard iOS moves it by itself, to where it stood before: until then it is put back, and from there on the scroll is the person's
+  const settles = useRef(0)
+  const onScroll = () => {
+    if (Date.now() < settles.current && Math.abs((body.current?.scrollTop ?? from) - from) > 1) scrollThere()
+  }
+  useEffect(() => void requestAnimationFrame(scrollThere), [keys, typing, from, cut])
 
   // what follows the fields goes on under the home indicator; what is held ends above it
   const end = <div style={{ height: covered, flex: 'none' }} />
@@ -148,9 +158,11 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
         ref={body}
         className="tkBody scroll"
         data-testid="ticket-scroll"
+        onPointerDown={() => void (settles.current = 0)}
+        onScroll={onScroll}
         onFocus={(e) => {
-          field.current = e.target as HTMLElement
-          if (keys) showField()
+          settles.current = Date.now() + 1000
+          field.current = (e.target as HTMLElement).closest('.tkField, .tkSize')
         }}
       >
         {view === 'form' ? (
@@ -169,16 +181,19 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
   )
 }
 
+const inside = (e: Element) => Array.from((e.children as Iterable<Element> | undefined) ?? []).filter((c) => c.tagName !== '#TEXT')
+
+/** Where this stands in the form, however far that is scrolled. */
+function rowIn(body: HTMLElement, e: Element): TicketRow {
+  const { top, height } = e.getBoundingClientRect()
+  return { top: top - (inside(body)[0]?.getBoundingClientRect().top ?? 0), height }
+}
+
 /** The lines of the form: those of a block of several each for itself. */
 function rowsOf(body: HTMLElement): TicketRow[] {
-  const inside = (e: Element) => Array.from((e.children as Iterable<Element> | undefined) ?? []).filter((c) => c.tagName !== '#TEXT')
   const has = (e: Element, name: string) => String(e.className ?? '').split(' ').includes(name)
   const parts = inside(body)
-  const from = parts[0]?.getBoundingClientRect().top ?? 0
-  const at = (e: Element, keep?: boolean): TicketRow => {
-    const { top, height } = e.getBoundingClientRect()
-    return { top: top - from, height, keep }
-  }
+  const at = (e: Element, keep?: boolean): TicketRow => ({ ...rowIn(body, e), keep })
   return parts.flatMap(inside).flatMap((e) => (has(e, 'tkFields') ? inside(e).map((c, i) => at(c, !i)) : has(e, 'tkRows') ? inside(e).map((c) => at(c, has(e, 'tkWhyNot'))) : [at(e)]))
 }
 

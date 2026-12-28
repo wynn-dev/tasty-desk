@@ -44,6 +44,7 @@ describe('what it is for', () => {
 
 describe('refused, for as long as it is true', () => {
   it.each<[string, Partial<CloseFacts>, string]>([
+    ['server without the Close check', { alone: false }, 'Update the server to use Close here.'],
     ['another server', { serverId: 's2' }, SAY.other],
     ['another environment', { env: 'mock' }, SAY.other],
     ['another account on the screen', { account: { ...snap([held()]), accountNumber: 'SIM0002' } }, SAY.other],

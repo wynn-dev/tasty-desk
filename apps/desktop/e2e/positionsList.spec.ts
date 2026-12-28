@@ -598,7 +598,8 @@ test('Positions: a menu is about its own row while the list sorts, a folded unde
   const before = await intents()
 
   // the pointer is on the menu, not in the list: the rows still wait for it
-  await row('MSFT').click({ button: 'right', position: { x: 30, y: 8 } })
+  // The symbol stays pinned even when Playwright scrolls a wide row into view.
+  await row('MSFT').locator('td.sym').click({ button: 'right' })
   await expect(title).toHaveText('MSFT')
   const was = await names()
   await away()

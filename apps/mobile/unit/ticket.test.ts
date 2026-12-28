@@ -86,22 +86,22 @@ describe('ticket', () => {
       ['SPY   261218C00605000', 2, 'Sell to Open']
     ])
     expect(strategyOf(d.legs)?.name).toBe('VERTICAL')
-    expect(describeOrder(d, 'production', flat)).toBe('BUY 2 SPY 12/18/26 600/605C VERTICAL · LMT 1.25 DB · DAY · LIVE')
+    expect(describeOrder(d, 'production', flat)).toBe('BUY TO OPEN 2 SPY 12/18/26 600/605C VERTICAL · LMT 1.25 DB · DAY · LIVE')
   })
 
   it('names a strategy only when its legs prove it', () => {
     const o = (sym: string, x: string, side: 'buy' | 'sell', ratio = 1): TicketLeg => ({ instrument: opt(`${sym.padEnd(6)}${x.slice(0, 7)}${String(Number(x.slice(7)) * 1000).padStart(8, '0')}`), side, ratio })
     const words = (...legs: TicketLeg[]) => describeOrder({ ...emptyDraft(), legs, limit: 1, priceEffect: 'Debit' }, 'mock', flat).replace(' · LMT 1.00 DB · DAY · SIM', '')
 
-    expect(words(o('SPY', '261218C600', 'buy'), o('SPY', '261218C605', 'sell'))).toBe('BUY 1 SPY 12/18/26 600/605C VERTICAL')
-    expect(words(o('SPY', '261218P595', 'buy'), o('SPY', '261218P600', 'sell'))).toBe('SELL 1 SPY 12/18/26 595/600P VERTICAL')
-    expect(words(o('SPY', '261218C600', 'buy'), o('SPY', '261218P600', 'buy'))).toBe('BUY 1 SPY 12/18/26 600CP STRADDLE')
-    expect(words(o('SPY', '261218C605', 'sell'), o('SPY', '261218P595', 'sell'))).toBe('SELL 1 SPY 12/18/26 595/605CP STRANGLE')
-    expect(words(o('SPY', '261218C600', 'sell'), o('SPY', '270115C600', 'buy'))).toBe('BUY 1 SPY 12/18/26-01/15/27 600C CALENDAR')
-    expect(words(o('SPY', '261218C600', 'buy'), o('SPY', '261218C605', 'sell', 2), o('SPY', '261218C610', 'buy'))).toBe('BUY 1 SPY 12/18/26 600/605/610C BUTTERFLY')
+    expect(words(o('SPY', '261218C600', 'buy'), o('SPY', '261218C605', 'sell'))).toBe('BUY TO OPEN 1 SPY 12/18/26 600/605C VERTICAL')
+    expect(words(o('SPY', '261218P595', 'buy'), o('SPY', '261218P600', 'sell'))).toBe('SELL TO OPEN 1 SPY 12/18/26 595/600P VERTICAL')
+    expect(words(o('SPY', '261218C600', 'buy'), o('SPY', '261218P600', 'buy'))).toBe('BUY TO OPEN 1 SPY 12/18/26 600CP STRADDLE')
+    expect(words(o('SPY', '261218C605', 'sell'), o('SPY', '261218P595', 'sell'))).toBe('SELL TO OPEN 1 SPY 12/18/26 595/605CP STRANGLE')
+    expect(words(o('SPY', '261218C600', 'sell'), o('SPY', '270115C600', 'buy'))).toBe('BUY TO OPEN 1 SPY 12/18/26-01/15/27 600C CALENDAR')
+    expect(words(o('SPY', '261218C600', 'buy'), o('SPY', '261218C605', 'sell', 2), o('SPY', '261218C610', 'buy'))).toBe('BUY TO OPEN 1 SPY 12/18/26 600/605/610C BUTTERFLY')
     const condor = [o('SPY', '261218P590', 'sell'), o('SPY', '261218P585', 'buy'), o('SPY', '261218C600', 'sell'), o('SPY', '261218C605', 'buy')]
-    expect(words(...condor)).toBe('SELL 1 SPY 12/18/26 585/590/600/605PC IRON CONDOR')
-    expect(words(condor[1], o('SPY', '261218P600', 'sell'), condor[2], condor[3])).toBe('SELL 1 SPY 12/18/26 585/600/605PC IRON FLY')
+    expect(words(...condor)).toBe('SELL TO OPEN 1 SPY 12/18/26 585/590/600/605PC IRON CONDOR')
+    expect(words(condor[1], o('SPY', '261218P600', 'sell'), condor[2], condor[3])).toBe('SELL TO OPEN 1 SPY 12/18/26 585/600/605PC IRON FLY')
 
     // anything else lists every leg
     const listed = (...legs: TicketLeg[]) => {
@@ -109,10 +109,10 @@ describe('ticket', () => {
       return words(...legs)
     }
     // three calls bought are no butterfly, nor is one with uneven wings
-    expect(listed(o('SPY', '261218C660', 'buy'), o('SPY', '261218C665', 'buy'), o('SPY', '261218C670', 'buy'))).toBe('BUY 1 SPY 12/18/26 660C / BUY 1 SPY 12/18/26 665C / BUY 1 SPY 12/18/26 670C')
+    expect(listed(o('SPY', '261218C660', 'buy'), o('SPY', '261218C665', 'buy'), o('SPY', '261218C670', 'buy'))).toBe('BUY TO OPEN 1 SPY 12/18/26 660C / BUY TO OPEN 1 SPY 12/18/26 665C / BUY TO OPEN 1 SPY 12/18/26 670C')
     listed(o('SPY', '261218C600', 'buy'), o('SPY', '261218C605', 'sell', 2), o('SPY', '261218C620', 'buy'))
     // another underlying
-    expect(listed(o('SPY', '261218C685', 'buy'), o('AAPL', '261218C277.5', 'sell'))).toBe('BUY 1 SPY 12/18/26 685C / SELL 1 AAPL 12/18/26 277.5C')
+    expect(listed(o('SPY', '261218C685', 'buy'), o('AAPL', '261218C277.5', 'sell'))).toBe('BUY TO OPEN 1 SPY 12/18/26 685C / SELL TO OPEN 1 AAPL 12/18/26 277.5C')
     listed(condor[0], condor[1], condor[2], o('QQQ', '261218C605', 'buy'))
     listed(o('SPY', '261218C600', 'sell'), o('QQQ', '270115C600', 'buy'))
     // sides and ratios
@@ -130,7 +130,7 @@ describe('ticket', () => {
     const d: TicketDraft = { ...stageLeg(stageLeg(emptyDraft(), C600, 'sell', false), C605, 'buy', true), limit: 1, priceEffect: 'Credit' }
     const held = (...long: string[]) => (s: string) => (s === C605.symbol ? -1 : long.includes(s) ? 1 : 0)
     expect(describeOrder(d, 'mock', held(C600.symbol))).toBe('SELL TO CLOSE 1 SPY 12/18/26 600/605C VERTICAL · LMT 1.00 CR · DAY · SIM')
-    expect(describeOrder(d, 'mock', held())).toBe('SELL 1 SPY 12/18/26 600C / BUY TO CLOSE 1 SPY 12/18/26 605C · LMT 1.00 CR · DAY · SIM')
+    expect(describeOrder(d, 'mock', held())).toBe('SELL TO OPEN 1 SPY 12/18/26 600C / BUY TO CLOSE 1 SPY 12/18/26 605C · LMT 1.00 CR · DAY · SIM')
   })
 
   it('keeps no price, exit or order type when the legs change', () => {
@@ -217,7 +217,7 @@ describe('ticket', () => {
       limit: 0.4,
       priceEffect: 'Credit'
     }
-    expect(describeOrder(d, 'mock', flat)).toBe('BUY 3 SPY 12/18/26 600C / SELL 6 SPY 12/18/26 605C · LMT 0.40 CR · DAY · SIM')
+    expect(describeOrder(d, 'mock', flat)).toBe('BUY TO OPEN 3 SPY 12/18/26 600C / SELL TO OPEN 6 SPY 12/18/26 605C · LMT 0.40 CR · DAY · SIM')
   })
 
   it('takes a leg off with its ratio, price and bracket', () => {
@@ -259,10 +259,10 @@ describe('a stored order in words', () => {
     ['stop limit', { ...buy, orderType: 'Stop Limit', stop: 105, limit: 105.5 }, 'BUY 1 AAPL · STP LMT 105.00/105.50 · DAY · SIM'],
     ['extended hours', { ...buy, tif: 'GTC Ext' }, 'BUY 1 AAPL · LMT 100.00 · GTC EXT · SIM'],
     ['good till a date', { ...buy, tif: 'GTD', gtdDate: '2027-01-15' }, 'BUY 1 AAPL · LMT 100.00 · GTD 2027-01-15 · SIM'],
-    ['option', draftWith(C600, { limit: 5 }), 'BUY 1 SPY 12/18/26 600C · LMT 5.00 · DAY · SIM'],
-    ['option of a later year', draftWith(opt('SPY   281215C00600000'), { limit: 5 }), 'BUY 1 SPY 12/15/28 600C · LMT 5.00 · DAY · SIM'],
-    ['spread', { ...vertical, quantity: 2, limit: 1.25 }, 'BUY 2 SPY 12/18/26 600/605C VERTICAL · LMT 1.25 DB · DAY · SIM'],
-    ['roll', { ...roll, limit: 1, priceEffect: 'Credit' }, 'SELL TO CLOSE 1 SPY 12/18/26 600C / BUY 1 SPY 12/18/26 605C · LMT 1.00 CR · DAY · SIM', longC600],
+    ['option', draftWith(C600, { limit: 5 }), 'BUY TO OPEN 1 SPY 12/18/26 600C · LMT 5.00 · DAY · SIM'],
+    ['option of a later year', draftWith(opt('SPY   281215C00600000'), { limit: 5 }), 'BUY TO OPEN 1 SPY 12/15/28 600C · LMT 5.00 · DAY · SIM'],
+    ['spread', { ...vertical, quantity: 2, limit: 1.25 }, 'BUY TO OPEN 2 SPY 12/18/26 600/605C VERTICAL · LMT 1.25 DB · DAY · SIM'],
+    ['roll', { ...roll, limit: 1, priceEffect: 'Credit' }, 'SELL TO CLOSE 1 SPY 12/18/26 600C / BUY TO OPEN 1 SPY 12/18/26 605C · LMT 1.00 CR · DAY · SIM', longC600],
     ['day entry with two exits', { ...buy, bracket: exits }, 'BUY 1 AAPL · LMT 100.00 · DAY · TP 110.00 GTC / SL 95.00 GTC · SIM'],
     ['extended-hours entry with two exits', { ...buy, tif: 'Ext', bracket: exits }, 'BUY 1 AAPL · LMT 100.00 · EXT · TP 110.00 GTC / SL 95.00 GTC · SIM'],
     ['dated entry with two exits', { ...buy, tif: 'GTD', gtdDate: '2027-01-15', bracket: exits }, 'BUY 1 AAPL · LMT 100.00 · GTD 2027-01-15 · TP 110.00 GTC / SL 95.00 GTC · SIM'],

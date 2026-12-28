@@ -56,6 +56,16 @@ describe('a reviewed order, laid out', () => {
     expect(reviewWords(placed({ ...shares('Buy to Open'), ...x } as OrderRequest))?.terms).toBe(terms)
   })
 
+  it.each([
+    ['Buy to Open', 'Buy to open'],
+    ['Sell to Open', 'Sell to open'],
+    ['Buy to Close', 'Buy to close'],
+    ['Sell to Close', 'Sell to close']
+  ] as const)('uses the stored option action %s', (action, words) => {
+    const option = { ...shares(action), legs: [{ instrumentType: 'Equity Option' as const, symbol: 'NVDA  270115C00190000', quantity: 2, action }] }
+    expect(reviewWords(placed(option))?.title).toBe(`${words} 2 NVDA 01/15/27 190C`)
+  })
+
   it('keeps what else the server says of the position, with contracts by name', () => {
     expect(reviewWords(placed(shares('Buy to Open'), ['Adds 100 to long 2 NVDA']))?.notes).toEqual(['Adds 100 to long 2 NVDA'])
     const option = { ...shares('Sell to Open', 1), legs: [{ instrumentType: 'Equity Option' as const, symbol: 'NVDA  270115C00190000', quantity: 1, action: 'Sell to Open' as const }] }
@@ -66,7 +76,7 @@ describe('a reviewed order, laid out', () => {
   it('names a spread and every leg of it, and says credit or debit', () => {
     const leg = (strike: string, action: 'Buy to Open' | 'Sell to Open') => ({ instrumentType: 'Equity Option' as const, symbol: `NVDA  270115C00${strike}000`, quantity: 2, action })
     const r = reviewWords(placed({ ...shares('Buy to Open'), price: 1.25, priceEffect: 'Debit', legs: [leg('190', 'Buy to Open'), leg('200', 'Sell to Open')] }))
-    expect(r).toMatchObject({ title: 'Buy 2 NVDA call spread', terms: 'Limit 1.25 debit, good for the day' })
+    expect(r).toMatchObject({ title: 'Buy to open 2 NVDA call spread', terms: 'Limit 1.25 debit, good for the day' })
     expect(r?.rows).toEqual([
       { label: 'Buy to open 2', value: 'NVDA 01/15/27 190C' },
       { label: 'Sell to open 2', value: 'NVDA 01/15/27 200C' }

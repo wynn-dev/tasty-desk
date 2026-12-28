@@ -2,7 +2,7 @@
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
 import { asSent, bracketAsSent, closingAction, isBuy, orderTerms } from './orders'
 import { executedLeg, isDone, namedLeg, unconfirmedText, wholeOrder } from './orderStatus'
-import { nameOf, parseOcc } from './symbols'
+import { isOption, nameOf, parseOcc } from './symbols'
 import type { BracketRequest, ConnectionStatus, Env, InstrumentType, LegAction, Order, OrderIntent, OrderLeg, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
 export function orderListNotice(status: Pick<ConnectionStatus, 'staleOrders'> | null | undefined, account?: string): string | undefined {
@@ -94,7 +94,7 @@ const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
 /** Units of an order: the greatest common divisor of its leg quantities. */
 export const unitsOf = (quantities: number[]) => (quantities.every((q) => Number.isInteger(q) && q > 0) ? quantities.reduce(gcd) : 1)
 
-const verb = (a: LegAction) => `${isBuy(a) ? 'BUY' : 'SELL'}${/to Close/.test(a) ? ' TO CLOSE' : ''}`
+export const opensOption = (l: OrderLeg) => !!l.instrumentType && isOption(l.instrumentType) && (l.action === 'Buy to Open' || l.action === 'Sell to Open')
 
 const uniq = (xs: string[]) => [...new Set(xs)]
 
@@ -116,12 +116,17 @@ export function spreadOf(legs: readonly OrderLeg[]): { side: 'buy' | 'sell'; clo
   return { side: strategy.side, closing: closing > 0, units, contract: `${ps[0].root} ${exps} ${strikes}${types}`, strategy: strategy.name }
 }
 
-function legsWords(o: Terms): string {
+function legsWords(o: Terms, showOptionOpen = false): string {
+  const verb = (l: OrderLeg) => {
+    if (!l.action) return '?'
+    if (showOptionOpen && opensOption(l)) return l.action.toUpperCase()
+    return `${isBuy(l.action) ? 'BUY' : 'SELL'}${/to Close/.test(l.action) ? ' TO CLOSE' : ''}`
+  }
   if (!o.legs.length) return '(legs unknown)'
-  if (!o.legs.every(namedLeg)) return o.legs.map((l) => `${l.action ? verb(l.action) : '?'} ${l.quantity || '?'} ${contractOf(l)}`).join(' / ')
+  if (!o.legs.every(namedLeg)) return o.legs.map((l) => `${verb(l)} ${l.quantity || '?'} ${contractOf(l)}`).join(' / ')
   const s = spreadOf(o.legs)
-  if (!s) return o.legs.map((l) => `${verb(l.action)} ${l.quantity} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
-  return `${s.side === 'buy' ? 'BUY' : 'SELL'}${s.closing ? ' TO CLOSE' : ''} ${s.units} ${s.contract} ${s.strategy}`
+  if (!s) return o.legs.map((l) => `${verb(l)} ${l.quantity} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
+  return `${s.side === 'buy' ? 'BUY' : 'SELL'}${s.closing ? ' TO CLOSE' : showOptionOpen && o.legs.every(opensOption) ? ' TO OPEN' : ''} ${s.units} ${s.contract} ${s.strategy}`
 }
 
 type Priced = Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger'>
@@ -193,10 +198,10 @@ export const priceWords = (o: Priced, net: boolean) => `${typeLabel(o.orderType)
 export const tifWords = (o: { timeInForce?: string; gtcDate?: string }) => (o.timeInForce === 'GTD' ? `GTD ${o.gtcDate ?? '?'}` : tifLabel(o.timeInForce))
 
 /** One exit of a bracket, with its own price and time in force. TP and SL mean "close what the entry opens"; an exit that does anything else names its legs. */
-function exitWords(x: OrderRequest, entry: OrderRequest): string {
+function exitWords(x: OrderRequest, entry: OrderRequest, showOptionOpen = false): string {
   const closes = JSON.stringify(x.legs) === JSON.stringify(entry.legs.map((l) => ({ ...l, action: closingAction(l.action) })))
   const name = closes && (x.orderType === 'Limit' ? 'TP' : x.orderType === 'Stop' && 'SL')
-  return name ? `${name} ${pricesOf(x, false)} ${tifWords(x)}` : `${legsWords(x)} ${priceWords(x, x.legs.length > 1)} ${tifWords(x)}`
+  return name ? `${name} ${pricesOf(x, false)} ${tifWords(x)}` : `${legsWords(x, showOptionOpen)} ${priceWords(x, x.legs.length > 1)} ${tifWords(x)}`
 }
 
 /**
@@ -206,18 +211,18 @@ function exitWords(x: OrderRequest, entry: OrderRequest): string {
  * "BUY 1 AAPL · LMT 277.95 · DAY · TP 300.00 GTC / SL 260.00 GTC · LIVE"
  * "SELL 2 SPY 12/19/26 590/600P VERTICAL · LMT 1.25 CR · GTC · SIM"
  */
-function inWords(o: Terms, env: ShownEnv, exits: string[] = []): string {
-  return [legsWords(o), priceWords(o, o.legs.length > 1), tifWords(o), ...(exits.length ? [exits.join(' / ')] : []), envLabel(env)].join(' · ')
+function inWords(o: Terms, env: ShownEnv, exits: string[] = [], showOptionOpen = false): string {
+  return [legsWords(o, showOptionOpen), priceWords(o, o.legs.length > 1), tifWords(o), ...(exits.length ? [exits.join(' / ')] : []), envLabel(env)].join(' · ')
 }
 
 /** An order or bracket that is still being edited, in words: with the values the server would send, not as typed. */
-export function describeRequest(draft: OrderRequest | BracketRequest, env: ShownEnv): string {
-  if (!('entry' in draft)) return inWords(asSent(draft), env)
+export function describeRequest(draft: OrderRequest | BracketRequest, env: ShownEnv, showOptionOpen = false): string {
+  if (!('entry' in draft)) return inWords(asSent(draft), env, [], showOptionOpen)
   const r = bracketAsSent(draft)
   const exits = [{ name: 'TP', price: r.takeProfit }, { name: 'SL', price: r.stopLoss }]
   const set = exits.filter((x) => x.price !== undefined)
   // a bracket without any exit price is refused: say what is missing, never show a plain order
-  return inWords(r.entry, env, (set.length ? set : exits).map((x) => `${x.name} ${px(x.price)} ${tifWords({ timeInForce: r.exitTif })}`))
+  return inWords(r.entry, env, (set.length ? set : exits).map((x) => `${x.name} ${px(x.price)} ${tifWords({ timeInForce: r.exitTif })}`), showOptionOpen)
 }
 
 type Json = Record<string, unknown>
@@ -248,9 +253,9 @@ export function partsOf(i: OrderIntent): { order: OrderRequest; exits?: OrderReq
 }
 
 /** A stored order in words, read from the exact request the server will send (never from the draft). */
-export function describeIntent(i: OrderIntent): string {
+export function describeIntent(i: OrderIntent, showOptionOpen = false): string {
   const { order, exits } = partsOf(i)
-  return inWords(order, i.env, exits?.map((x) => exitWords(x, order)))
+  return inWords(order, i.env, exits?.map((x) => exitWords(x, order, showOptionOpen)), showOptionOpen)
 }
 
 /** What a change can move: an order's record has it, and the request of a change (which names no legs). */
@@ -275,13 +280,13 @@ export function changedTerms(i: OrderIntent, report?: Order): Terms | undefined 
 }
 
 /** A sent order in the same words, on the terms it has `now`, after a change of it. */
-export function describeChanged(i: OrderIntent, now: Changed): string {
+export function describeChanged(i: OrderIntent, now: Changed, showOptionOpen = false): string {
   const { order, exits } = partsOf(i)
   const terms = now.order ?? order
-  const exit = (x: OrderRequest) => exitWords({ ...x, ...(x.orderType === 'Limit' ? now.takeProfit : now.stopLoss), legs: x.legs } as OrderRequest, order)
+  const exit = (x: OrderRequest) => exitWords({ ...x, ...(x.orderType === 'Limit' ? now.takeProfit : now.stopLoss), legs: x.legs } as OrderRequest, order, showOptionOpen)
   const { legs } = wholeOrder({ ...terms, missingLegs: now.order?.missingLegs })
   // a leg without its name or size is said as it was sent
-  return inWords({ ...terms, legs: legs.length && legs.every((l) => l.symbol && l.quantity) ? legs : order.legs }, i.env, exits?.map(exit))
+  return inWords({ ...terms, legs: legs.length && legs.every((l) => l.symbol && l.quantity) ? legs : order.legs }, i.env, exits?.map(exit), showOptionOpen)
 }
 
 /**

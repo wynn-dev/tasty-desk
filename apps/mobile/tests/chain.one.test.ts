@@ -103,10 +103,10 @@ test(
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
-    await until(app, shows(app, 'Buy 1 IBM 01/08/27 375C'), 'the review names it in words')
+    await until(app, shows(app, 'Buy to open 1 IBM 01/08/27 375C'), 'the review names it in words')
     const button = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(button))
-    expect(/^Send with Face ID BUY( TO OPEN)? 1 IBM 01\/08\/27 375C, LMT 1\.00, DAY, SIM/.test(button)).toBe(true)
+    expect(/^Send with Face ID BUY TO OPEN 1 IBM 01\/08\/27 375C, LMT 1\.00, DAY, SIM/.test(button)).toBe(true)
   },
   { targets: ['ios'] }
 )
@@ -204,7 +204,7 @@ test(
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     const button = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(button))
-    expect(/^Send with Face ID BUY 1 SPY [\d/]+ [\d.]+\/[\d.]+C VERTICAL, LMT 1\.23 DB, DAY, SIM/.test(button)).toBe(true)
+    expect(/^Send with Face ID BUY TO OPEN 1 SPY [\d/]+ [\d.]+\/[\d.]+C VERTICAL, LMT 1\.23 DB, DAY, SIM/.test(button)).toBe(true)
   },
   { targets: ['ios'] }
 )

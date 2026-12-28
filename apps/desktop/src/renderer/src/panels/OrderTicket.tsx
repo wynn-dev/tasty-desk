@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 import { isBuy, needsWhole, resolveAction, roundToTick, stepPrice, tickFor, tooSmall } from '@shared/orders'
-import { nameOf, nameOfSymbol } from '@shared/symbols'
+import { isOption, nameOf, nameOfSymbol } from '@shared/symbols'
 import { exitResult, type ExitResult } from '@tasty-desk/core/brackets'
 import { changedExits, changedLine } from '@tasty-desk/core/changed'
 import { isDone, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
@@ -285,6 +285,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const [stagedAt, setStagedAt] = useState<string | null>(null)
   /** counts the drafts started, so the symbol picker knows when a newer one is shown */
   const [drafts, setDrafts] = useState(0)
+  /** An explicit first leg after a send can match the sent order down to the price. */
+  const [legDraft, setLegDraft] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   /** synchronous locks: a second Enter/click before React re-renders cannot review or send again */
   const sendLock = useRef(false)
@@ -418,50 +420,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked?.symbol, !!lookup?.newerPick])
 
-  // Accept orders staged by other panels in the same link color.
-  useEffect(
-    () =>
-      onStage((o) => {
-        if (o.color !== params.link) return false
-        if (o.color === 'none' && !document.hasFocus()) return false
-        setNotice(null)
-        // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
-        if (o.replace || closeSrc || lookup || !legs.length) {
-          const t = ticketLegs(o.legs)
-          startDraft(t.legs, o.usualSize ? undefined : t.qty)
-          if (o.replace && o.price !== undefined) {
-            setPrice(quoteText(o.price))
-            setEffect(o.priceEffect)
-          }
-          if (o.replace && o.stop !== undefined) {
-            setOrderType('Stop')
-            setStop(quoteText(o.stop))
-          }
-          if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
-          setStagedAt(newestPick(params.link))
-          return true
-        }
-        const more = o.legs.filter((l) => !legs.some((x) => x.instrument.symbol === l.instrument.symbol))
-        if (legs.length + more.length > 4) {
-          setNotice(`An order has at most four legs: ${more.map((l) => nameOfSymbol(l.instrument.symbol)).join(', ')} was not added, and the order here is as it was.`)
-          return true
-        }
-        setStagedAt(newestPick(params.link))
-        clearPrices()
-        setLegs((prev) => {
-          const next = [...prev]
-          for (const l of o.legs) {
-            const i = next.findIndex((x) => x.instrument.symbol === l.instrument.symbol)
-            if (i >= 0) next[i] = { ...next[i], side: l.side, action: undefined }
-            else next.push({ instrument: l.instrument, side: l.side, ratio: l.ratio })
-          }
-          return next
-        })
-        return true
-      }),
-    [params.link, closeSrc, lookup, legs]
-  )
-
   // A staged close is only good while its position is exactly what it was and live (H3).
   // Through the server's own update it is kept, unreviewed: nothing can be reviewed or sent until the account is live again, and then its position is compared.
   const server = useUpdates()?.server
@@ -572,7 +530,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** A staged Close is a close all the way out: the server sends it only while it closes. A future's "Sell" does not say so by itself. */
   const closesIf = (exits: boolean) => (!!closeSrc && single && !exits && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
   // Everything that defines the order, including the account it goes to.
-  const keyIf = (exits: boolean, px = limitPrice) => draftKey({ acct, closes: closesIf(exits), bracket: exits ? bracketReq(px) : null, order: exits ? null : request(px) })
+  const keyIf = (exits: boolean, px = limitPrice) => draftKey({ acct, legDraft, closes: closesIf(exits), bracket: exits ? bracketReq(px) : null, order: exits ? null : request(px) })
   /** The order on its way or sent. Its own fill changes the position, which must not add or drop its exits: that would be another order, free to send. */
   const outKey = goingOut || (phase.kind === 'outcome' && phase.sent) ? phase.key : undefined
   const outWithExits = bracket && !!outKey && outKey === keyIf(true)
@@ -660,6 +618,54 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const wasSent = latchedIntent ? sentText(latchedIntent) : phase.kind === 'outcome' && phase.intentId ? 'It is not known whether this order was sent.' : NOT_SENT
   useDraft(legs.length > 0 && (!latched || wasSent === NOT_SENT) && !follows)
 
+  // Accept orders staged by other panels in the same link color.
+  // Once this order may have gone out, an added leg starts its own draft.
+  const sentOrSending = (goingOut && phase.key === key) || (latched && wasSent !== NOT_SENT)
+  useEffect(
+    () =>
+      onStage((o) => {
+        if (o.color !== params.link) return false
+        if (o.color === 'none' && !document.hasFocus()) return false
+        setNotice(null)
+        // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
+        if (o.replace || sentOrSending || closeSrc || lookup || !legs.length) {
+          const t = ticketLegs(o.legs)
+          const optionPick = !o.source && t.legs.length === 1 && isOption(t.legs[0].instrument.instrumentType)
+          if (sentOrSending && (!o.replace || optionPick)) setLegDraft((n) => n + 1)
+          startDraft(t.legs, o.usualSize ? undefined : t.qty)
+          if (o.replace && o.price !== undefined) {
+            setPrice(quoteText(o.price))
+            setEffect(o.priceEffect)
+          }
+          if (o.replace && o.stop !== undefined) {
+            setOrderType('Stop')
+            setStop(quoteText(o.stop))
+          }
+          if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
+          setStagedAt(newestPick(params.link))
+          return true
+        }
+        const more = o.legs.filter((l) => !legs.some((x) => x.instrument.symbol === l.instrument.symbol))
+        if (legs.length + more.length > 4) {
+          setNotice(`An order has at most four legs: ${more.map((l) => nameOfSymbol(l.instrument.symbol)).join(', ')} was not added, and the order here is as it was.`)
+          return true
+        }
+        setStagedAt(newestPick(params.link))
+        clearPrices()
+        setLegs((prev) => {
+          const next = [...prev]
+          for (const l of o.legs) {
+            const i = next.findIndex((x) => x.instrument.symbol === l.instrument.symbol)
+            if (i >= 0) next[i] = { ...next[i], side: l.side, action: undefined }
+            else next.push({ instrument: l.instrument, side: l.side, ratio: l.ratio })
+          }
+          return next
+        })
+        return true
+      }),
+    [params.link, sentOrSending, closeSrc, lookup, legs]
+  )
+
   // What came of the order on screen is said here, while that can be seen; from then on by the app's results.
   const root = useRef<HTMLDivElement>(null)
   const [seen, setSeen] = useState(true)
@@ -700,9 +706,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     setUsual(null)
     setNotice(null)
     reviewedOn.current = { ...holding, legs }
-    // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
+    // Freeze both the price and its direction: a spread can cross zero as quotes move.
     const px = priced ? limitPrice : undefined
     if (priced && typedPrice === undefined && px !== undefined) setPrice(priceText(px))
+    if (!single) setEffect(priceEffect)
     const frozenKey = keyIf(useBracket, px)
     lastKey.current = frozenKey
     const token = ++reviewSeq.current

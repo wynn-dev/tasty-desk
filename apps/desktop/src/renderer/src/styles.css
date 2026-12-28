@@ -3113,12 +3113,12 @@ body:has(.app.locked) .modal-backdrop {
     }
   }
 }
-/* In the smallest the alerts are reached by the gear. With READ-ONLY there too, which server it is stays in the title bar alone */
+/* In the smallest the alerts are reached by the gear. With READ-ONLY there too, which server it is stays in the title bar alone, but not that it is not simply up */
 @media (max-width: 540px) {
   .statusbar:has(.order-news button) .alerts-btn {
     display: none;
   }
-  .statusbar:has(.order-news button):has(> .badge.warn) > .env:not(.env-offline) {
+  .statusbar:has(.order-news button):has(> .badge.warn) > :is(.env-mock, .env-sandbox, .env-production) {
     display: none;
   }
 }

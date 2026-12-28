@@ -1968,9 +1968,9 @@
       padding: 0 3px;
     }
   }
-  /* READ-ONLY and the gear are whole here too: which server it is stays in the title bar */
+  /* READ-ONLY and the gear are whole here too: which server it is stays in the title bar. That it is not simply up is always said */
   @media (max-width: 760px) {
-    .statusbar:has(.order-results.some):has(> .badge.warn) > .env:not(.env-offline) {
+    .statusbar:has(.order-results.some):has(> .badge.warn) > :is(.env-mock, .env-sandbox, .env-production) {
       display: none;
     }
   }

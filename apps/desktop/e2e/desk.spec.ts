@@ -337,6 +337,84 @@ test('what happened is whole in the status bar at every width a desk can have, w
   await sweepLooks('a full bar, refused')
 })
 
+for (const { beside, looks, last } of [
+  { beside: 'a result', looks: ['workstation', 'terminal'], last: 760 },
+  { beside: 'order news', looks: ['graphite', 'workstation', 'terminal', 'daylight'], last: 540 }
+])
+  test(`beside ${beside} in a narrow READ-ONLY window only the name of a server that is up leaves the status bar`, async () => {
+    const server = await simServer()
+    a = await launch({ server })
+    const { page, app } = a
+    await expectConnected(page)
+    const [pop] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: 'Move to a new window' }).first().click()])
+    await expectConnected(pop)
+    await page.evaluate(() => Promise.all([(window as any).tasty.updateAgent({ enabled: true }), (window as any).tasty.updateSettings({ readOnly: true })]))
+    const bar = pop.locator('.statusbar')
+    await expect(bar.getByText('READ-ONLY')).toBeAttached()
+    await expect(bar.locator('.agents-btn .badge.on')).toBeAttached()
+    const win = await app.browserWindow(pop)
+    const send = (channel: string, data: unknown) => win.evaluate((w, [channel, data]) => w.webContents.send(channel as string, data), [channel, data] as const)
+    const at = Date.now() + 3_600_000
+    if (beside === 'a result') {
+      const intent = { id: 'made', accountNumber: '5WT00001', env: 'mock', own: true, followed: true, summary: ['Cancel order #1000', 'Buy to Open 10 SPY 271215C00900000 (Equity Option)', 'Limit $1.01 debit, Day', 'Account 5WT00001'], warnings: [], createdAt: at, updatedAt: at, ...OUTCOMES['FILLED before the cancel took effect'] }
+      await send('intent:update', intent)
+      await send('intent:results', [{ id: intent.id, at, accountNumber: '5WT00001', intent }])
+      await expect(bar.locator('.outcome')).toHaveText('FILLED before the cancel took effect')
+    } else {
+      await send('news:update', { items: [{ id: '5WT00001:1', accountNumber: '5WT00001', orderId: '1', kind: 'fill', words: 'Bought 10 AAPL', price: ' at 182.41', at, told: at }], muted: false })
+      await expect(bar.locator('.news-words')).toHaveText('Bought 10 AAPL')
+    }
+
+    const env = bar.locator('.env')
+    const whole = async (what: string, name: string) => {
+      await expect(bar.locator(name), what).toBeInViewport({ ratio: 1 })
+      expect(await bar.locator(name).evaluate((el) => el.scrollWidth - el.clientWidth), `${what}: ${name} is cut`).toBeLessThanOrEqual(0)
+    }
+    /** At the last width where the name goes, and in the smallest window. */
+    const each = async (state: string, check: (what: string) => Promise<void>) => {
+      for (const look of looks) {
+        await page.evaluate((l) => (window as any).tasty.setLook(l), look)
+        await expect(pop.locator('html')).toHaveAttribute('data-look', look)
+        for (const width of [last, 480]) {
+          await win.evaluate((w, width) => w.setBounds({ x: 0, y: 0, width, height: 380 }), width)
+          await pop.waitForFunction((width) => innerWidth === width, width)
+          const what = `${state}, ${look}, ${width}`
+          await check(what)
+          await whole(what, '.settings-btn')
+          await whole(what, '.lock-btn')
+        }
+      }
+    }
+    await each('up', async (what) => {
+      await expect(env, what).toBeHidden()
+      await expect(pop.locator('.titlebar .env-tag'), what).toBeInViewport({ ratio: 1 })
+      await whole(what, '.badge.warn')
+    })
+
+    const status = await pop.evaluate(() => (window as any).tasty.status())
+    await send('status:update', { ...status, env: 'unknown' })
+    await expect(env).toHaveText('UNKNOWN')
+    await each('unknown', async (what) => {
+      await whole(what, '.env')
+      await whole(what, '.badge.warn')
+    })
+
+    await server.stop()
+    servers = []
+    await expect(env).toHaveText('OFFLINE')
+    // nothing is sent now: beside a result READ-ONLY gives way to that
+    const away = async (what: string) => {
+      await whole(what, '.env')
+      if (beside === 'order news') await whole(what, '.badge.warn')
+    }
+    await each('offline', away)
+
+    const updates = await pop.evaluate(async () => (await (window as any).tasty.init()).boot.updates)
+    await send('update:state', { ...updates, server: { ...updates.server, restarting: true } })
+    await expect(env).toHaveText('SERVER IS UPDATING')
+    await each('updating', away)
+  })
+
 test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })
   const { page } = a

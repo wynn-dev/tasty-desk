@@ -123,7 +123,6 @@ interface Phone {
   openChange(o: Order, price?: number): void
   closeOrderSheet(): void
   closeAnswered(): void
-  screenMoved(): void
   brackets: { get(): { id: string; lost: { exit: string; text: string; ended: string[]; brief: string; unconfirmed?: true }[] }[] }
   dismissLost(id: string, l: object): void
   unseen: { get(): { words: string; intent: OrderIntent; notSent?: string }[] }
@@ -662,38 +661,28 @@ describe('the answer to a confirmed action is told although its screen went away
     expect(app.orderSheet.get()).toBeNull()
   }, 15_000)
 
-  describe('one that went as asked closes its sheet by itself', () => {
+  describe('one that went as asked closes its sheet by itself, and is told', () => {
     /** Cancels an order and closes the sheet, as it does. What is told of it then. */
-    async function cancel({ during = () => {}, after = () => {} } = {}) {
+    async function cancel(during = () => {}) {
       const w = await single()
-      // a fold from before it opened is nothing to it, but tells the last one, just closed
-      app.screenMoved()
       for (const a of app.unseen.get()) app.answerSeen(a.intent.id)
       app.openCancel(w.target)
       await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
       await asItLeaves(() => app.sendCancel(), during)
       app.closeAnswered()
       expect(app.orderSheet.get()).toBeNull()
-      after()
       const told = app.unseen.get()
       for (const a of told) app.answerSeen(a.intent.id)
       return told.map((a) => a.words)
     }
     const words = [expect.stringMatching(/^Cancel .*account …0001$/)]
 
-    it('on a screen that stayed as it was, the order says the rest', async () => {
-      expect(await cancel()).toEqual([])
-    }, 15_000)
-
-    // Orders can be up after the fold as well, with the order far out of view: it is told all the same
-    it('the screen folded or turned: it is told until it is closed, wherever the order is now', async () => {
-      expect(await cancel({ during: app.screenMoved })).toEqual(words)
-      // a fold that ends as the sheet closes
-      expect(await cancel({ after: app.screenMoved })).toEqual(words)
+    it('a cancel, once', async () => {
+      expect(await cancel()).toEqual(words)
     }, 15_000)
 
     it('the app was in the background', async () => {
-      expect(await cancel({ during: () => (ios.state = 'background') })).toEqual(words)
+      expect(await cancel(() => (ios.state = 'background'))).toEqual(words)
     }, 15_000)
 
     it('a price change too', async () => {
@@ -701,7 +690,6 @@ describe('the answer to a confirmed action is told although its screen went away
       app.openChange(await inAccount(w.target.orderId!), 1.05)
       await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
       const { id } = app.changePhase.get().intent
-      app.screenMoved()
       await app.sendChange()
       expect(app.changePhase.get().intent.outcome).toBe('accepted')
       app.closeAnswered()

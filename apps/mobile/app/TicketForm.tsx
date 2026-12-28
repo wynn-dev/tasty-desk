@@ -21,7 +21,7 @@ import { atPrice, effectOf, withMid } from '../lib/pricing'
 import { useFresh, useQuote } from '../lib/quotes'
 import { PLOT, type RiskRoom } from '../lib/riskFit'
 import { SETTLING_WORDS, useSettling } from '../lib/settling'
-import { startFollowed } from '../lib/staging'
+import { editLegs, startFollowed } from '../lib/staging'
 import { lastExit, priced } from '../lib/startDraft'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -177,7 +177,7 @@ function Side({ draft: d }: { draft: TicketDraft }) {
   const turn = (to: 'buy' | 'sell') => () => {
     if (to === side) return
     haptic.select()
-    editTicket((x) => (x.bracket ? priced(flipLeg(x, 0, to)) : withMid(flipLeg(x, 0, to))))
+    editLegs((x) => (x.bracket ? priced(flipLeg(x, 0, to)) : withMid(flipLeg(x, 0, to))))
   }
   return (
     <div className="tkSides" role="radiogroup" data-testid="leg-side-0">
@@ -200,7 +200,7 @@ function Sides() {
   const start = (side: 'buy' | 'sell') => () => {
     if (!offered) return
     haptic.select()
-    editTicket(() => withMid(draftOf([{ instrument: offered, side, ratio: 1 }])))
+    editLegs(() => withMid(draftOf([{ instrument: offered, side, ratio: 1 }])))
   }
   return (
     <div className="tkSides" role="radiogroup">
@@ -485,13 +485,13 @@ function LegRow({ draft, index }: { draft: TicketDraft; index: number }) {
         </span>
       </UI.Menu.Trigger>
       <UI.Menu.Popup>
-        <UI.Menu.Item onClick={() => editTicket((x) => withMid(flipLeg(x, index, other)))}>{`Switch to ${other === 'buy' ? 'Buy' : 'Sell'}`}</UI.Menu.Item>
-        <UI.Menu.RadioGroup value={String(l.ratio)} onValueChange={(v: string) => editTicket((x) => withMid(ratioLeg(x, index, Number(v))))}>
+        <UI.Menu.Item onClick={() => editLegs((x) => withMid(flipLeg(x, index, other)))}>{`Switch to ${other === 'buy' ? 'Buy' : 'Sell'}`}</UI.Menu.Item>
+        <UI.Menu.RadioGroup value={String(l.ratio)} onValueChange={(v: string) => editLegs((x) => withMid(ratioLeg(x, index, Number(v))))}>
           {[1, 2, 3, 4].map((n) => (
             <UI.Menu.RadioItem key={n} value={String(n)}>{`${n} in each spread`}</UI.Menu.RadioItem>
           ))}
         </UI.Menu.RadioGroup>
-        <UI.Menu.Item destructive onClick={() => editTicket((x) => withMid(dropLeg(x, index)))}>
+        <UI.Menu.Item destructive onClick={() => editLegs((x) => withMid(dropLeg(x, index)))}>
           Remove
         </UI.Menu.Item>
       </UI.Menu.Popup>

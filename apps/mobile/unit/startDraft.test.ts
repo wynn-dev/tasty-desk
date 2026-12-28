@@ -8,10 +8,10 @@ import { closeTicket, openTicket, ticketOpen } from '../lib/nav'
 import { openTrade } from '../lib/orderEntry'
 import { editTicket, newTicket, review, ticketPhase } from '../lib/orders'
 import { quoteTick } from '../lib/quotes'
-import { aside, leadsTo, makesRoom, startFollowed, tapStrike, undoNewOrder, waiting } from '../lib/staging'
-import { startedDraft } from '../lib/startDraft'
+import { aside, editLegs, leadsTo, makesRoom, startFollowed, tapStrike, undoNewOrder, waiting } from '../lib/staging'
+import { priced, startedDraft } from '../lib/startDraft'
 import { ticket, ui } from '../lib/state'
-import { draftOf } from '../lib/ticket'
+import { draftOf, dropLeg, flipLeg, ratioLeg, type TicketDraft } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
 import { saysInTicket, viewOf } from '../lib/ticketView'
 import { intentOf } from './intents'
@@ -307,6 +307,87 @@ describe('an order for the symbol on the chart, from the review of another', () 
     undoNewOrder()
     expect(ticket.get()).toEqual(first)
     expect([leadsTo(first, aside.get(), NVDA), leadsTo(first, aside.get(), QQQ)]).toEqual([undefined, 'new'])
+  })
+})
+
+describe('an order that waits behind one whose legs are changed in the ticket', () => {
+  const two = async () => {
+    await open()
+    editTicket((d) => ({ ...d, quantity: 7, limit: 180, offered: undefined }))
+    const mine = ticket.get()
+    await show(SPY)
+    startFollowed()
+    return mine
+  }
+  const turn = (side: 'buy' | 'sell') => editLegs((d) => priced(flipLeg(d, 0, side)))
+  const behind = () => waiting(aside.get(), ticket.get())
+
+  it('still waits after Buy and Sell, as often as they are tapped, and comes back exactly', async () => {
+    const mine = await two()
+    for (const side of ['sell', 'sell', 'buy', 'sell'] as const) {
+      turn(side)
+      expect(ticket.get()).toMatchObject({ legs: [{ instrument: SPY, side }], quantity: 1 })
+      expect([behind(), leadsTo(ticket.get(), aside.get(), SPY)]).toEqual([mine, 'back'])
+    }
+    expect(behind()).toBe(mine)
+    undoNewOrder()
+    expect(ticket.get()).toBe(mine)
+    expect([aside.get(), accountFor(mine), ticketPhase.get().kind]).toEqual([null, 'SIM0001', 'editing'])
+    expect(at.calls.filter((c) => !c.startsWith('account.select'))).toEqual([])
+  })
+
+  it('still waits after a side is chosen where none was', async () => {
+    await open()
+    editTicket((d) => ({ ...d, quantity: 7 }))
+    const mine = ticket.get()
+    openTrade(SPY)
+    expect([ticket.get().legs, behind()]).toEqual([[], mine])
+    editLegs(() => draftOf([{ instrument: SPY, side: 'sell', ratio: 1 }]))
+    expect(behind()).toBe(mine)
+  })
+
+  it('still waits after a leg of a spread is turned, changed or taken out, and not once none is left', async () => {
+    await open()
+    editTicket((d) => ({ ...d, quantity: 7 }))
+    const mine = ticket.get()
+    tapStrike(CALL, 'buy', false)
+    tapStrike({ ...CALL, symbol: 'NVDA  270115C00210000' }, 'sell', true)
+    for (const [change, legs] of [
+      [(d: TicketDraft) => flipLeg(d, 1, 'buy'), [['buy', 1], ['buy', 1]]],
+      [(d: TicketDraft) => ratioLeg(d, 1, 2), [['buy', 1], ['buy', 2]]],
+      [(d: TicketDraft) => dropLeg(d, 0), [['buy', 1]]]
+    ] as const) {
+      editLegs(change)
+      expect(ticket.get().legs.map((l) => [l.side, l.ratio])).toEqual(legs)
+      expect(behind()).toBe(mine)
+    }
+    editLegs((d) => dropLeg(d, 0))
+    expect([ticket.get().legs, aside.get()]).toEqual([[], null])
+  })
+
+  it('has every one that waits behind it still behind it', async () => {
+    const first = await two()
+    turn('sell')
+    const second = ticket.get()
+    await show(QQQ)
+    startFollowed()
+    turn('sell')
+    undoNewOrder()
+    expect(ticket.get()).toBe(second)
+    undoNewOrder()
+    expect(ticket.get()).toBe(first)
+  })
+
+  it('takes no turn while the new one is being sent, and waits no more once that went out', async () => {
+    await two()
+    turn('sell')
+    const now = [ticket.get(), aside.get()]
+    ticketPhase.set({ kind: 'sending', intent: intentOf(), label: 'Sell' } as never)
+    turn('buy')
+    expect([ticket.get(), aside.get()]).toEqual(now)
+    ticketPhase.set(sent('accepted'))
+    turn('buy')
+    expect(aside.get()).toBeNull()
   })
 })
 

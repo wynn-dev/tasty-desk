@@ -44,15 +44,19 @@ export function setAside(a: Aside | null, was: TicketDraft, now: TicketDraft, re
   return behind && { ...behind, legs: now.legs }
 }
 
-function stage(fn: (d: TicketDraft) => TicketDraft, replaces: boolean) {
+function put(fn: (d: TicketDraft) => TicketDraft, replaces: boolean) {
   const was = ticket.get()
   // one that was sent is not staged any more: it never comes back to be sent again
   const gone = isNobodys()
-  editTicket((d) => withMid(fn(d)))
+  editTicket(fn)
   const now = ticket.get()
   // an order being sent takes no edit
   if (now !== was) aside.set(gone ? null : setAside(aside.get(), was, now, replaces))
 }
+const stage = (fn: (d: TicketDraft) => TicketDraft, replaces: boolean) => put((d) => withMid(fn(d)), replaces)
+
+/** Changes the legs of the order that is written. It stays the same order: what waits behind it still does. */
+export const editLegs = (fn: (d: TicketDraft) => TicketDraft) => put(fn, false)
 
 /** Whether a tapped strike becomes part of the staged order: with MULTI-LEG on, or when it is a leg of a spread already. */
 const joins = (d: TicketDraft, instrument: Instrument, append: boolean) =>

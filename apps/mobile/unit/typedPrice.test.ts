@@ -9,7 +9,7 @@ import { Ticket } from '../app/Ticket'
 import { account } from '../lib/data'
 import { changePhase, editTicket, ticketPhase } from '../lib/orders'
 import { atPrice } from '../lib/pricing'
-import { ticket } from '../lib/state'
+import { ticket, ui } from '../lib/state'
 import { remember } from '../lib/startDraft'
 import { tapStrike, undoNewOrder } from '../lib/staging'
 import { emptyDraft, validateDraft, withOrderType } from '../lib/ticket'
@@ -272,6 +272,20 @@ describe('Change price', () => {
     await act(async () => review().props.onClick())
     expect(reviewed).toEqual([117.125])
   })
+})
+
+it('Buy and Sell keep the way back to the order that waits', async () => {
+  stage('AAPL', 'Equity')
+  ui.set((x) => ({ ...x, symbol: ticket.get().legs[0].instrument }))
+  const mine = ticket.get()
+  tapStrike(CALL, 'buy', false)
+  await show(createElement(Ticket, {}))
+  for (const side of [1, 0]) {
+    await act(async () => byId('div', 'leg-side-0').props.children[side].props.onClick())
+    expect(ticket.get().legs).toMatchObject([{ instrument: CALL, side: side ? 'sell' : 'buy' }])
+  }
+  await act(async () => byId('button', 'ticket-undo').props.onClick())
+  expect(ticket.get()).toBe(mine)
 })
 
 describe('a tap on a price that follows the market', () => {

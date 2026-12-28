@@ -1,6 +1,8 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { LOOKS } from '../src/shared/looks'
+import { EVT } from '../src/shared/ipc'
 import { expectConnected, launch, panel, pickSymbol, placeOrder, type Launched } from './app'
 
 // The desk stays readable, and every control reachable, at any size a window or a divider allows.
@@ -227,6 +229,104 @@ test('a desk stops at 720x480 and a popout at 480x380; a second panel makes a po
   // One panel again: it may be made smaller, and is left as it is.
   await pop.locator('.dv-tab', { hasText: 'Account' }).locator('.dv-default-tab-action').click()
   await expect.poll(() => frame(pop)).toEqual({ min: POPOUT, size: DESK, inside: true })
+})
+
+test('173% text grows the desk and popout within their screen, and resetting leaves them there', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  await resize(720, 480)
+  const pop = await popout('watchlist')
+  const win = await a.app.browserWindow(pop)
+  const area = await a.app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
+  await win.evaluate((w, d) => w.setPosition(d.x + d.width - 480, d.y + d.height - 380), area)
+  const desk = [Math.min(area.width, 1245), Math.min(area.height, 830)]
+  const single = [Math.min(area.width, 830), Math.min(area.height, 657)]
+  const both = () => Promise.all([frame(a.page), frame(pop)])
+  await expect.poll(both).toEqual([{ min: DESK, size: DESK, inside: true }, { min: POPOUT, size: POPOUT, inside: true }])
+  try {
+    await win.evaluate((w) => w.webContents.setZoomLevel(3))
+    await expect.poll(both).toEqual([{ min: desk, size: desk, inside: true }, { min: single, size: single, inside: true }])
+  } finally {
+    await win.evaluate((w) => w.webContents.setZoomLevel(0))
+  }
+  await expect.poll(both).toEqual([{ min: DESK, size: desk, inside: true }, { min: POPOUT, size: single, inside: true }])
+})
+
+test('a popout closed at actual size reopens at the new minimum on a smaller screen', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const pop = await popout('watchlist')
+  await pop.close()
+  const win = await a.app.browserWindow(a.page)
+  await a.app.evaluate(({ screen }) => {
+    const display = screen.getPrimaryDisplay()
+    const workArea = { ...display.workArea, width: 800, height: 600 }
+    screen.getPrimaryDisplay = screen.getDisplayMatching = () => ({ ...display, workArea })
+  })
+  try {
+    await win.evaluate((w) => w.webContents.setZoomLevel(3))
+    const opened = a.app.waitForEvent('window')
+    await a.app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('reopen')!.click())
+    const again = await opened
+    await expect(panel(again, 'watchlist')).toBeVisible()
+    await expect.poll(() => frame(again)).toEqual({ min: [800, 600], size: [800, 600], inside: true })
+  } finally {
+    await win.evaluate((w) => w.webContents.setZoomLevel(0))
+  }
+})
+
+test('the smallest popout shows the whole net value in every look, or none when even that cannot fit', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const pop = await popout('watchlist')
+  const win = await a.app.browserWindow(pop)
+  const net = pop.locator('.titlebar .kv').first()
+  await expect(net).toContainText('Net liq')
+  await expect(net.locator('b')).toHaveText(/\$[\d,]+\.\d{2}/)
+  try {
+    for (const level of [0, 3]) {
+      await win.evaluate((w, n) => w.webContents.setZoomLevel(n), level)
+      await expect.poll(() => pop.evaluate(() => Math.round(window.tasty.zoom() * 100))).toBe(level ? 173 : 100)
+      for (const { id } of LOOKS) {
+        await pop.evaluate((id) => window.tasty.setLook(id), id)
+        await expect(pop.locator('html')).toHaveAttribute('data-look', id)
+        await expect(net).toBeInViewport({ ratio: 1 })
+        // A very small display or a long account number can leave less than one figure's width.
+        const figures = pop.locator('.titlebar .kvs')
+        await figures.evaluate((el) => (el.style.maxWidth = '48px'))
+        await expect(net.locator('b')).not.toBeInViewport()
+        await figures.evaluate((el) => el.style.removeProperty('max-width'))
+      }
+    }
+  } finally {
+    await win.evaluate((w) => w.webContents.setZoomLevel(0))
+  }
+})
+
+test('Settings clears the Mac window buttons and uses the space again in full screen', async () => {
+  test.skip(process.platform !== 'darwin')
+  a = await launch()
+  await expectConnected(a.page)
+  const pop = await popout('watchlist')
+  await pop.locator('.settings-btn').click()
+  const title = pop.locator('.settings h2')
+  const close = title.getByRole('button', { name: 'Close' })
+  const top = () => title.evaluate((el) => el.getBoundingClientRect().top * window.tasty.zoom())
+  const win = await a.app.browserWindow(pop)
+  try {
+    for (const level of [0, -2, 3]) {
+      await win.evaluate((w, n) => w.webContents.setZoomLevel(n), level)
+      await expect.poll(() => pop.evaluate(() => window.tasty.zoom())).toBeCloseTo(1.2 ** level)
+      await expect.poll(top).toBeGreaterThanOrEqual(26)
+      await expect(close).toBeInViewport({ ratio: 1 })
+    }
+  } finally {
+    await win.evaluate((w) => w.webContents.setZoomLevel(0))
+  }
+  await expect.poll(async () => (await frame(pop)).min).toEqual(POPOUT)
+  await resize(480, 380, pop)
+  await win.evaluate((w, channel) => w.webContents.send(channel, true), EVT.fullScreen)
+  await expect.poll(top).toBeLessThan(12)
 })
 
 test('a desk saved smaller than its minimum opens at the minimum, on the screen', async () => {

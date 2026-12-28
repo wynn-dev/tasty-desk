@@ -253,8 +253,8 @@
     font-size: 11px;
     color: #ffffff;
   }
-  .titlebar .kvs {
-    column-gap: 10px;
+  .titlebar .kv + .kv {
+    margin-left: 10px;
   }
   .titlebar .kv {
     margin: 6px 0;

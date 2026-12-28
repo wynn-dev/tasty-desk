@@ -200,7 +200,7 @@ export class AppLock {
   confirm(what: string): Promise<OrderGrant> {
     return this.request(`confirm:${what}`, what, this.press(), async () => {
       const r = await this.promptFor(what)
-      if (!r.ok) throw new Error(`Not changed: ${r.error === 'Cancelled' ? 'Touch ID was cancelled.' : r.error}`)
+      if (!r.ok) throw new Error(`Not changed: ${r.error === 'Cancelled' ? 'authentication was cancelled.' : r.error}`)
       return () => {}
     })
   }

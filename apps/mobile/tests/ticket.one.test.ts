@@ -177,6 +177,8 @@ test(
     await until(app, exists(app, 'ticket-limit'), 'its price')
     await app.getByTestId('ticket-limit').tap()
     await keys(true)
+    // it is still on its way up, and its button with it: until it stands, a touch on it does nothing
+    await app.clock.advance(800)
     await app.getByTestId('ticket-keys-close').tap()
     await keys(false)
     await app.clock.advance(600)

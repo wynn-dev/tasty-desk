@@ -186,6 +186,8 @@ test(
     await stageVertical(app)
     await app.getByTestId('open-ticket').tap()
     await until(app, exists(app, 'ticket-limit'), 'ticket')
+    // The price field appears while the sheet is still sliding into place.
+    await app.clock.advance(800)
     await type(app, 'ticket-limit', '1.23')
     // the number pad covers what the fixture is typed in
     await app.getByTestId('ticket-keys-close').tap()

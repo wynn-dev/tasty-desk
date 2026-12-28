@@ -155,6 +155,8 @@ export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do:
     const panel = api.activePanel ?? api.groups[0]?.activePanel
     if (panel && api.panels.length > 1) return panel.api.close()
     tasty.saveLayout(api.toJSON())
+    // the keys still come here until the window is gone
+    leaveTicket()
     return window.close()
   }
   if (c.do === 'quantity') {

@@ -349,7 +349,7 @@ for (const [key, label, kind] of [['3', 'Option Chain', 'chain'], ['8', 'Time &&
     // the order was there to be sent all along
     await from['a click']()
     await press(ENTER)
-    expect(await sent()).toBe(1)
+    await expect.poll(() => sent()).toBe(1)
   })
 }
 
@@ -383,7 +383,7 @@ for (const [key, label] of [[',', 'Settings…'], ['/', 'Keyboard Shortcuts']]) 
     // the order was there to be sent all along
     await frozen.focus()
     await press(ENTER)
-    expect(await sent()).toBe(1)
+    await expect.poll(() => sent()).toBe(1)
   })
 }
 
@@ -418,7 +418,7 @@ for (const [label, count] of [['Settings…', 10], ['Option Chain', 10], ['Check
       }
     await ticket.locator('.price-row input').click()
     await press(ENTER)
-    expect(await sent()).toBe(1)
+    await expect.poll(() => sent()).toBe(1)
   })
 }
 
@@ -441,7 +441,7 @@ test('no key sends while a new window opens or a closed tab comes back, nor in a
   await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
   await frozen.click()
   await press(ENTER)
-  expect(await sent()).toBe(1)
+  await expect.poll(() => sent()).toBe(1)
 
   // the ticket alone in a window of its own: the chart asked for is in the first one
   const [own] = await Promise.all([
@@ -465,7 +465,20 @@ test('no key sends while a new window opens or a closed tab comes back, nor in a
   await own.keyboard.press('Escape')
   await ticket.locator('.review-frozen').click()
   await pressIn(own, ENTER)
-  expect(await sent()).toBe(2)
+  await expect.poll(() => sent()).toBe(2)
+
+  // closing takes a moment, in which the page still gets keys: here the window stays
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  await own.evaluate(() => void (window.close = () => {}))
+  await (await a.app.browserWindow(own)).evaluate((w) => void w.once('close', (e: any) => e.preventDefault()))
+  for (const label of ['Close Tab', 'Close Window']) {
+    await ticket.locator('.review-frozen').focus()
+    await pressIn(own, ...chosen(label, ENTER), 100, ENTER)
+    expect(await sent(), label).toBe(2)
+  }
 })
 
 for (const [name, ...keys] of [
@@ -520,7 +533,7 @@ test('the keys come back after a menu command that is ignored; a menu opened and
   await press(SHOW, ENTER)
   expect(await sent()).toBe(0)
   await press(CLOSE, SHOW, CLOSE, 'Copy', ENTER)
-  expect(await sent()).toBe(1)
+  await expect.poll(() => sent()).toBe(1)
 })
 
 test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {
@@ -546,7 +559,7 @@ test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the or
   await page.waitForTimeout(200)
   await expect(quantity(page)).toBeFocused()
   await press(ENTER)
-  expect(await sent()).toBe(1)
+  await expect.poll(() => sent()).toBe(1)
 })
 
 test('a new chart is a copy of the one beside it', async () => {

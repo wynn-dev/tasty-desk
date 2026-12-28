@@ -242,6 +242,8 @@ export class WindowManager {
     })
     win.webContents.on('before-input-event', (e, input) => (this.menuOpen || m.waiting.size) && acts(input) && e.preventDefault())
     win.webContents.once('render-process-gone', there)
+    // It gets keys until it is gone, and nothing stops it from going.
+    win.on('close', () => m.waiting.add(++this.asks))
 
     const { track } = m
     // A window tool sets a size in one step, which ends without `resized`. It is

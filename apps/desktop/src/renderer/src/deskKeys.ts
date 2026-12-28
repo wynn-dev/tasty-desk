@@ -37,7 +37,11 @@ export function deskKeys(api: DockviewApi, dock: HTMLElement) {
     const to = !e.shiftKey && PANEL_KEYS[Number(e.key) - 1]?.[0]
     // ⌘, and ⌘/ open Settings. By the key's place too, and with Shift: not every keyboard has them where ours does.
     const settings = [',', '/'].includes(e.key) || ['Comma', 'Slash'].includes(e.code)
-    if (settings || (to && to !== 'ticket')) leaveTicket()
+    // ⌘N, ⌘W with or without Shift, ⇧⌘T: another window, or this tab or window gone. (⌃N in a field is the Mac's own.)
+    const key = e.key.toLowerCase()
+    const window = e.metaKey && (key === 'n' || key === 'w' || (key === 't' && e.shiftKey))
+    // ⌘J goes to the quantity. ⌘4 in the ticket goes nowhere.
+    if (settings || window || key === 'j' || (to && !(to === 'ticket' && document.activeElement?.closest('[data-panel="ticket"]')))) leaveTicket()
   }
 
   // Before the box or button that has the focus: there Enter means something else.
@@ -89,8 +93,8 @@ const KEYS = '[tabindex="0"]:not(button, input, select, a)'
 /** the panel gone to whose rows are not there yet */
 let coming: MutationObserver | undefined
 
-/** Out of a ticket, where ⌘↵ sends, the keys go to what is around it. */
-export const leaveTicket = () => document.activeElement?.closest('[data-panel="ticket"]')?.closest<HTMLElement>('.dv-content-container')?.focus({ preventScroll: true })
+/** Out of a ticket, where ⌘↵ sends, or off a button that acts, such as Send change in Orders or the last one in a dialog, the keys go to what is around it. */
+export const leaveTicket = () => document.activeElement?.closest(`[data-panel="ticket"], ${ACTS}`)?.closest<HTMLElement>('.dv-content-container, .modal')?.focus({ preventScroll: true })
 
 /** Selects a panel and gives it the keys. Its rows take them as soon as they are there, unless the keys went anywhere else by then. */
 function goTo(api: DockviewApi, panel: Panel) {
@@ -133,21 +137,27 @@ function ticketFor(api: DockviewApi) {
 }
 
 /** The whole quantity, so the next key replaces it. A ticket without an order yet asks for its symbol. */
-function takeQuantity(ticket: Panel, tries = 20) {
+async function takeQuantity(ticket: Panel, tries = 20) {
   const content = ticket.view.content.element
   const box = content.querySelector<HTMLInputElement>('[data-quantity]') ?? (tries ? null : content.querySelector<HTMLInputElement>('.symbol-input input'))
-  if (!box) return void requestAnimationFrame(() => takeQuantity(ticket, tries - 1))
+  if (!box) {
+    if (!tries) return
+    await new Promise(requestAnimationFrame)
+    return takeQuantity(ticket, tries - 1)
+  }
   box.focus()
   box.select()
 }
 
-/** Does what the menu asks. `add` puts a new panel of a kind on the desk. */
+/** Does what the menu asks, and is done when that is. `add` puts a new panel of a kind on the desk. */
 export async function runCommand(api: DockviewApi, c: Exclude<DeskCommand, { do: 'settings' } | { do: 'put' }>, add: (kind: PanelKind) => Panel) {
   if (covered()) return
   if (c.do === 'closeTab') {
     const panel = api.activePanel ?? api.groups[0]?.activePanel
     if (panel && api.panels.length > 1) return panel.api.close()
     tasty.saveLayout(api.toJSON())
+    // the keys still come here until the window is gone
+    leaveTicket()
     return window.close()
   }
   if (c.do === 'quantity') {

@@ -976,6 +976,7 @@ function registerIpc() {
   handle(IPC.popout, (e, seed: PanelSeed, x: number, y: number, place?: PanelPlace) => windows.popout(e.sender.id, seed, x, y, place))
   handle(IPC.moveBack, (e, seed: PanelSeed, alone: boolean) => windows.moveBack(e.sender.id, seed, alone))
   handle(IPC.askOtherWindow, (e, kind: PanelKind, command: DeskCommand) => windows.askOther(e.sender.id, kind, command))
+  ipcMain.on(SEND.deskDone, (e, id: number) => windows.done(e.sender.id, id))
   ipcMain.on(SEND.panelClosed, (e, panel: PlacedPanel, last: boolean) => windows.panelClosed(e.sender.id, panel, last))
   handle(IPC.newWindow, () => {
     windows.create(undefined, [{ component: 'watchlist' }])
@@ -1500,6 +1501,9 @@ function buildMenu() {
     ...menu.getMenuItemById('view')!.submenu!.items.slice(0, dev.length)
   ]
   for (const item of deskCommands) item.enabled = !lock.isLocked
+  // Not for a shortcut. The first comes before any click or key in the menu.
+  menu.on('menu-will-show', () => (windows.menu = 'open'))
+  menu.on('menu-will-close', () => (windows.menu &&= 'closed'))
   Menu.setApplicationMenu(menu)
 }
 
@@ -1509,7 +1513,7 @@ app.whenReady().then(async () => {
     const icon = join(import.meta.dirname, '../../../../assets/icon.png')
     if (existsSync(icon)) app.dock?.setIcon(icon)
   }
-  windows = new WindowManager()
+  windows = new WindowManager(() => lock.isLocked)
   showLook()
   setupLink()
   setupUpdates()

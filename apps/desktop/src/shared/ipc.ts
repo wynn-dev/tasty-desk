@@ -119,7 +119,8 @@ export const SEND = {
   updateCheck: 'update:check',
   updateAuto: 'update:auto',
   zoomStep: 'win:zoomStep',
-  draft: 'win:draft'
+  draft: 'win:draft',
+  deskDone: 'win:deskDone'
 } as const
 
 /** main -> renderer events */
@@ -325,7 +326,9 @@ export interface TastyApi {
   on(evt: 'stageTaken', cb: (id: string) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'look', cb: (look: Look) => void): () => void
-  on(evt: 'desk', cb: (command: DeskCommand) => void): () => void
+  /** Each is answered with `deskDone(id)`, also one that is ignored: until then main keeps Return and Space from this page. */
+  on(evt: 'desk', cb: (command: DeskCommand, id: number) => void): () => void
+  deskDone(id: number): void
   /** this window was popped out of one, and there is one to go back to */
   on(evt: 'canMoveBack', cb: (can: boolean) => void): () => void
   on(evt: 'showPanel', cb: (p: { kind: PanelKind; link: LinkColor }) => void): () => void

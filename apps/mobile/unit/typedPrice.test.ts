@@ -26,6 +26,9 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST
 
 /** the fields asked to open, each as it was put there */
 const opened: Record<string, any>[] = []
+/** why a review was refused, each time that is brought into view */
+const reasons: unknown[] = []
+const refusedFor = () => (ticketPhase.get() as Extract<Phase, { kind: 'failed' }>).messages
 const reviewed = vi.hoisted(() => [] as number[])
 const kept = vi.hoisted(() => new Map<string, unknown>())
 const ready = vi.hoisted(() => ({ pairing: {}, state: 'ready', tradeKey: 'ready', device: { id: 'dev_1', permissions: ['read', 'preview', 'trade', 'modify'] }, status: { env: 'mock', api: 'connected', hasCredentials: true } }))
@@ -75,7 +78,7 @@ vi.mock('../lib/orders', async () => {
 })
 
 let screen: { root: { findAll(is: (n: Node) => boolean): Node[] }; toJSON(): unknown; unmount(): void } | undefined
-const show = (what: ReactNode) => act(async () => void (screen = create(what, { createNodeMock: (e: Node) => (e.type === 'input' ? { focus: () => opened.push(e.props) } : null) })))
+const show = (what: ReactNode) => act(async () => void (screen = create(what, { createNodeMock: (e: Node) => (e.type === 'input' ? { focus: () => opened.push(e.props) } : e.props['data-testid'] === 'ticket-review-result' ? { scrollIntoView: () => reasons.push(refusedFor()) } : null) })))
 const byId = (type: string, id: string) => screen!.root.findAll((x) => x.type === type && x.props['data-testid'] === id)[0]
 const paste = (id: string, value: string) => act(async () => byId('input', id).props.onChange({ target: { value } }))
 /** Each key gives the field's text so far and that key. */
@@ -286,6 +289,20 @@ it('Buy and Sell keep the way back to the order that waits', async () => {
   }
   await act(async () => byId('button', 'ticket-undo').props.onClick())
   expect(ticket.get()).toBe(mine)
+})
+
+it('why a review was refused is brought into view, also the second time it is the same', async () => {
+  const frames = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((then) => (then(0), 0))
+  reasons.length = 0
+  stage('AAPL', 'Equity')
+  await show(createElement(Ticket, {}))
+  const refuse = () => act(async () => ticketPhase.set({ kind: 'failed', messages: ['There are working orders in AAPL'] } as Phase))
+  await refuse()
+  await refuse()
+  expect(reasons).toEqual([['There are working orders in AAPL'], ['There are working orders in AAPL']])
+  await act(async () => ticketPhase.set({ kind: 'editing' }))
+  expect(reasons).toHaveLength(2)
+  frames.mockRestore()
 })
 
 describe('a tap on a price that follows the market', () => {

@@ -12,6 +12,7 @@ import { useKeyboardHeight } from '../lib/keyboard'
 import { addSymbol, listsLocked } from '../lib/lists'
 import { useFresh, useQuote } from '../lib/quotes'
 import { recentSymbols } from '../lib/recentSymbols'
+import { found } from '../lib/search'
 import { selectSymbol, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -20,7 +21,7 @@ import { SymbolField } from './SymbolField'
 import { SheetBody } from './SheetBody'
 import { useDark } from './theme'
 
-interface Match {
+export interface Match {
   symbol: string
   description?: string
   streamerSymbol?: string
@@ -62,8 +63,12 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
   const lists = useStore(watchlists)
   const current = useStore(ui, s => s.watchlist)
   const list = lists.lists.find(l => l.name === current) ?? lists.lists[0]
-  const recent = useStore(recentSymbols)
-  const [results, setResults] = useState<Match[] | null>(null)
+  // as they stood when this opened: the one just picked goes to the top, from under the finger
+  const recents = useStore(recentSymbols)
+  const [opened] = useState(recents)
+  const recent = opened.length ? opened : recents
+  const [results, setResults] = useState<Match[] | null>(() => (found.last?.q === q ? found.last.rows : null))
+  const back = useRef(!!results)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [spinner, setSpinner] = useState(false)
@@ -76,15 +81,19 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
   useQuoteSubs(rows.map(r => r.streamerSymbol))
 
   useEffect(() => {
-    setResults(null)
+    const kept = back.current
+    back.current = false
+    if (!kept) setResults(null)
     setBusy(false)
     setError('')
     let active = true
     const t = setTimeout(async () => {
-      if (!q || !online) return
+      if (!q || !online || kept) return
       try {
         const matches = await suggest(q)
-        if (active) setResults(matches)
+        if (!active) return
+        if (matches.length) found.last = { q, rows: matches }
+        setResults(matches)
       } catch (e) {
         if (active) setError((e as Error).message)
       }
@@ -131,6 +140,8 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
   }, [submit])
 
   const message = !online ? 'Search needs the server' : error ? plainWords(error) : results?.length === 0 && q ? `Nothing for ${q}` : ''
+  const status = message ? <span className={error ? 'down' : 'muted'} style={{ padding: 18 }}>{message}</span>
+    : loading && spinner ? <UI.Spinner size="regular" aria-label="Searching" /> : null
   const height = Math.round(53 * scale)
   const hits = rows.map(r => (
     <ResultRow
@@ -149,13 +160,14 @@ export function SearchResults({ query, onSelect, addTo, showAdd = false, submit 
   ))
   return (
     <div className="col grow" data-testid="search-page">
-      {message ? <span className={error ? 'down' : 'muted'} style={{ padding: 18 }}>{message}</span> : null}
-      {spinner ? <UI.Spinner size="regular" aria-label="Searching" /> : null}
+      {rows.length ? null : status}
       {/* No iOS.List: a row of ours in one takes no touch from when the keyboard comes up until something in the row changes. */}
       <div className="col grow scroll" style={showAdd ? { '--end': `${keys}px` } : undefined}>
         {hits}
         <div className="sheetEnd" />
       </div>
+      {/* beneath rows that are there already: above them it would move them */}
+      {rows.length && status ? <div className="col" style={{ paddingBottom: showAdd ? keys : 0 }}>{status}</div> : null}
     </div>
   )
 }

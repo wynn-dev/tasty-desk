@@ -22,7 +22,7 @@ import { SymbolBar } from './SymbolBar'
 export function Desk({ tab, own, under }: { tab: Tab; own: ReactNode; under?: boolean }) {
   // its safe areas are this screen's, so only its size and fold are read
   const shape = useWindowShape()
-  return <Page testID={`page-${tab}`}>{(insets) => <Panes tab={tab} own={own} under={under} shape={shape} insets={insets} />}</Page>
+  return <Page testID={`page-${tab}`} field={tab === 'search'}>{(insets) => <Panes tab={tab} own={own} under={under} shape={shape} insets={insets} />}</Page>
 }
 
 function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; under?: boolean; shape: LayoutInput; insets: Insets }) {
@@ -42,7 +42,7 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
   const chart = useMemo(() => {
     if (!panes.chart) return
     // the bar is not there while the ticket is beside the chart (useBarUp): the chart has its room, as in full screen
-    const over = column && !full ? underBars(insets, ticket) : insets
+    const over = column && !full ? underBars(insets, ticket, false, tab === 'search') : insets
     // the chart's legend goes under what stands above it: an iPad's tabs, or another tab's title in the window's corner
     const titled = !railed(insets) && !full && !panes.chart.y && (shape.horizontal === 'regular' || (tab !== 'chart' && !panes.chart.x))
     return clearIn(panes.chart, shape, titled ? { ...over, top } : over, panes.ticket)

@@ -24,8 +24,8 @@ const Clear = createContext<Insets>(NONE)
 /** What the system's bars cover of the pane this stands in. Only content that runs beneath them needs it (Desk's `under`). */
 export const usePaneInsets = () => useContext(Clear)
 
-/** `insets`: what covers the page, the glass bar too unless it is the chart's alone (barInColumn). */
-export function Page({ children, testID }: { children: (insets: Insets) => ReactNode; testID?: string }) {
+/** `insets`: what covers the page, the glass bar too unless it is the chart's alone (barInColumn). `field`: Search's stands at the bottom. */
+export function Page({ children, testID, field }: { children: (insets: Insets) => ReactNode; testID?: string; field?: boolean }) {
   const bars = useSafeAreaInsets()
   const forced = useStore(layoutOverride, (s) => s?.insets)
   const shown = useIsFocused()
@@ -45,8 +45,8 @@ export function Page({ children, testID }: { children: (insets: Insets) => React
       bottom: Math.max(bars.bottom, forced?.bottom ?? 0),
       left: Math.max(bars.left, forced?.left ?? 0)
     }
-    return column && !full ? safe : underBars(safe, full || (writing && railed(safe)), below)
-  }, [bars.top, bars.right, bars.bottom, bars.left, forced, full, writing, below, column])
+    return column && !full ? safe : underBars(safe, full || (writing && railed(safe)), below, field)
+  }, [bars.top, bars.right, bars.bottom, bars.left, forced, full, writing, below, column, field])
   useLayoutEffect(() => {
     if (shown) barInsets.set(insets)
   }, [shown, insets])

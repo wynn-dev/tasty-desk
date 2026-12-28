@@ -139,6 +139,7 @@ const barFaults = (w: number, count: number) => {
 
   const lock = bar.querySelector('.lock-btn')!
   if (!inside(lock) || box(lock).width !== 20 || innerWidth - box(lock).right !== 8) faults.push(`Lock at ${box(lock).left}-${box(lock).right}`)
+  if (!inside(bar.querySelector('.settings-btn')!)) faults.push('no way to Settings')
   const acts = [...bar.querySelectorAll('.results-bar .ghost, .results-bar .act')]
   if (!count !== !acts.length) faults.push(`${acts.length} of Show and Dismiss`)
   for (const el of acts) if (!inside(el) || cut(el)) faults.push(`${el.textContent} at ${box(el).left}-${box(el).right}`)
@@ -299,7 +300,7 @@ test('what happened is whole in the status bar at every width a desk can have, w
                 words.selectNodeContents(el)
                 const need = words.getBoundingClientRect()
                 const whole = el.textContent === ${JSON.stringify(said)} && el.scrollWidth <= el.clientWidth && need.width > 10 && need.height < 20 && at(r.left + 1) && at(r.right - 1)
-                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn, .badge.warn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
+                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .settings-btn, .lock-btn, .badge.warn)')].filter((b) => b.matches('.settings-btn') && !b.checkVisibility() || b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
                 const only = [...document.querySelectorAll('.statusbar > .badge.warn')].filter((b) => ${width} > 800 && !b.checkVisibility())
                 return [...only.map(() => '${width}: no READ-ONLY'), ...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
               })()`))

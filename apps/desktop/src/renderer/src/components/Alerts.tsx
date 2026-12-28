@@ -6,6 +6,7 @@ import { tickFor } from '@shared/orders'
 import type { Instrument, PriceAlert } from '@shared/types'
 import { tasty } from '../api'
 import { fmtAsOf, fmtExact } from '../format'
+import { closeSettings } from '../settingsScreen'
 import { useAlerts, useLock } from '../store/app'
 import { Box } from '../store/box'
 import { useQuote } from '../store/quotes'
@@ -21,6 +22,12 @@ const openBox = new Box<{ by: Element | Point | null; on?: On; reached?: boolean
 /** Open the list beside `by`, ready for a price of `on`; pressed there again, it closes. */
 export function openAlerts(by: Element | Point | null, on?: On) {
   openBox.set(openBox.get()?.by === by ? null : { by, on })
+}
+
+/** From Settings, which closes first: the keys go back to where they were, and from there to the list. */
+export function showAlerts() {
+  closeSettings()
+  setTimeout(() => openBox.set({ by: document.querySelector('.alerts-btn') }))
 }
 
 /** After a click on a reached one, in the status bar or on a notification. */

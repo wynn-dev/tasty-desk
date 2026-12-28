@@ -84,6 +84,10 @@
   overflow-y: auto;
   outline: none;
 }
+.set-pane:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
 /* what does not fit is scrolled to, not squeezed */
 .set-pane > * {
   flex: none;
@@ -148,6 +152,9 @@
   align-items: center;
   gap: 6px 10px;
   min-height: 24px;
+}
+.set-control > select {
+  max-width: 100%;
 }
 .set-field .set-hint {
   margin-top: 3px;

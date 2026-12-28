@@ -1,4 +1,4 @@
-import { useEffect, useRef, type FunctionComponent, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FunctionComponent, type KeyboardEvent } from 'react'
 import type { SettingsSection } from '@shared/desk'
 import { lookOf } from '@shared/looks'
 import { keyText, MENU_KEYS } from '@shared/shortcuts'
@@ -69,11 +69,26 @@ function Screen({ at }: { at: { section: SettingsSection; asked: boolean } }) {
     to!.focus({ preventScroll: true })
   }, [at])
 
+  // Where a section has more than fits, Tab stops at it too: one without a control to go to is read by keyboard as well.
+  const [scrolls, setScrolls] = useState(false)
+  useLayoutEffect(() => {
+    const el = pane.current!
+    const look = () => setScrolls(el.scrollHeight > el.clientHeight)
+    const size = new ResizeObserver(look)
+    const content = new MutationObserver(look)
+    look()
+    size.observe(el)
+    content.observe(el, { childList: true, characterData: true, subtree: true })
+    return () => (size.disconnect(), content.disconnect())
+  }, [at.section])
+
   const turn = (section: SettingsSection) => settingsScreen.set({ section, asked: false })
   const keys = (e: KeyboardEvent) => {
     const i = SECTIONS.findIndex((s) => s.id === at.section)
     const last = SECTIONS.length - 1
-    const to = { ArrowDown: Math.min(last, i + 1), ArrowUp: Math.max(0, i - 1), Home: 0, End: last }[e.key]
+    const [prev, next] = [Math.max(0, i - 1), Math.min(last, i + 1)]
+    // right and left too: in a small window the list lies over the section
+    const to = { ArrowDown: next, ArrowRight: next, ArrowUp: prev, ArrowLeft: prev, Home: 0, End: last }[e.key]
     if (to === undefined || e.metaKey || e.ctrlKey || e.altKey) return
     e.preventDefault()
     turn(SECTIONS[to].id)
@@ -105,7 +120,7 @@ function Screen({ at }: { at: { section: SettingsSection; asked: boolean } }) {
             </button>
           ))}
         </div>
-        <div key={at.section} ref={pane} id="set-pane" className={`set-pane set-${at.section}`} role="tabpanel" aria-labelledby={`set-tab-${at.section}`} tabIndex={at.section === 'shortcuts' ? 0 : -1}>
+        <div key={at.section} ref={pane} id="set-pane" className={`set-pane set-${at.section}`} role="tabpanel" aria-labelledby={`set-tab-${at.section}`} tabIndex={scrolls ? 0 : -1}>
           <h3>{name}</h3>
           <Body />
           {refused.length > 0 && (

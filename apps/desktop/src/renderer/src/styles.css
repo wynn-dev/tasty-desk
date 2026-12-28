@@ -3012,8 +3012,8 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
     display: none;
   }
-  /* a setting or an update can wait until the result is read */
-  .statusbar:has(.order-results.some) :is(.settings-btn, .update-btn) {
+  /* an update can wait until the result is read */
+  .statusbar:has(.order-results.some) .update-btn {
     display: none;
   }
 }
@@ -3044,10 +3044,10 @@ body:has(.app.locked) .modal-backdrop {
     column-gap: 8px;
   }
 }
-/* side, size and symbol of order news are read before a setting or an update; the account keeps its number */
+/* side, size and symbol of order news are read before an update; the account keeps its number */
 @media (max-width: 800px) {
   .statusbar:has(.order-news button) {
-    & :is(.settings-btn, .update-btn) {
+    & .update-btn {
       display: none;
     }
     & > .acct-select {
@@ -3113,8 +3113,11 @@ body:has(.app.locked) .modal-backdrop {
     }
   }
 }
-/* With READ-ONLY there too, which server it is stays in the title bar alone */
+/* In the smallest the alerts are reached by the gear. With READ-ONLY there too, which server it is stays in the title bar alone */
 @media (max-width: 540px) {
+  .statusbar:has(.order-news button) .alerts-btn {
+    display: none;
+  }
   .statusbar:has(.order-news button):has(> .badge.warn) > .env:not(.env-offline) {
     display: none;
   }
@@ -3592,6 +3595,7 @@ body:has(.app.locked) .modal-backdrop {
   position: fixed;
   z-index: 950;
   width: 372px;
+  max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
   background: var(--panel-2);

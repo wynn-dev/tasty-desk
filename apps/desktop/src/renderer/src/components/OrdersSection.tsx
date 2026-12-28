@@ -1,7 +1,8 @@
 import { tasty } from '../api'
 import { change } from '../settingsScreen'
-import { useNews, useSettings, useStatus } from '../store/app'
+import { useAlerts, useNews, useSettings, useStatus } from '../store/app'
 import { Box } from '../store/box'
+import { showAlerts } from './Alerts'
 import { Field } from './SettingsParts'
 
 /** Read-only on its way to the server: on or off. It is not so until the server says it is. */
@@ -15,11 +16,12 @@ function setReadOnly(readOnly: boolean) {
     .finally(() => turning.set(null))
 }
 
-/** What holds for orders and alerts as a whole: whether any order may be sent, and whether news of them is heard. */
+/** What holds for orders and alerts as a whole: whether any order may be sent, the way to the price alerts, and whether news of them is heard. */
 export function OrdersSection() {
   const status = useStatus()
   const settings = useSettings()
   const { muted } = useNews()
+  const waiting = useAlerts().alerts.filter((a) => !a.reached).length
   const asked = turning.use()
   const connected = status?.server?.state === 'connected'
   const locked = !!status?.readOnlyLocked
@@ -44,6 +46,12 @@ export function OrdersSection() {
             {asked ? 'Turning on…' : 'Turning off…'}
           </span>
         )}
+      </Field>
+      <Field name="Price alerts">
+        <span>{waiting ? `${waiting} waiting` : 'None waiting'}</span>
+        <button className="small" onClick={showAlerts}>
+          Show price alerts
+        </button>
       </Field>
       <Field name="Sound">
         <label className="check">

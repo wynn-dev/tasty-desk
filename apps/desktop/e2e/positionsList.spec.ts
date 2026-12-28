@@ -96,7 +96,7 @@ test('Positions: a header sorts underlyings by their total and the positions in 
   await open_.getByRole('button').click()
   await expect(open_).toHaveAttribute('aria-sort', 'descending')
   expect((await underlyings())[0]).toBe('TSLA')
-  const amounts = (rows: string) => box().locator(rows).evaluateAll((trs) => trs.map((tr) => Number((tr as HTMLTableRowElement).cells[2].textContent!.replace(/[+,]/g, ''))))
+  const amounts = (rows: string) => box().locator(rows).evaluateAll((trs) => trs.map((tr) => Number((tr as HTMLTableRowElement).cells[3].textContent!.replace(/[+,]/g, ''))))
   const falling = (xs: number[]) => xs.every((x, i) => !i || xs[i - 1] >= x)
   // of each underlying its line, or the only position it has: to the nearest few dollars, as the price goes on
   await away()
@@ -214,7 +214,7 @@ test('Positions: the menu of a row holds the list also when the column it was op
   const page = await open()
   await header('Qty').getByRole('button').click()
   await churn((positions) => ((globalThis as any).__turn ? positions.map((p) => ({ ...p, quantity: -p.quantity })) : positions))
-  await row('MSFT').locator('td').nth(2).click({ button: 'right' })
+  await row('MSFT').locator('td').nth(3).click({ button: 'right' })
   await expect(page.getByRole('menu')).toBeVisible()
   await away()
   const was = await names()
@@ -445,17 +445,20 @@ test('Positions: the line of an underlying adds up its positions, folds them, an
   // one with a single position has no line of its own; columns that do not add up are empty
   await expect(box().locator('tr.group-row')).toHaveCount(5)
   const sums = await numbers('AAPL')
-  expect([sums[0], sums[3], sums[4]]).toEqual(['', '', ''])
-  const same = async () => {
-    const { total, legs } = await box().evaluate((el) => {
+  expect([sums[0], sums[4], sums[5]]).toEqual(['', '', ''])
+  const same = async (column: number) => {
+    const { total, legs } = await box().evaluate((el, column) => {
       const rows = [...el.querySelectorAll<HTMLTableRowElement>('tbody tr[data-key]')]
       const i = rows.findIndex((r) => r.dataset.key === 'group:AAPL')
-      const day = (r: HTMLTableRowElement) => Number(r.cells[3].textContent!.replace(/[+,]/g, ''))
-      return { total: day(rows[i]), legs: rows.slice(i + 1, i + 4).map(day) }
-    })
+      const amount = (r: HTMLTableRowElement) => Number(r.cells[column].textContent!.replace(/[+,]/g, ''))
+      return { total: amount(rows[i]), legs: rows.slice(i + 1, i + 4).map(amount) }
+    }, column)
     return Math.abs(total - legs.reduce((a, b) => a + b, 0)) < 0.011
   }
-  await expect.poll(same).toBe(true)
+  for (const name of ['Value', 'Day P/L']) {
+    const column = await header(name).evaluate((th: HTMLTableCellElement) => th.cellIndex)
+    await expect.poll(() => same(column), name).toBe(true)
+  }
 
   // a fold hides the positions and none of the columns moves
   const lefts = () => list().locator('th').evaluateAll((ths) => ths.map((th) => Math.round(th.getBoundingClientRect().left)))
@@ -481,29 +484,29 @@ test('Positions: the line of an underlying adds up its positions, folds them, an
   await expect.poll(symbol).toBe('SPY')
 
   // a position without a known cost: the total of the others, and it does not look current
-  const open_ = heading('AAPL').locator('td').nth(2)
+  const open_ = heading('AAPL').locator('td').nth(3)
   await expect(open_).not.toHaveClass(/not-current/)
   await churn((positions) => positions.map((p) => (p.symbol.startsWith('AAPL ') && p.quantity === -2 ? { ...p, averageOpenPrice: undefined } : p)))
   await expect(open_).toHaveClass(/not-current/)
   await expect(open_).toHaveAttribute('title', 'Not current: waiting for the price of AAPL 01/15/27 290C (average cost)')
   await expect(open_).toHaveText(/\d/)
-  await expect(heading('NVDA').locator('td').nth(2)).not.toHaveClass(/not-current/)
+  await expect(heading('NVDA').locator('td').nth(3)).not.toHaveClass(/not-current/)
 })
 
 test('Positions: a contract that cannot be looked up has no price and counts in no total, and gets its price once it can be', async () => {
   const failing = test.info().outputPath('failing')
   writeFileSync(failing, '')
   await open({ preload: 'failedLookups', serverEnv: { LOOKUPS_FAIL: failing } })
-  await expect(row('AMD').locator('td').nth(5)).not.toHaveText('—')
+  await expect(row('AMD').locator('td').nth(6)).not.toHaveText('—')
   const futures = await inAccount().then((all) => all.map((p) => p.symbol).filter((s) => /^\.?\//.test(s)))
   expect(futures).toHaveLength(3)
   // Open P/L, Day P/L and Mark: the previous close must not pass for a price, nor its gain for one
   const figures = async (symbol: string) => {
     const all = await box().locator('tr[data-key]').filter({ has: a.page.locator(`td.sym[title="${symbol}"]`) }).locator('td').allTextContents()
-    return [2, 3, 5].map((n) => all[n])
+    return [3, 4, 6].map((n) => all[n])
   }
   for (const symbol of futures) expect(await figures(symbol)).toEqual(['—', '—', '—'])
-  const total = heading('/ES').locator('td').nth(2)
+  const total = heading('/ES').locator('td').nth(3)
   await expect(total).toHaveText('—')
   await expect(total).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
   await expect(list().locator('.totals')).toHaveAttribute('title', /^Not current: waiting for the price of \/ES/)
@@ -617,7 +620,7 @@ test('Positions: a menu is about its own row while the list sorts, a folded unde
   await page.keyboard.press('Shift+F10')
   await expect(title).toHaveText('AAPL')
   await item('Copy table').click()
-  await expect.poll(async () => (await copied())[0][0]).toBe('Symbol')
+  await expect.poll(async () => (await copied())[0].slice(0, 3)).toEqual(['Symbol', 'Qty', 'Value'])
   // each position once: under a folded underlying in its line, and else by itself
   const first = (await copied()).slice(1).map((l) => l[0])
   expect(first.filter((n) => n.startsWith('AAPL'))).toEqual(['AAPL 3'])
@@ -715,7 +718,7 @@ test('Positions: narrow, Tab reaches the headers that are out of sight, brings e
 test('Positions: in the smallest panel, each click over Close goes on, also past a number wider than the room', async () => {
   const page = await open()
   await churn((positions) => positions.map((p) => (p.symbol === 'AAPL' ? { ...p, quantity: 10_000, averageOpenPrice: 100 } : p)))
-  await expect(row('AAPL').locator('td').nth(2)).toHaveText(/^\+1,\d{3},/)
+  await expect(row('AAPL').locator('td').nth(3)).toHaveText(/^\+1,\d{3},/)
   await list().locator('.panel').evaluate((el) => Object.assign(el.style, { width: '160px', height: '140px' }))
   const over = box().locator('th').last()
   const said = () => over.evaluate((th) => Number(th.dataset.more ?? 0))

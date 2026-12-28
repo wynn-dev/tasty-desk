@@ -32,6 +32,7 @@ export default {
         bundleId: 'dev.wynn.tastydesk',
         teamId: 'G6U9X94K54',
         deploymentTarget: '18.0',
+        resources: ['./PrivacyInfo.xcprivacy'],
         // native iPad layout (the desk) instead of the scaled iPhone app
         tablet: true,
         usesNonExemptEncryption: false,

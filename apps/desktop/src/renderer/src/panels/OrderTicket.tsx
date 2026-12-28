@@ -285,6 +285,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const [stagedAt, setStagedAt] = useState<string | null>(null)
   /** counts the drafts started, so the symbol picker knows when a newer one is shown */
   const [drafts, setDrafts] = useState(0)
+  /** An explicit first leg after a send can match the sent order down to the price. */
+  const [legDraft, setLegDraft] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   /** synchronous locks: a second Enter/click before React re-renders cannot review or send again */
   const sendLock = useRef(false)
@@ -528,7 +530,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** A staged Close is a close all the way out: the server sends it only while it closes. A future's "Sell" does not say so by itself. */
   const closesIf = (exits: boolean) => (!!closeSrc && single && !exits && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
   // Everything that defines the order, including the account it goes to.
-  const keyIf = (exits: boolean, px = limitPrice) => draftKey({ acct, closes: closesIf(exits), bracket: exits ? bracketReq(px) : null, order: exits ? null : request(px) })
+  const keyIf = (exits: boolean, px = limitPrice) => draftKey({ acct, legDraft, closes: closesIf(exits), bracket: exits ? bracketReq(px) : null, order: exits ? null : request(px) })
   /** The order on its way or sent. Its own fill changes the position, which must not add or drop its exits: that would be another order, free to send. */
   const outKey = goingOut || (phase.kind === 'outcome' && phase.sent) ? phase.key : undefined
   const outWithExits = bracket && !!outKey && outKey === keyIf(true)
@@ -628,6 +630,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
         if (o.replace || sentOrSending || closeSrc || lookup || !legs.length) {
           const t = ticketLegs(o.legs)
+          if (!o.replace && sentOrSending) setLegDraft((n) => n + 1)
           startDraft(t.legs, o.usualSize ? undefined : t.qty)
           if (o.replace && o.price !== undefined) {
             setPrice(quoteText(o.price))

@@ -272,6 +272,35 @@ test('a Shift-click after sending an option starts with the clicked leg alone', 
   await expect(t.review).toContainText('SELL 1 SPY')
 })
 
+test('a Shift-click matching the sent call at the same price starts the next spread', async () => {
+  const page = await open()
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, 'SPY')
+  const t = ticketOf(page)
+  const first = await clickOption(page, chain, 'cAsk')
+  await expect(t.ticket.locator('.qs-name')).toContainText(`${first.strike}C`)
+  // Keep the midpoint unchanged between the send and the next two clicks.
+  await a.app.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0].webContents
+    const send = wc.send.bind(wc)
+    wc.send = (channel, ...args) => {
+      if (channel !== 'md:quotes') send(channel, ...args)
+    }
+  })
+  await t.price.fill('')
+  await t.review.click()
+  await t.send.click()
+  await expect(t.ticket.locator('.ok-box')).toContainText('Sent')
+  await page.keyboard.down('Shift')
+  expect((await clickOption(page, chain, 'cAsk')).symbol).toBe(first.symbol)
+  await expect(t.price).toHaveValue('')
+  const next = await clickOption(page, chain, 'cBid', { rows: 1 })
+  await page.keyboard.up('Shift')
+  await expect(t.review).toContainText(`${first.strike}/${next.strike}C VERTICAL`)
+})
+
 for (const when of ['sending', 'unknown'] as const) {
   test(`an option added while a stock order is ${when} stands alone and leaves its result visible`, async () => {
     const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })

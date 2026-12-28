@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { legendFits, legendRoom, legendTop, lowSheet, overSheet } from '../lib/chartFit'
+import { legendFits, legendRoom, legendTop, lowSheet, overPane, overSheet } from '../lib/chartFit'
 
 it('keeps the legend off a small plot', () => {
   expect(legendFits(816, 197)).toBe(false)
@@ -17,6 +17,14 @@ it('prices end above a sheet over the chart, where there is room for both', () =
   // a sheet that fills the window, and a chart with the list below it
   expect(overSheet(bar, 402, 402)).toBe(bar)
   expect(overSheet({ ...bar, bottom: 0 }, 500, 361)).toMatchObject({ bottom: 0 })
+})
+
+it('says what of the notices is over a chart, wherever that stands', () => {
+  const strip = { x: 8, y: 640, width: 386, height: 56 }
+  expect(overPane(strip, { x: 0, y: 0, width: 402, height: 874 })).toEqual({ x0: 8, x1: 394, y0: 640, y1: 696 })
+  expect(overPane(strip, { x: 100, y: 400, width: 302, height: 400 })).toEqual({ x0: -92, x1: 294, y0: 240, y1: 296 })
+  expect(overPane(strip, { x: 0, y: 0, width: 402, height: 400 })).toBeUndefined()
+  expect(overPane(null, { x: 0, y: 0, width: 402, height: 874 })).toBeUndefined()
 })
 
 it("in full screen the legend moves up beside a housing, and stays below an iPad's status bar", () => {

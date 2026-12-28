@@ -103,6 +103,42 @@ describe('the phone look', () => {
     expect(paint().left.filter((t) => t.startsWith('Stop'))).toHaveLength(2)
   })
 
+  it('keeps the tags at the edge clear of what floats over the plot, and moves nothing else', () => {
+    const { chart, p, paint, at } = phone()
+    chart.setMotion(false)
+    chart.setOrders([stop(at(-60)), { ...stop(at(-70)), id: 's2', name: 'Low' }, { ...stop(at(80)), id: 't', name: 'Target', tone: 'up' }])
+    const tag = (word: string) => {
+      paint()
+      const t = p.overlay.ops.find((o) => o.op === 'text' && o.text.startsWith(word))!
+      return 'y' in t ? t.y : NaN
+    }
+    const [low, further, high] = [tag('Stop'), tag('Low'), tag('Target')]
+    const { top, bottom } = chart.mainPane
+    const range = [chart.mainScale.fromY(top), chart.mainScale.fromY(bottom)]
+    const strip = { x0: 8, x1: 458, y0: bottom - 40, y1: bottom + 16 }
+    chart.setOver(strip)
+    expect(tag('Stop')).toBeLessThan(strip.y0 - 9)
+    expect(tag('Stop') - tag('Low')).toBeCloseTo(low - further, 6)
+    expect(tag('Target')).toBe(high)
+    expect([chart.mainPane.top, chart.mainPane.bottom, chart.mainScale.fromY(top), chart.mainScale.fromY(bottom)]).toEqual([top, bottom, ...range])
+    // at the top, while a sheet has the bottom
+    chart.setOver({ ...strip, y0: high - 20, y1: high + 36 })
+    expect(tag('Target')).toBeGreaterThan(high + 36 + 9)
+    expect(tag('Stop')).toBe(low)
+    // it ends before the tags, or it is gone: they are where they were
+    chart.setOver({ ...strip, x1: 200 })
+    expect(tag('Stop')).toBe(low)
+    chart.setOver(strip)
+    chart.setOver()
+    expect([tag('Stop'), tag('Target')]).toEqual([low, high])
+    // a tap finds it where it is; it brings the line into view, so it comes last
+    chart.setOver(strip)
+    const tapped = vi.fn()
+    chart.on({ onTap: tapped })
+    press(chart, chart.plotWidth, tag('Stop'))
+    expect(tapped).toHaveBeenCalledWith(expect.objectContaining({ kind: 'edge', ids: ['s'] }))
+  })
+
   it('names a line that would run under the legend at the edge below it, and has no tap for it there', () => {
     const { chart, p, paint } = phone()
     const under = chart.mainScale.fromY(14 + 10)

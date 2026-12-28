@@ -52,7 +52,7 @@ function Panes({ tab, own, under, shape, insets }: { tab: Tab; own: ReactNode; u
     <div className="grow" style={{ position: 'relative', marginTop }}>
       {panes.chart && chart ? (
         <div key="chart" className="col" style={place(panes.chart)}>
-          <ChartPanel clear={chart} />
+          <ChartPanel clear={chart} pane={panes.chart} />
           {column && barUp ? (
             <UI.Glass className="barGlass" style={{ position: 'absolute', borderRadius: 24, ...barPlace(chart) }}>
               <SymbolBar />

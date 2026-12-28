@@ -4,9 +4,10 @@
 // bar, over a full screen chart too, and never push anything. One about an
 // order leaves by itself only when it went as asked.
 import type { PriceAlert } from '@tasty-desk/core/types'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { reachedAlerts, reachedWords, seenAlert } from '../lib/alerts'
 import { barTakes, onChart } from '../lib/barTakes'
+import { noticesAt } from '../lib/chartFit'
 import { conn } from '../lib/conn'
 import { barInColumn, noticesMost, panesIn, underBars } from '../lib/layout'
 import { asking, barSheet, orderToShow, ticketOpen } from '../lib/nav'
@@ -17,6 +18,7 @@ import { useLostExits, useResults, type Notice } from './Answers'
 import { NoticeStrip } from './NoticeStrip'
 import { barInsets } from './Page'
 import { windowShape } from './reserve'
+import { useSize } from './size'
 import { useTicketBeside } from './TicketPlace'
 import { useDark } from './theme'
 
@@ -65,18 +67,30 @@ export function FloatingNotices() {
   useEffect(() => {
     if (!many) setAll(false)
   }, [many])
-  if (!list.length || !shape) return null
+  const box = useRef<HTMLDivElement | null>(null)
+  const { h } = useSize(box)
   // beside a list they stand over the chart, as the bar does
-  const column = barInColumn(shape) && !full
-  const { chart } = column ? panesIn(shape, tab, { ticket, full, sizes, insets: bars }) : {}
+  const column = !!shape && barInColumn(shape) && !full
+  const { chart } = shape && column ? panesIn(shape, tab, { ticket, full, sizes, insets: bars }) : {}
   const left = Math.max(bars.left, chart?.x ?? 0)
-  const end = Math.min(shape.width - bars.right, chart ? chart.x + chart.width : Infinity)
+  const end = Math.min((shape?.width ?? 0) - bars.right, chart ? chart.x + chart.width : Infinity)
   // on the chart's floor, which is lower while the ticket is beside it and no bar is up
   const bottom = (column ? underBars(bars, ticket) : bars).bottom + (strip ? STRIP : 0)
+  const x = left + 8
+  const width = Math.min(end - left - 16, 440)
+  const there = !!shape && list.length > 0 && h > 0
+  const y = sheet ? bars.top + 8 : (shape?.height ?? 0) - bottom - 8 - h
+  useEffect(() => {
+    if (!there) return
+    noticesAt.set({ x, y, width, height: h })
+    return () => noticesAt.set(null)
+  }, [there, x, y, width, h])
+  if (!list.length || !shape) return null
   return (
     <div
+      ref={box}
       className={dark ? 'td bare notices' : 'td td-light bare notices'}
-      style={{ left: left + 8, ...(sheet ? { top: bars.top + 8 } : { bottom: bottom + 8 }), width: Math.min(end - left - 16, 440) }}
+      style={{ left: x, ...(sheet ? { top: bars.top + 8 } : { bottom: bottom + 8 }), width }}
       data-testid="notices"
     >
       {many ? (

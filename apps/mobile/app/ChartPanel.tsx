@@ -13,7 +13,7 @@ import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assistive } from '../lib/assistive'
 import { barTakes, onChart, sayInBar } from '../lib/barTakes'
-import { legendFits, legendRoom, legendTop, overSheet } from '../lib/chartFit'
+import { legendFits, legendRoom, legendTop, noticesAt, overPane, overSheet } from '../lib/chartFit'
 import { chartHere, type ChartControls } from '../lib/chartHere'
 import { applyLook, keepLook, matchLook } from '../lib/chartPrefs'
 import { SERIES_LABEL, TOOL_LABEL, engineInterval } from '../lib/chartWords'
@@ -25,7 +25,7 @@ import { useStrikeScale } from '../lib/followed'
 import { haptic } from '../lib/haptics'
 import { TEST_HOOKS } from '../lib/hooks'
 import { useInterval } from '../lib/intervals'
-import type { Insets } from '../lib/layout'
+import type { Insets, Rect } from '../lib/layout'
 import { barSheet, ticketOpen } from '../lib/nav'
 import { cancelOrder, changePrice, openTrade } from '../lib/orderEntry'
 import { useFresh, useQuote } from '../lib/quotes'
@@ -69,8 +69,8 @@ interface Touched {
   y: number
 }
 
-/** `clear`: what of it the system's bars, and a panel over it, cover: the plot runs beneath them, prices and times stay clear. */
-export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets; testID?: string }) {
+/** `clear`: what of it the system's bars, and a panel over it, cover: the plot runs beneath them, prices and times stay clear. `pane`: where it stands in the window. */
+export function ChartPanel({ clear: covered, pane, testID = 'chart' }: { clear: Insets; pane?: Rect; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
   const title = nameOf(symbol.symbol, symbol.instrumentType)
   const still = useStore(noCanvas)
@@ -163,6 +163,9 @@ export function ChartPanel({ clear: covered, testID = 'chart' }: { clear: Insets
   const header = useHeaderHeight()
   const room = legendRoom(clear.top, header, rail, full ? 3 : 2)
   useEffect(() => engine.setLegendRoom(room, room && header), [engine, room, header])
+  // a notice says what became of an order: its stop, out of view, is named beside it and not under it
+  const notices = useStore(noticesAt)
+  useEffect(() => engine.setOver(overPane(notices, pane)), [engine, notices, pane])
   // the bar would shine through it, as through the bar's own sheets
   const open = shown && !!sheet
   useEffect(() => {

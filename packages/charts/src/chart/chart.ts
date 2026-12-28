@@ -39,7 +39,7 @@ import { getIndicator, type IndicatorConfig, IndicatorInstance, type OutputStyle
 import type { Params } from '../indicators/types.ts'
 import { crispLine, DASHED, DOTTED, type Painter, SOLID } from '../render/painter.ts'
 import { darkTheme, type ChartTheme } from '../render/theme.ts'
-import { boxAt, LEGEND_FOOT, type LegendItem, paintClock, paintLegend, paintLines, paintMeasure, paintPrices, PHONE, type PhoneBox, type PhoneLine, type PhonePlace, settle } from './phoneLook.ts'
+import { boxAt, LEGEND_FOOT, type LegendItem, paintClock, paintLegend, paintLines, paintMeasure, paintPrices, PHONE, type PhoneBox, type PhoneLine, type PhonePlace, type PlotBox, settle } from './phoneLook.ts'
 import {
   drawArea,
   drawBaseline,
@@ -268,6 +268,7 @@ export class ChartEngine {
   private levels: readonly PriceLevel[] = []
   private legendRoom = 0
   private legendFoot = 0
+  private over?: PlotBox
 
   // options
   theme: ChartTheme
@@ -1364,6 +1365,14 @@ export class ChartEngine {
     this.invalidate(LAYER_ALL)
   }
 
+  /** Phone look: what floats over the chart for a while, in its own points. Nothing moves but the tags at the edge that it would cover. */
+  setOver(over?: PlotBox): void {
+    const was = this.over
+    if (was === over || (was && over && was.x0 === over.x0 && was.x1 === over.x1 && was.y0 === over.y0 && was.y1 === over.y1)) return
+    this.over = over
+    this.invalidate(LAYER_ALL)
+  }
+
   /** Phone look: the line in hand, which shows a handle and can be dragged. */
   get selectedLine(): string | null {
     return this.lineId
@@ -2154,7 +2163,7 @@ export class ChartEngine {
 
   private phonePlace(): PhonePlace {
     const { top, bottom } = this.mainPane
-    return { left: this.insets.left, plotW: this.plotWidth, axisW: this.axisWidth, width: this.width, top, tagsFrom: this.tagsFrom(), bottom, ground: this.theme.background }
+    return { left: this.insets.left, plotW: this.plotWidth, axisW: this.axisWidth, width: this.width, top, tagsFrom: this.tagsFrom(), bottom, over: this.over, ground: this.theme.background }
   }
 
   private lastClose(): number | undefined {

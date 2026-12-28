@@ -49,7 +49,16 @@ export interface PhonePlace {
   /** Nothing of a line stands above it: the legend is there, and buttons. */
   tagsFrom: number
   bottom: number
+  /** What floats over the plot for a while: tags at the edge stand clear of it. */
+  over?: PlotBox
   ground: string
+}
+
+export interface PlotBox {
+  x0: number
+  x1: number
+  y0: number
+  y1: number
 }
 
 export interface PhoneLine {
@@ -244,10 +253,19 @@ export function paintPrices(p: Painter, g: PhonePlace, lines: readonly PhoneLine
     const own = list.length > EDGE_TAGS ? list.slice(0, EDGE_TAGS - 1) : list
     const more = list.slice(own.length)
     const rows = [...own.map((l) => ({ ids: [l.id], text: l.edge!, color: l.color })), ...(more.length ? [{ ids: more.map((l) => l.id), text: `${more.length} more`, color: more[0]!.color }] : [])]
+    const said = rows.map((r) => `${r.text} ${up ? '↑' : '↓'}`)
+    const widths = said.map((text) => Math.ceil(p.measureText(text)) + 2 * PAD)
+    const tall = rows.length * (h + 3)
     let y = up ? g.tagsFrom : g.bottom - 3 - h
-    for (const r of rows) {
-      const text = `${r.text} ${up ? '↑' : '↓'}`
-      const w = Math.ceil(p.measureText(text)) + 2 * PAD
+    // clear of what floats there, on its side towards the middle, where that leaves room; beside a price a tag starts further left
+    const { over } = g
+    if (over && over.x1 > g.plotW - GAP - Math.max(...widths) && over.x0 < right) {
+      if (up && over.y0 < y + tall && over.y1 > y && over.y1 + 3 + tall <= g.bottom) y = over.y1 + 3
+      else if (!up && over.y1 > y + h - tall && over.y0 < y + h && over.y0 - tall >= g.tagsFrom) y = over.y0 - 3 - h
+    }
+    for (const [i, r] of rows.entries()) {
+      const text = said[i]!
+      const w = widths[i]!
       edges.push({ ...r, text, x: right - w, y, w })
       y += up ? h + 3 : -h - 3
     }

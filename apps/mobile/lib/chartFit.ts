@@ -1,5 +1,14 @@
 // What fits on the plot at its size, and beside a sheet over it.
-import type { Insets } from './layout'
+import type { Insets, Rect } from './layout'
+import { createStore } from './store'
+
+/** Where the floating notices are in the window. A chart under them keeps its tags at the edge in view (`overPane`). */
+export const noticesAt = createStore<Rect | null>(null)
+/** What of that is over a pane, in the pane's own points. */
+export const overPane = (r: Rect | null, pane: Rect | undefined) =>
+  r && pane && r.x < pane.x + pane.width && r.x + r.width > pane.x && r.y < pane.y + pane.height && r.y + r.height > pane.y
+    ? { x0: r.x - pane.x, x1: r.x + r.width - pane.x, y0: r.y - pane.y, y1: r.y + r.height - pane.y }
+    : undefined
 
 /** below this the plot stops being readable */
 const PLOT = 200

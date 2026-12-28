@@ -6,7 +6,7 @@
 // in reach at the bottom; the faces are TicketForm and TicketReview.
 import { nameOf, underlyingSymbol } from '@tasty-desk/core/symbols'
 import { One } from 'one'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { unseen } from '../lib/answers'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
@@ -87,16 +87,16 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
     if (keys) requestAnimationFrame(showField)
   }, [keys])
 
-  // each face starts at its top
+  // each face starts at its top, but for why an order did not go out: where that has no room above a Review held at the foot, it scrolls into view
   const body = useRef<HTMLDivElement | null>(null)
+  const why = useRef<HTMLDivElement | null>(null)
+  const toStart = () => requestAnimationFrame(() => (held && why.current ? why.current.scrollIntoView({ block: 'nearest' }) : body.current?.scrollTo({ top: 0 })))
   const said = phase.kind === 'failed' ? phase : phase.kind === 'reviewed' ? phase.intent.id : view
-  useEffect(() => {
-    requestAnimationFrame(() => body.current?.scrollTo({ top: 0 }))
-  }, [said])
+  useEffect(() => void toStart(), [said])
   // and so does the ticket once it is opened or its keyboard went, where only its top may show
   const [up, inSheet] = [keys > 0, !!onNeeds]
   useEffect(() => {
-    if (open && !up && inSheet) requestAnimationFrame(() => body.current?.scrollTo({ top: 0 }))
+    if (open && !up && inSheet) toStart()
   }, [open, up, inSheet])
 
   const head = useRef<HTMLDivElement | null>(null)
@@ -154,7 +154,7 @@ export function Ticket({ testID = 'ticket', open = true, close, onNeeds, spare, 
         }}
       >
         {view === 'form' ? (
-          <TicketForm draft={d} first={part} risk={risk} riskBox={riskBox} onTyping={setTyping} after={<NotSent phase={phase} />} foot={held ? null : <>{bottom}<div style={{ height: spare, flex: 'none' }} /></>} />
+          <TicketForm draft={d} first={part} risk={risk} riskBox={riskBox} onTyping={setTyping} after={<NotSent phase={phase} box={why} />} foot={held ? null : <>{bottom}<div style={{ height: spare, flex: 'none' }} /></>} />
         ) : phase.kind === 'sent' ? (
           <TicketSent phase={phase} part={part} />
         ) : phase.kind !== 'editing' ? (
@@ -179,7 +179,7 @@ function rowsOf(body: HTMLElement): TicketRow[] {
     const { top, height } = e.getBoundingClientRect()
     return { top: top - from, height, keep }
   }
-  return parts.flatMap(inside).flatMap((e) => (has(e, 'tkFields') ? inside(e).map((c, i) => at(c, !i)) : has(e, 'tkRows') ? inside(e).map((c) => at(c)) : [at(e)]))
+  return parts.flatMap(inside).flatMap((e) => (has(e, 'tkFields') ? inside(e).map((c, i) => at(c, !i)) : has(e, 'tkRows') ? inside(e).map((c) => at(c, has(e, 'tkWhyNot'))) : [at(e)]))
 }
 
 /** Asks the server what this order would do. Nothing is sent. */
@@ -219,10 +219,10 @@ function ReviewButton({ draft: d, gate, keys }: { draft: TicketDraft; gate: Gate
 }
 
 /** Why the last order asked for or sent from here did not go out: the fields are still as they were for it. */
-function NotSent({ phase: p }: { phase: Phase }) {
+function NotSent({ phase: p, box }: { phase: Phase; box: RefObject<HTMLDivElement | null> }) {
   if (p.kind === 'failed')
     return (
-      <div className="tkRows" data-testid="ticket-review-result">
+      <div ref={box} className="tkRows tkWhyNot" data-testid="ticket-review-result">
         {p.messages.map((m, i) => (
           <span key={i} className="tkSaid down">
             {plainWords(m)}
@@ -232,7 +232,7 @@ function NotSent({ phase: p }: { phase: Phase }) {
     )
   if (p.kind !== 'sent') return null
   return (
-    <div className="tkRows" data-testid="ticket-result">
+    <div ref={box} className="tkRows tkWhyNot" data-testid="ticket-result">
       <IntentOutcome intent={p.intent} testID="ticket-outcome" />
     </div>
   )

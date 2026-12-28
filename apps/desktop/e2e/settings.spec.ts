@@ -369,6 +369,7 @@ test('Orders & alerts says how many alerts wait, and leads to their one list, ne
   const list = page.getByRole('dialog', { name: 'Price alerts' })
 
   await choose('settings')
+  await expect(screen()).toBeVisible()
   await to('Orders & alerts')
   const pane = screen().getByRole('tabpanel')
   await expect(pane).toContainText('None waiting')
@@ -426,6 +427,7 @@ test('an order under review survives it, and no key reaches the desk behind', as
 
   const tabs = await page.locator('.dv-tab').allTextContents()
   await choose('settings')
+  await expect(screen()).toBeVisible()
   for (const name of ALL) {
     await to(name)
     // even with the desk's own button or box given the focus

@@ -193,7 +193,7 @@ const faultsAt = (width: number) => {
     const r = c.getBoundingClientRect()
     if (r.right > innerWidth || (n && r.left < all[n - 1]!.getBoundingClientRect().right)) faults.push(`${c.className} at ${r.left}-${r.right}`)
   })
-  const firm = [...bar.querySelectorAll('.env, .agents-btn, .badge.warn, .settings-btn, .lock-btn, .results-bar :is(.outcome, .ghost)')]
+  const firm = [...bar.querySelectorAll('.env, .agents-btn, .badge.warn, .lock-btn, .results-bar :is(.outcome, .ghost)')]
   for (const el of firm) if (cut(el) || !el.checkVisibility()) faults.push(`${el.className} is cut`)
   // beside a result a light that is fine may go (styles.css); beside news alone it may not
   if (!bar.querySelector('.order-results.some')) for (const el of bar.querySelectorAll('.conn')) if (cut(el) || !el.checkVisibility()) faults.push(`the light "${el.textContent}" is cut`)
@@ -205,7 +205,7 @@ const faultsAt = (width: number) => {
   return faults.map((f) => `${width}: ${f}`)
 }
 
-test('at any width, in every look, order news pushes neither LIVE, READ-ONLY, the account nor the gear out of the status bar', async () => {
+test('at any width, in every look, order news pushes neither LIVE, READ-ONLY nor the account out of the status bar', async () => {
   test.setTimeout(240_000)
   sim = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
   a = await launch({ server: sim })
@@ -259,7 +259,7 @@ test('in the smallest window order news keeps the side, the quantity and the sym
     await page.evaluate((l) => window.tasty.setLook(l as any), look)
     await expect(pop.locator('html')).toHaveAttribute('data-look', look)
     await expect.poll(() => words.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth), look).toBe(true)
-    for (const name of ['.news-more', '.env', '.acct-select', '.agents-btn', '.settings-btn', '.lock-btn']) await expect(pop.locator(`.statusbar ${name}`), `${name}, ${look}`).toBeInViewport({ ratio: 1 })
+    for (const name of ['.news-more', '.env', '.acct-select', '.agents-btn', '.lock-btn']) await expect(pop.locator(`.statusbar ${name}`), `${name}, ${look}`).toBeInViewport({ ratio: 1 })
   }
   // the warning stays too, with agents on, and then which server it is stands in the title bar alone
   await page.evaluate(async () => {
@@ -271,7 +271,7 @@ test('in the smallest window order news keeps the side, the quantity and the sym
     await page.evaluate((l) => window.tasty.setLook(l as any), look)
     await expect(pop.locator('html')).toHaveAttribute('data-look', look)
     await expect.poll(() => words.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth), `READ-ONLY, ${look}`).toBe(true)
-    for (const name of ['.titlebar .env-tag', '.statusbar .badge.warn', '.statusbar .acct-select', '.statusbar .agents-btn', '.statusbar .settings-btn', '.statusbar .lock-btn']) await expect(pop.locator(name), `${name}, ${look}`).toBeInViewport({ ratio: 1 })
+    for (const name of ['.titlebar .env-tag', '.statusbar .badge.warn', '.statusbar .acct-select', '.statusbar .agents-btn', '.statusbar .lock-btn']) await expect(pop.locator(name), `${name}, ${look}`).toBeInViewport({ ratio: 1 })
   }
   // a light that is not fine stays
   const light = pop.locator('.statusbar .conn').first()

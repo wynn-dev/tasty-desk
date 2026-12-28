@@ -139,7 +139,6 @@ const barFaults = (w: number, count: number) => {
 
   const lock = bar.querySelector('.lock-btn')!
   if (!inside(lock) || box(lock).width !== 20 || innerWidth - box(lock).right !== 8) faults.push(`Lock at ${box(lock).left}-${box(lock).right}`)
-  if (!inside(bar.querySelector('.settings-btn')!)) faults.push('no way to Settings')
   const acts = [...bar.querySelectorAll('.results-bar .ghost, .results-bar .act')]
   if (!count !== !acts.length) faults.push(`${acts.length} of Show and Dismiss`)
   for (const el of acts) if (!inside(el) || cut(el)) faults.push(`${el.textContent} at ${box(el).left}-${box(el).right}`)
@@ -300,7 +299,7 @@ test('what happened is whole in the status bar at every width a desk can have, w
                 words.selectNodeContents(el)
                 const need = words.getBoundingClientRect()
                 const whole = el.textContent === ${JSON.stringify(said)} && el.scrollWidth <= el.clientWidth && need.width > 10 && need.height < 20 && at(r.left + 1) && at(r.right - 1)
-                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .settings-btn, .lock-btn, .badge.warn)')].filter((b) => b.matches('.settings-btn') && !b.checkVisibility() || b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
+                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn, .badge.warn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
                 const only = [...document.querySelectorAll('.statusbar > .badge.warn')].filter((b) => ${width} > 800 && !b.checkVisibility())
                 return [...only.map(() => '${width}: no READ-ONLY'), ...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
               })()`))
@@ -337,82 +336,89 @@ test('what happened is whole in the status bar at every width a desk can have, w
   await sweepLooks('a full bar, refused')
 })
 
-for (const { beside, looks, last } of [
-  { beside: 'a result', looks: ['workstation', 'terminal'], last: 760 },
-  { beside: 'order news', looks: ['graphite', 'workstation', 'terminal', 'daylight'], last: 540 }
+for (const { beside, wide } of [
+  { beside: 'a result', wide: 1280 },
+  { beside: 'order news', wide: 820 }
 ])
-  test(`beside ${beside} in a narrow READ-ONLY window only the name of a server that is up leaves the status bar`, async () => {
-    const server = await simServer()
+  test(`beside ${beside} the gear gives way in a narrow window: ⌘, and the badge of the server open Settings, and what is wrong with the server is whole, READ-ONLY or not`, async () => {
+    const server = await simServer({ on: 'submit', kind: 'fail-before' })
     a = await launch({ server })
     const { page, app } = a
     await expectConnected(page)
     const [pop] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: 'Move to a new window' }).first().click()])
     await expectConnected(pop)
-    await page.evaluate(() => Promise.all([(window as any).tasty.updateAgent({ enabled: true }), (window as any).tasty.updateSettings({ readOnly: true })]))
     const bar = pop.locator('.statusbar')
-    await expect(bar.getByText('READ-ONLY')).toBeAttached()
-    await expect(bar.locator('.agents-btn .badge.on')).toBeAttached()
+    const [env, gear] = [bar.locator('.env'), bar.locator('.settings-btn')]
     const win = await app.browserWindow(pop)
     const send = (channel: string, data: unknown) => win.evaluate((w, [channel, data]) => w.webContents.send(channel as string, data), [channel, data] as const)
-    const at = Date.now() + 3_600_000
+    const size = async (width: number) => {
+      await win.evaluate((w, width) => w.setBounds({ x: 0, y: 0, width, height: 380 }), width)
+      await pop.waitForFunction((width) => innerWidth === width, width)
+    }
+    await size(480)
+    await expect(gear).toBeInViewport({ ratio: 1 })
     if (beside === 'a result') {
-      const intent = { id: 'made', accountNumber: '5WT00001', env: 'mock', own: true, followed: true, summary: ['Cancel order #1000', 'Buy to Open 10 SPY 271215C00900000 (Equity Option)', 'Limit $1.01 debit, Day', 'Account 5WT00001'], warnings: [], createdAt: at, updatedAt: at, ...OUTCOMES['FILLED before the cancel took effect'] }
-      await send('intent:update', intent)
-      await send('intent:results', [{ id: intent.id, at, accountNumber: '5WT00001', intent }])
-      await expect(bar.locator('.outcome')).toHaveText('FILLED before the cancel took effect')
+      await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
+      await expect(bar.locator('.results-more')).toContainText('1 result')
     } else {
+      const at = Date.now()
       await send('news:update', { items: [{ id: '5WT00001:1', accountNumber: '5WT00001', orderId: '1', kind: 'fill', words: 'Bought 10 AAPL', price: ' at 182.41', at, told: at }], muted: false })
       await expect(bar.locator('.news-words')).toHaveText('Bought 10 AAPL')
     }
 
-    const env = bar.locator('.env')
-    const whole = async (what: string, name: string) => {
-      await expect(bar.locator(name), what).toBeInViewport({ ratio: 1 })
-      expect(await bar.locator(name).evaluate((el) => el.scrollWidth - el.clientWidth), `${what}: ${name} is cut`).toBeLessThanOrEqual(0)
+    const chosen = pop.getByRole('dialog', { name: 'Settings' }).getByRole('tab', { selected: true })
+    const shut = async () => {
+      await pop.keyboard.press('Escape')
+      await expect(chosen).toHaveCount(0)
     }
-    /** At the last width where the name goes, and in the smallest window. */
-    const each = async (state: string, check: (what: string) => Promise<void>) => {
-      for (const look of looks) {
+    await expect(gear).toBeHidden()
+    await env.click()
+    await expect(chosen).toContainText('Connection')
+    await shut()
+    await win.evaluate((w) => {
+      const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
+      Menu.getApplicationMenu().getMenuItemById('settings').click({}, w, w.webContents)
+    })
+    await expect(chosen).toContainText('Look')
+    await shut()
+    await size(wide)
+    await expect(gear).toBeInViewport({ ratio: 1 })
+
+    await page.evaluate(() => Promise.all([(window as any).tasty.updateAgent({ enabled: true }), (window as any).tasty.updateSettings({ readOnly: true })]))
+    await expect(bar.getByText('READ-ONLY')).toBeAttached()
+    await expect(bar.locator('.agents-btn .badge.on')).toBeAttached()
+    /** In every look at the width where the name of a server that is up goes beside order news, and in the smallest window. */
+    const states = async (state: string, up = false) => {
+      for (const look of ['workstation', 'terminal', 'daylight', 'graphite']) {
         await page.evaluate((l) => (window as any).tasty.setLook(l), look)
         await expect(pop.locator('html')).toHaveAttribute('data-look', look)
-        for (const width of [last, 480]) {
-          await win.evaluate((w, width) => w.setBounds({ x: 0, y: 0, width, height: 380 }), width)
-          await pop.waitForFunction((width) => innerWidth === width, width)
+        for (const width of [540, 480]) {
+          await size(width)
           const what = `${state}, ${look}, ${width}`
-          await check(what)
-          await whole(what, '.settings-btn')
-          await whole(what, '.lock-btn')
+          await expect(gear, what).toBeHidden()
+          if (up && beside === 'order news') {
+            await expect(env, what).toBeHidden()
+            await expect(pop.locator('.titlebar .env-tag'), what).toBeInViewport({ ratio: 1 })
+            continue
+          }
+          await expect(env, what).toBeInViewport({ ratio: 1 })
+          expect(await env.evaluate((el) => el.scrollWidth - el.clientWidth), `${what}: the badge is cut`).toBeLessThanOrEqual(0)
         }
       }
     }
-    await each('up', async (what) => {
-      await expect(env, what).toBeHidden()
-      await expect(pop.locator('.titlebar .env-tag'), what).toBeInViewport({ ratio: 1 })
-      await whole(what, '.badge.warn')
-    })
-
+    await states('up', true)
     const status = await pop.evaluate(() => (window as any).tasty.status())
     await send('status:update', { ...status, env: 'unknown' })
     await expect(env).toHaveText('UNKNOWN')
-    await each('unknown', async (what) => {
-      await whole(what, '.env')
-      await whole(what, '.badge.warn')
-    })
-
+    await states('unknown')
     await server.stop()
     servers = []
     await expect(env).toHaveText('OFFLINE')
-    // nothing is sent now: beside a result READ-ONLY gives way to that
-    const away = async (what: string) => {
-      await whole(what, '.env')
-      if (beside === 'order news') await whole(what, '.badge.warn')
-    }
-    await each('offline', away)
-
+    await states('offline')
     const updates = await pop.evaluate(async () => (await (window as any).tasty.init()).boot.updates)
     await send('update:state', { ...updates, server: { ...updates.server, restarting: true } })
     await expect(env).toHaveText('SERVER IS UPDATING')
-    await each('updating', away)
+    await states('updating')
   })
 
 test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {

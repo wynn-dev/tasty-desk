@@ -1929,17 +1929,19 @@
 /* Wider type: with a result in the status bar its lesser parts give way sooner, so READ-ONLY and every button stay whole. */
 @scope (:is([data-look='workstation'], [data-look='terminal'])) to ([data-look]) {
   @media (max-width: 1200px) {
-    .statusbar:has(.order-results.some) :is(.update-btn, .conn-connected .conn-label, .conn-detail),
-    .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
+    .statusbar:has(.order-results.some) :is(.settings-btn, .update-btn, .conn-connected .conn-label, .conn-detail) {
       display: none;
     }
   }
   @media (max-width: 1100px) {
-    .statusbar:has(.order-results.some) :is(.conn-connected, .clock) {
+    .statusbar:has(.order-results.some) .conn-connected {
       display: none;
     }
   }
   @media (max-width: 1000px) {
+    .statusbar:has(.order-results.some) > .clock {
+      display: none;
+    }
     .statusbar:has(.order-results.some) {
       column-gap: 6px;
     }
@@ -1966,12 +1968,6 @@
     .results-bar .words {
       gap: 3px;
       padding: 0 3px;
-    }
-  }
-  /* READ-ONLY and the gear are whole here too: which server it is stays in the title bar. That it is not simply up is always said */
-  @media (max-width: 760px) {
-    .statusbar:has(.order-results.some):has(> .badge.warn) > :is(.env-mock, .env-sandbox, .env-production) {
-      display: none;
     }
   }
 }

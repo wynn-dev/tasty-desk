@@ -3012,8 +3012,8 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
     display: none;
   }
-  /* an update can wait until the result is read */
-  .statusbar:has(.order-results.some) .update-btn {
+  /* a setting or an update can wait until the result is read */
+  .statusbar:has(.order-results.some) :is(.settings-btn, .update-btn) {
     display: none;
   }
 }
@@ -3044,10 +3044,10 @@ body:has(.app.locked) .modal-backdrop {
     column-gap: 8px;
   }
 }
-/* side, size and symbol of order news are read before an update; the account keeps its number */
+/* side, size and symbol of order news are read before a setting or an update; the account keeps its number */
 @media (max-width: 800px) {
   .statusbar:has(.order-news button) {
-    & .update-btn {
+    & :is(.settings-btn, .update-btn) {
       display: none;
     }
     & > .acct-select {
@@ -3113,11 +3113,8 @@ body:has(.app.locked) .modal-backdrop {
     }
   }
 }
-/* In the smallest the alerts are reached by the gear. With READ-ONLY there too, which server it is stays in the title bar alone, but not that it is not simply up */
+/* With READ-ONLY there too, which server it is stays in the title bar alone, but not that it is not simply up */
 @media (max-width: 540px) {
-  .statusbar:has(.order-news button) .alerts-btn {
-    display: none;
-  }
   .statusbar:has(.order-news button):has(> .badge.warn) > :is(.env-mock, .env-sandbox, .env-production) {
     display: none;
   }

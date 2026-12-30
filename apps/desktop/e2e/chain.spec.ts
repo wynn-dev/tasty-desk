@@ -252,14 +252,19 @@ test('spot’s tag covers no strike and no other name, at any width of the panel
         const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
         const probe = document.createElement('canvas').getContext('2d')!
         probe.fillStyle = accent
+        const ox = () => ctx.getTransform().e / (window.devicePixelRatio || 1)
         ctx.fillRect = function (x, y, w, h) {
+          const l = x + ox()
+          const r = l + w
+          // A repainted cell, header or body covers whatever was drawn there in an earlier frame.
+          if (this.globalAlpha === 1 && w >= 10 && h >= 18) drawn = drawn.filter((d) => d.r <= l || d.l >= r || d.b <= y || d.t >= y + h)
           // the tag, not spot's line
-          if (this.fillStyle === probe.fillStyle && h > 2) drawn.push({ is: 'tag', bold: false, l: x, r: x + w, t: y, b: y + h })
+          if (this.fillStyle === probe.fillStyle && h > 2) drawn.push({ is: 'tag', bold: false, l, r, t: y, b: y + h })
           fillRect.call(this, x, y, w, h)
         }
         ctx.fillText = function (s: string, x: number, y: number) {
           const w = this.measureText(s).width
-          const l = this.textAlign === 'center' ? x - w / 2 : this.textAlign === 'right' ? x - w : x
+          const l = (this.textAlign === 'center' ? x - w / 2 : this.textAlign === 'right' ? x - w : x) + ox()
           drawn.push({ is: s, bold: /600|700|bold/.test(this.font), l, r: l + w, t: y - 4, b: y + 4 })
           fillText.call(this, s, x, y)
         }

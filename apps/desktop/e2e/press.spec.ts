@@ -406,7 +406,16 @@ test('chain: another tab and back keeps the chain at the money, or where the rea
   await chain.getByRole('button', { name: '±40', exact: true }).click()
   await drawnAtMoney(chain)
   const canvas = chain.locator('canvas.grid-canvas')
-  const place = () => canvas.evaluate((el: any) => ({ row: el.__grid.visibleRows()[0] as number, money: el.__grid.levels().atm as number, top: el.closest('.grid-scroll').scrollTop as number }))
+  const place = () =>
+    canvas.evaluate((el: any) => {
+      const box = el.closest('.grid-scroll') as HTMLElement
+      return {
+        row: el.__grid.visibleRows()[0] as number,
+        money: el.__grid.levels().atm as number,
+        top: box.scrollTop,
+        room: box.scrollHeight - box.clientHeight - box.scrollTop
+      }
+    })
   await page.evaluate(() => ((document.querySelector('[data-panel="chain"]')!.closest('.dv-groupview') as HTMLElement).dataset.t = 'x'))
   const tabs = page.locator('.dv-groupview[data-t=x] .dv-tab')
   const awayAndBack = async () => {
@@ -422,9 +431,12 @@ test('chain: another tab and back keeps the chain at the money, or where the rea
   // the price may have moved a row meanwhile: the money keeps its place
   expect(Math.abs(after.row - after.money - (before.row - before.money))).toBeLessThanOrEqual(1)
 
+  // Stay inside the list's scroll range if spot moved a row while away.
+  const step = after.room >= 22 ? Math.min(3, Math.floor(after.room / 22)) : -Math.min(3, Math.floor(after.top / 22))
+  expect(step).not.toBe(0)
   await canvas.hover()
-  await page.mouse.wheel(0, 66)
-  await expect.poll(async () => (await place()).row).toBe(after.row + 3)
+  await page.mouse.wheel(0, step * 22)
+  await expect.poll(async () => (await place()).row).toBe(after.row + step)
   const scrolled = await place()
   await awayAndBack()
   expect(await place()).toMatchObject({ row: scrolled.row, top: scrolled.top })

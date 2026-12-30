@@ -2861,7 +2861,14 @@ describe('there is one record of an order, of what tastytrade reported; where it
       }
       /** What a read of an order, or of the orders of today, is answered with. What nobody here asked for gets nothing. */
       let answer: any
-      const reads = () => intercept((m, p) => m === 'GET' && /^orders(\/9|$)/.test(p) && answer !== 'as listed' && (answer ? { data: p === 'orders' ? { items: [answer] } : answer } : Promise.reject(new Error('HTTP 503'))))
+      const reads = () =>
+        intercept(
+          (m, p) =>
+            m === 'GET' &&
+            /^orders(\/|$)/.test(p) &&
+            answer !== 'as listed' &&
+            (answer && p !== 'orders/live' ? { data: p === 'orders' ? { items: [answer] } : answer } : Promise.reject(new Error('HTTP 503')))
+        )
       reads()
       const tell = async (r: Report) => {
         if (r.as === 'stream') d!.socket().push('Order', raw(r))

@@ -129,6 +129,19 @@ test('a late answer never replaces a newer push, and an older push never hides w
   }
 })
 
+test('a first read still under way when the link drops leaves the settings unknown', async () => {
+  const store = await import('../src/renderer/src/store/app')
+  const old = delayedReply()
+  agentStatus.mockReturnValueOnce(old.promise)
+  await store.initAppStores()
+  await vi.waitFor(() => expect(agentStatus).toHaveBeenCalledTimes(1))
+  link('connecting')
+  old.resolve(strict)
+  await old.promise
+  await Promise.resolve()
+  expect(store.agentBox.get()).toBeNull()
+})
+
 test('agent settings are unknown while disconnected, and a read from before does not bring them back', async () => {
   const store = await connectedStore(strict)
   const old = delayedReply()

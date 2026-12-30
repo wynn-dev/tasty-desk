@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { AgentChange } from '../src/shared/desktop'
 import type { AgentSettings } from '../src/shared/types'
 import type { OrderGrant } from '../src/main/lock'
 import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
@@ -72,9 +73,9 @@ describe('loosening the server needs a fresh check (round 3, finding 4)', () => 
       [{ requireApproval: true, enabled: true }, ['agent.status', 'agent.update']],
       [{ requireApproval: false }, ['agent.status', 'agent.update']],
       [{ permissions: { 'orders:place': true } }, ['agent.status', 'agent.update']],
-      [{ accounts: [] }, ['agent.status', 'agent.update']],
+      [{ accounts: { A: false } }, ['agent.status', 'agent.update']],
       [{ maxNotional: 1 }, ['agent.status', 'agent.update']]
-    ] as [Partial<AgentSettings>, string[]][]) {
+    ] as [AgentChange, string[]][]) {
       const { calls, c, lock } = setup()
       await updateAgentSettings(lock, c, patch)
       expect(calls, JSON.stringify(patch)).toEqual(sent)

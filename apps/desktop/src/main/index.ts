@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, autoUpdater, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
-import type { BootState, DesktopInit, Freshness, LockSettings, OrdersToShow, StartupMark, StartupTimes } from '@shared/desktop'
+import type { AgentChange, BootState, DesktopInit, Freshness, LockSettings, OrdersToShow, StartupMark, StartupTimes } from '@shared/desktop'
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelPlan, type LinkUpdate } from '@shared/ipc'
 import { asLook, lookOf } from '@shared/looks'
@@ -13,7 +13,6 @@ import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
 import type {
   AccountSnapshot,
   AgentApproval,
-  AgentSettings,
   Instrument,
   IntentOutcome,
   LinkColor,
@@ -1189,7 +1188,7 @@ function registerIpc() {
   handle(IPC.removeAlerts, (_e, ids: string[]) => alerts.remove(ids))
 
   handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : null))
-  handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => updateAgentSettings(lock, client(), patch ?? {}))
+  handle(IPC.agentUpdate, (_e, change: AgentChange) => updateAgentSettings(lock, client(), change ?? {}))
   handle(IPC.agentRegenerateToken, () => {
     lock.assertUnlocked()
     return call('agent.regenerateToken')

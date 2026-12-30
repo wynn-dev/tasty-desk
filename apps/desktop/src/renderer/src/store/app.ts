@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { workingOrders } from '@tasty-desk/core/replaced'
 import type { AlertsView } from '@shared/alerts'
-import type { Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
-import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { AgentChange, Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
+import type { AccountSnapshot, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { LinkUpdate } from '@shared/ipc'
 import type { OrderResult } from '@shared/results'
 import type { Updates } from '@shared/update'
@@ -22,7 +22,7 @@ export const linkBox = new Box<LinkState>({})
 /** Agent access as the server last said it is; null while that is unknown: not connected, or not heard yet. */
 export const agentBox = new Box<AgentStatus | null>(null)
 /** Changes to it that the server has not confirmed yet. */
-export const agentEdits = new Box<Partial<AgentSettings>[]>([])
+export const agentEdits = new Box<AgentChange[]>([])
 export const lockBox = new Box<LockState | null>(null)
 export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
@@ -106,7 +106,7 @@ export async function refreshAgent() {
 }
 
 /** The change is in `agentEdits` until it is known what the server made of it; what is shown as set stays what the server has. */
-export async function updateAgent(patch: Partial<AgentSettings>) {
+export async function updateAgent(patch: AgentChange) {
   const before = agentBox.get()
   agentEdits.set([...agentEdits.get(), patch])
   try {
@@ -137,8 +137,11 @@ export async function initAppStores() {
     // Agent settings come from the server: refresh them whenever the link comes up.
     const up = s.server?.state === 'connected'
     if (up && !serverWasUp) void refreshAgent()
-    // Another device may change them while we are away.
-    if (!up) agentBox.set(null)
+    // Another device may change them while we are away: a read still under way is of before.
+    if (!up) {
+      agentRead++
+      agentBox.set(null)
+    }
     serverWasUp = up
     if (lastSession && s.sessionId !== lastSession) {
       resubscribeAll()

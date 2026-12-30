@@ -3,6 +3,7 @@ import { generateDeviceKey, softwareSigner, TastyDeskClient } from '@tasty-desk/
 import { startSimServer } from '../scripts/sim-server.mjs'
 import type { OrderGrant } from '../src/main/lock'
 import { updateAgentSettings } from '../src/main/protection'
+import type { AgentChange } from '../src/shared/desktop'
 import type { AgentSettings } from '../src/shared/types'
 
 /** Two windows editing agent settings at once, against a real simulator server (PR 13 review, M1). */
@@ -68,8 +69,8 @@ describe('agent settings changed by two windows at once', () => {
   })
 
   it('a change judged on older settings is refused when it would now loosen them', async () => {
-    const cases: { start?: Partial<AgentSettings>; other: Partial<AgentSettings>; mine: Partial<AgentSettings>; asks: number }[] = [
-      { other: { accounts: ['B'] }, mine: { accounts: ['A'] }, asks: 0 }, // would bring A back
+    const cases: { start?: Partial<AgentSettings>; other: Partial<AgentSettings>; mine: AgentChange; asks: number }[] = [
+      { other: { accounts: ['B'] }, mine: { accounts: { A: true } }, asks: 0 }, // would bring A back
       { other: { maxNotional: 100 }, mine: { maxNotional: 500 }, asks: 0 },
       { other: { enabled: false }, mine: { enabled: true }, asks: 0 },
       // Ticked while every order still asked; the other window has just turned that off.
@@ -86,6 +87,28 @@ describe('agent settings changed by two windows at once', () => {
       expect(await now(), what).toMatchObject(other)
       expect(await now(), what).not.toMatchObject(mine)
     }
+  })
+
+  it('taking one off a list never brings back what another window took off, also while approval is on', async () => {
+    const start = { requireApproval: true, accounts: ['A', 'B'], allowedInstrumentTypes: ['Equity', 'Future'] } satisfies Partial<AgentSettings>
+    for (const [other, mine, both] of [
+      [{ accounts: ['A'] }, { accounts: { A: false } }, { accounts: [] }],
+      [{ allowedInstrumentTypes: ['Equity'] }, { allowedInstrumentTypes: { Equity: false } }, { allowedInstrumentTypes: [] }]
+    ] as [Partial<AgentSettings>, AgentChange, Partial<AgentSettings>][]) {
+      // The other change is in before this window has read the settings, though it does not show it yet.
+      await set({ ...start, ...other })
+      await updateAgentSettings(declined, c, mine)
+      expect(await now()).toMatchObject(both)
+      // It comes between the read and the change: refused, to look again.
+      await set(start)
+      await expect(updateAgentSettings(declined, after(other), mine)).rejects.toThrow('changed')
+      expect(await now()).toMatchObject(other)
+      await updateAgentSettings(declined, c, mine)
+      expect(await now()).toMatchObject(both)
+    }
+    await set(start)
+    await updateAgentSettings(declined, after({ maxNotional: 50 }), { accounts: { A: false } })
+    expect(await now()).toMatchObject({ ...start, accounts: ['B'], maxNotional: 50 })
   })
 
   it('a reduction still goes through on older settings', async () => {

@@ -7,9 +7,15 @@ import type { NewsItem } from './orderNews'
 import type { OrderResult } from './results'
 import type { Updates } from './update'
 import type { WatchlistsView } from './watchlists'
-import type { AccountSnapshot, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
+import type { AccountSnapshot, AgentSettings, ConnectionStatus, InstrumentType, LinkState, Quote, Settings, WindowInit } from './types'
 
 export type { UserStateEntry }
+
+/** A change to the agent settings. Of a list, only what is turned on or off: the rest stays as the server has it by then. */
+export type AgentChange = Omit<Partial<AgentSettings>, 'accounts' | 'allowedInstrumentTypes'> & {
+  accounts?: Record<string, boolean>
+  allowedInstrumentTypes?: Partial<Record<InstrumentType, boolean>>
+}
 
 /** When orders need Touch ID: every send/change/cancel, or once per unlock. */
 export type OrderAuthMode = 'every' | 'unlock'

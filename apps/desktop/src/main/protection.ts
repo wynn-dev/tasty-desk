@@ -1,3 +1,4 @@
+import type { AgentChange } from '@shared/desktop'
 import type { AgentPermission, AgentSettings, AgentStatus } from '@shared/types'
 import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
 import type { TastyDeskClient } from '@tasty-desk/protocol'
@@ -17,12 +18,19 @@ export async function setServerReadOnly(lock: Lock, c: Server, readOnly: boolean
   await c.call('server.setReadOnly', { readOnly })
 }
 
-export async function updateAgentSettings(lock: Lock, c: Server, patch: Partial<AgentSettings>): Promise<AgentStatus> {
+/** The server's list with these turned on or off. */
+const turned = <T extends string>(had: T[], turns: Partial<Record<T, boolean>>) => [...new Set([...had, ...(Object.keys(turns) as T[])])].filter((x) => turns[x] ?? had.includes(x))
+
+export async function updateAgentSettings(lock: Lock, c: Server, change: AgentChange): Promise<AgentStatus> {
   lock.assertUnlocked()
   // What can only protect more, whatever the server has now, does not wait for that to be read.
-  const { enabled, permissions, requireApproval, ...rest } = patch
-  if (enabled !== true && requireApproval !== false && !Object.values(permissions ?? {}).includes(true) && !Object.keys(rest).length) return c.call('agent.update', { patch })
+  const { accounts, allowedInstrumentTypes, ...rest } = change
+  let patch: Partial<AgentSettings> = rest
+  const { enabled, permissions, requireApproval, ...more } = change
+  if (enabled !== true && requireApproval !== false && !Object.values(permissions ?? {}).includes(true) && !Object.keys(more).length) return c.call('agent.update', { patch })
   const { settings, settingsVersion } = await c.call('agent.status')
+  if (accounts) patch = { ...patch, accounts: turned(settings.accounts ?? [], accounts) }
+  if (allowedInstrumentTypes) patch = { ...patch, allowedInstrumentTypes: turned(settings.allowedInstrumentTypes, allowedInstrumentTypes) }
   // A permission that is already on isn't sent again: it could undo another window's revocation.
   if (patch.permissions) {
     const changed = Object.entries(patch.permissions).filter(([k, on]) => !(on === true && settings.permissions[k as AgentPermission] === true))

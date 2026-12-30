@@ -392,6 +392,21 @@ for (const { beside, wide } of [
       for (const look of ['workstation', 'terminal', 'daylight', 'graphite']) {
         await page.evaluate((l) => (window as any).tasty.setLook(l), look)
         await expect(pop.locator('html')).toHaveAttribute('data-look', look)
+        if (state === 'offline') {
+          // When the ? gives way, Agents itself must still warn that access is unknown.
+          const resultWidth = look === 'workstation' || look === 'terminal' ? 860 : 740
+          await size(beside === 'order news' ? 700 : resultWidth)
+          const agents = bar.locator('.agents-btn')
+          await expect(agents).toBeInViewport({ ratio: 1 })
+          await expect(agents).toHaveText('Agents?')
+          await expect(agents.locator('.badge.unknown')).toBeHidden()
+          const warn = await agents.evaluate((el) => {
+            const style = document.createElement('span').style
+            style.color = getComputedStyle(el).getPropertyValue('--warn')
+            return style.color
+          })
+          await expect(agents, look).toHaveCSS('color', warn)
+        }
         for (const width of [540, 480]) {
           await size(width)
           const what = `${state}, ${look}, ${width}`

@@ -3094,12 +3094,15 @@ body:has(.app.locked) .modal-backdrop {
 }
 /* small windows: the account, connection, Agents and Lock always stay */
 @media (max-width: 760px) {
-  /* Agents takes the colour of its ON */
+  /* Agents takes the colour of its badge */
   .statusbar:has(.order-results.some) .agents-btn .badge:is(.on, .unknown) {
     display: none;
   }
   .statusbar:has(.order-results.some) .agents-btn.on {
     color: var(--accent);
+  }
+  .statusbar:has(.order-results.some) .agents-btn.unknown {
+    color: var(--warn);
   }
   .toolbar .seg button {
     padding: 2px 5px;
@@ -3125,7 +3128,7 @@ body:has(.app.locked) .modal-backdrop {
 }
 /*
  * A panel in a window of its own: before order news loses its side, size or symbol, the lights that are fine go (one
- * that is not stays), Agents takes the colour of its ON, and the sound is set in the desk.
+ * that is not stays), Agents takes the colour of its badge, and the sound is set in the desk.
  */
 @media (max-width: 700px) {
   .statusbar:has(.order-news button) {
@@ -3135,6 +3138,9 @@ body:has(.app.locked) .modal-backdrop {
     }
     & .agents-btn.on {
       color: var(--accent);
+    }
+    & .agents-btn.unknown {
+      color: var(--warn);
     }
   }
 }

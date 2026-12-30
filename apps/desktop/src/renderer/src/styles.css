@@ -3335,7 +3335,7 @@ body:has(.app.locked) .modal-backdrop {
   outline-offset: 1px;
 }
 /* What a panel says above its rows never takes their place: under half of what the toolbar leaves, the rest scrolls. */
-.notices {
+:where(.notices) {
   flex: none;
   max-height: calc((100cqh - var(--toolbar-h)) * 0.45);
   overflow: hidden auto;

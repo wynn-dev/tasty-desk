@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { workingOrders } from '@tasty-desk/core/replaced'
 import type { AlertsView } from '@shared/alerts'
-import type { Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
-import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { AgentChange, Freshness, LockState, NewsState, OrdersToShow } from '@shared/desktop'
+import type { AccountSnapshot, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { LinkUpdate } from '@shared/ipc'
 import type { OrderResult } from '@shared/results'
 import type { Updates } from '@shared/update'
@@ -19,8 +19,10 @@ export const statusBox = new Box<ConnectionStatus | null>(null)
 export const settingsBox = new Box<Settings | null>(null)
 export const accountBox = new Box<AccountSnapshot>({ accounts: [], positions: [], orders: [] })
 export const linkBox = new Box<LinkState>({})
-/** `settings` with the edits on their way; `allowed`: whether the server has agent access on */
-export const agentBox = new Box<(AgentStatus & { allowed: boolean }) | null>(null)
+/** Agent access as the server last said it is; null while that is unknown: not connected, or not heard yet. */
+export const agentBox = new Box<AgentStatus | null>(null)
+/** Changes to it that the server has not confirmed yet. */
+export const agentEdits = new Box<AgentChange[]>([])
 export const lockBox = new Box<LockState | null>(null)
 export const windowVisibleBox = new Box(true)
 export const freshnessBox = new Box<Freshness>({ live: false })
@@ -94,44 +96,31 @@ export const testHooks = () => hooks
 let lastSession = 0
 let serverWasUp = false
 
-// Keep edits visible across server pushes and replies to earlier saves.
-// Only the fields still being saved override the confirmed status.
-let confirmedAgent: AgentStatus | null = null
-const agentEdits = new Set<Partial<AgentSettings>>()
-function showAgent(status = confirmedAgent) {
-  confirmedAgent = status
-  if (!status) return
-  let settings = status.settings
-  for (const patch of agentEdits) {
-    settings = { ...settings, ...patch, permissions: { ...settings.permissions, ...patch.permissions } }
-  }
-  agentBox.set({ ...status, settings, allowed: status.settings.enabled })
-}
-
 let agentRead = 0
-function refreshAgent() {
+/** Ask the server for the agent settings: unknown (null) while it does not answer. A newer read, or a push meanwhile, takes precedence. */
+export async function refreshAgent() {
   const read = ++agentRead
-  const before = confirmedAgent
-  void tasty.agentStatus().then((a) => {
-    if (read === agentRead && confirmedAgent === before) showAgent(a)
-  }, () => {})
+  const before = agentBox.get()
+  const status = await tasty.agentStatus().catch(() => null)
+  if (read === agentRead && agentBox.get() === before) agentBox.set(status)
 }
 
-export async function updateAgent(patch: Partial<AgentSettings>) {
-  const before = confirmedAgent
-  ++agentRead // Discard any status read started before this edit.
-  agentEdits.add(patch)
-  showAgent()
+/** The change is in `agentEdits` until it is known what the server made of it; what is shown as set stays what the server has. */
+export async function updateAgent(patch: AgentChange) {
+  const before = agentBox.get()
+  agentEdits.set([...agentEdits.get(), patch])
   try {
     const next = await tasty.updateAgent(patch)
-    // The server also pushes changes. Its newer status takes precedence.
-    if (confirmedAgent === before) confirmedAgent = next
+    const now = agentBox.get()
+    // The server also pushes changes, and a push may be newer than this answer: where they differ, ask.
+    if (now === before) agentBox.set(next)
+    else if (now?.settingsVersion !== next.settingsVersion) await refreshAgent()
   } catch (e) {
-    refreshAgent()
+    // Without an answer it may have been made all the same.
+    await refreshAgent()
     throw e
   } finally {
-    agentEdits.delete(patch)
-    showAgent()
+    agentEdits.set(agentEdits.get().filter((x) => x !== patch))
   }
 }
 
@@ -147,7 +136,12 @@ export async function initAppStores() {
   const onStatus = (s: ConnectionStatus) => {
     // Agent settings come from the server: refresh them whenever the link comes up.
     const up = s.server?.state === 'connected'
-    if (up && !serverWasUp) refreshAgent()
+    if (up && !serverWasUp) void refreshAgent()
+    // Another device may change them while we are away: a read still under way is of before.
+    if (!up) {
+      agentRead++
+      agentBox.set(null)
+    }
     serverWasUp = up
     if (lastSession && s.sessionId !== lastSession) {
       resubscribeAll()
@@ -171,7 +165,7 @@ export async function initAppStores() {
     staging.done(true)
     staging = null
   })
-  tasty.on('agentStatus', afterSnapshot(showAgent))
+  tasty.on('agentStatus', afterSnapshot((s) => agentBox.set(s)))
   tasty.on('intent', (i) => putIntent(i))
   tasty.on('results', afterSnapshot((r) => resultsBox.set(r)))
   tasty.on('news', afterSnapshot((n) => newsBox.set(n)))
@@ -209,7 +203,6 @@ export async function initAppStores() {
   updatesBox.set(boot.updates)
   watchlistsBox.set(boot.watchlists)
   alertsBox.set(boot.alerts)
-  if (boot.agent) showAgent(boot.agent)
   seedQuotes(boot.quotes)
   for (const entry of boot.userState) applyUserState(entry)
   for (const apply of pending) apply()
@@ -219,7 +212,7 @@ export async function initAppStores() {
     void tasty.intents().then((list) => {
       for (const i of list) putIntent(i)
     }, () => {})
-    if (!boot.agent && !agentBox.get()) refreshAgent()
+    if (!agentBox.get()) void refreshAgent()
   }, 0)
   return init
 }

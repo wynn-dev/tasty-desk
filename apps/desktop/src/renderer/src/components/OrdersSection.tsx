@@ -31,14 +31,14 @@ export function OrdersSection() {
         name="Orders"
         hint={
           !connected
-            ? 'Kept on the server: connect to change it.'
+            ? 'Unknown while not connected: this is kept on the server.'
             : locked
               ? 'Locked: the server’s config or start options set it to read-only. It can only be turned off there.'
               : 'Holds for every device paired with this server, and for agents.'
         }
       >
         <label className="check">
-          <input type="checkbox" name="read-only" checked={!!settings?.readOnly} disabled={!connected || locked} aria-disabled={asked !== null || undefined} onChange={(e) => setReadOnly(e.target.checked)} />
+          <input type="checkbox" name="read-only" ref={(el) => void (el && (el.indeterminate = !connected))} checked={connected && !!settings?.readOnly} disabled={!connected || locked} aria-disabled={asked !== null || undefined} onChange={(e) => setReadOnly(e.target.checked)} />
           Read-only mode: review orders, never send, change or cancel
         </label>
         {asked !== null && (

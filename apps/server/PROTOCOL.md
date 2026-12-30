@@ -120,7 +120,7 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `server.update` | – → `ServerUpdate`, at once: install the newest finished release | trade |
 | `devices.list` / `devices.grant` / `devices.revoke` | `{deviceId, permissions?}` (`grant` sets the exact list) | admin |
 | `agent.status` | – | read |
-| `agent.update` | `{patch: Partial<AgentSettings>, settingsVersion?}`: with the `settingsVersion` of the `AgentStatus` the change was decided on, a change that would let agents do more without approval is refused (`bad_request`) if the settings are no longer that version; reductions always apply | admin |
+| `agent.update` | `{patch: Partial<AgentSettings>, settingsVersion?}`: with the `settingsVersion` of the `AgentStatus` the change was decided on, a change that would let agents do more without approval, or adds an account or instrument type, is refused (`bad_request`) if the settings are no longer that version; reductions always apply | admin |
 | `agent.regenerateToken` | – | admin |
 | `agent.token` | – (reveals the MCP bearer token; audited) | admin |
 | `approvals.respond` | `{id, approved}` | the approval's permission (trade or modify) |

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
-import { expectConnected, launch, pairPhone, panel, showTab, type Launched } from './app'
+import { expectConnected, launch, pairPhone, panel, showTab, turn, type Launched } from './app'
+import { dropProxy } from './dropProxy'
+import { startSimServer } from '../scripts/sim-server.mjs'
 
 // Agent access (MCP) now lives on the server (/mcp on the same listener). The
 // app configures it (admin devices only) and shows the approval prompts. The
@@ -16,11 +18,11 @@ async function enableAgents(page: Page, perms: string[] = []) {
   await page.locator('.statusbar .agents-btn').click()
   const dialog = page.locator('.settings')
   await expect(dialog).toBeVisible()
-  await dialog.locator('input[name="agent-enabled"]').check()
+  await turn(dialog.locator('input[name="agent-enabled"]'), true)
   await expect(dialog.locator('.agent-running')).toContainText('/mcp')
   // Agents only see accounts the owner ticks.
-  await dialog.locator(`input[name="agent-account-${ACCT}"]`).check()
-  for (const p of perms) await dialog.locator(`input[name="perm-${p}"]`).check()
+  await turn(dialog.locator(`input[name="agent-account-${ACCT}"]`), true)
+  for (const p of perms) await turn(dialog.locator(`input[name="perm-${p}"]`), true)
   await expect(page.locator('.statusbar .agents-btn .badge.on')).toBeVisible()
   return dialog
 }
@@ -130,7 +132,7 @@ test('agents read data, need the token, and every order is approved in the app',
   expect(denied.text).toMatch(/Permission denied: orders:place/)
 
   // Turn on placing.
-  await dialog.locator('input[name="perm-orders:place"]').check()
+  await turn(dialog.locator('input[name="perm-orders:place"]'), true)
   await dialog.getByRole('button', { name: 'Close' }).click()
   const listed = (await (await mcp.post('tools/list', {})).json()).result.tools.map((t: { name: string }) => t.name)
   expect(listed).toContain('place_order')
@@ -185,7 +187,7 @@ test('agents read data, need the token, and every order is approved in the app',
   expect((await client(mcpUrl, fresh).post('tools/list', {})).status).toBe(200)
 
   // Turning it off hides the endpoint.
-  await page.locator('.settings input[name="agent-enabled"]').uncheck()
+  await turn(page.locator('.settings input[name="agent-enabled"]'), false)
   await expect(page.locator('.statusbar .agents-btn .badge.on')).toHaveCount(0)
   expect((await client(mcpUrl, fresh).post('tools/list', {})).status).toBe(404)
 })
@@ -271,4 +273,150 @@ test('the official MCP SDK client connects, lists tools and calls one', async ()
     bad.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { Authorization: 'Bearer nope' } } }))
   ).rejects.toThrow()
   await c.close()
+})
+
+/** The app paired through a proxy that can delay or lose traffic, agents allowed to place orders, and another device to ask what the server really has. */
+async function throughProxy() {
+  const server = await startSimServer()
+  const proxy = await dropProxy(server)
+  a = await launch({ server, env: proxy.env() })
+  const closeApp = a.close
+  a.close = async () => {
+    await closeApp()
+    await proxy.stop()
+    await server.stop()
+  }
+  await expectConnected(a.page)
+  const phone = await pairPhone(server, 'read,admin')
+  const real = async () => (await phone.call('agent.status')).settings
+  const dialog = await enableAgents(a.page, ['orders:place'])
+  return { proxy, phone, real, dialog, page: a.page, box: (name: string) => dialog.locator(`input[name="${name}"]`) }
+}
+
+test('with a slow server, approval is said to be on its way, and looks on only once the server asks', async () => {
+  const { proxy, phone, real, dialog, page, box } = await throughProxy()
+  const approval = box('agent-approval')
+  const note = dialog.getByRole('group', { name: 'Order safety' }).getByRole('status')
+  await turn(approval, false)
+  const mcp = client(`${a.server.url}/mcp`, await token(a))
+  const { intentId } = (await mcp.call('preview_order', limitBuy('MSFT', 1, 1))).json()
+  /** where everything in the section is */
+  const places = () => dialog.locator('.set-pane').evaluate((el) => [...el.querySelectorAll('*')].filter((x) => !x.closest('.agent-audit, .set-note')).map((x) => JSON.stringify(x.getBoundingClientRect())))
+  await expect(note).toHaveCount(0)
+  await approval.scrollIntoViewIfNeeded()
+  const before = await places()
+
+  proxy.slow(3500)
+  await approval.click()
+  await expect(note).toHaveText('Turning on approval…')
+  await expect(approval).not.toBeChecked()
+  expect(await places()).toEqual(before)
+  // It went out at once, without waiting for a late answer to anything else.
+  await expect.poll(async () => (await real()).requireApproval, { timeout: 1500 }).toBe(true)
+  // A second press meanwhile asks for nothing.
+  await approval.click({ force: true })
+  await page.waitForTimeout(1000)
+  await expect(note).toHaveText('Turning on approval…')
+  const placing = mcp.call('place_order', { intentId, accountNumber: ACCT })
+  await expect(approval).toBeChecked()
+  await expect(note).toHaveCount(0)
+  await page.locator('.approval').getByRole('button', { name: 'Reject' }).click()
+  expect((await placing).text).toMatch(/rejected/i)
+  await page.waitForTimeout(4000)
+  await expect(approval).toBeChecked()
+  expect((await real()).requireApproval).toBe(true)
+
+  // Off again: on for as long as the server asks.
+  await approval.click()
+  await expect(note).toHaveText('Turning off approval…')
+  await expect(approval).toBeChecked()
+  await expect(approval).not.toBeChecked({ timeout: 20_000 })
+  await expect(note).toHaveCount(0)
+  expect((await real()).requireApproval).toBe(false)
+  phone.close()
+})
+
+test('changes that never reach the server show as pending, then as unknown, then as the server has it', async () => {
+  const { proxy, phone, real, dialog, page, box } = await throughProxy()
+  const boxes = ['agent-enabled', `agent-account-${ACCT}`, 'perm-orders:place', 'inst-Equity']
+  const numbers = { 'agent-max-notional': '1000', 'agent-rate': '10' }
+  const before = await real()
+  expect(before.requireApproval).toBe(true)
+  const asBefore = async () => {
+    for (const b of boxes) await expect(box(b), b).toBeChecked()
+    for (const [n, value] of Object.entries(numbers)) await expect(box(n), n).toHaveValue(value)
+  }
+  await asBefore()
+  proxy.lose('requests')
+  for (const b of boxes) await box(b).click()
+  for (const n of Object.keys(numbers)) {
+    await box(n).fill('1')
+    await box(n).blur()
+  }
+  await page.waitForTimeout(500)
+  await asBefore()
+  await expect(dialog.getByRole('status')).toHaveText([
+    'Turning off…',
+    'Turning off Place orders…',
+    `Turning off ${ACCT}…`,
+    'Turning off Equity… Changing the cap to $1… Changing order actions to 1 per minute…'
+  ])
+
+  proxy.cut()
+  const tab = (name: string) => dialog.getByRole('tab', { name })
+  await expect(tab('Agents')).toHaveText('AgentsUnknown')
+  await expect(dialog.locator('.set-lead')).toContainText('Unknown while not connected')
+  await expect(box('agent-enabled')).toHaveCount(0)
+  await expect(page.locator('.statusbar .agents-btn')).toHaveText('Agents?')
+  await tab('Orders & alerts').click()
+  await expect(tab('Orders & alerts')).toHaveText('Orders & alertsUnknown')
+  await expect(box('read-only')).toHaveJSProperty('indeterminate', true)
+  await tab('Agents').click()
+
+  // Changed by another device meanwhile: back again, nothing is said to be on until the server has answered.
+  await phone.call('agent.update', { patch: { requireApproval: false } })
+  proxy.slow(1500)
+  proxy.restore()
+  await expect(page.locator('.statusbar .env')).toHaveText('SIMULATOR', { timeout: 30_000 })
+  await expect(tab('Agents')).toHaveText('AgentsUnknown', { timeout: 1 })
+  await expect(page.locator('.statusbar .agents-btn')).toHaveText('Agents?', { timeout: 1 })
+  await expect(box('agent-approval')).toHaveCount(0, { timeout: 1 })
+  await expect(box('agent-approval')).not.toBeChecked()
+  await asBefore()
+  await expect(dialog.locator('.set-note')).toHaveCount(0)
+  await expect(tab('Agents')).toHaveText('AgentsOn')
+  expect(await real()).toEqual({ ...before, requireApproval: false })
+  phone.close()
+})
+
+test('a change made while another device changes the same says what was asked for, and brings nothing back', async () => {
+  const { proxy, phone, real, dialog, box } = await throughProxy()
+  const set = (patch: object) => phone.call('agent.update', { patch: patch as never })
+  await set({ allowedInstrumentTypes: ['Equity', 'Future'] })
+  await expect(box('inst-Future')).toBeChecked()
+
+  // Taken off by the other device, which this window does not know yet.
+  proxy.slow(2000)
+  await set({ allowedInstrumentTypes: ['Equity'] })
+  await box('inst-Equity').click()
+  const note = dialog.getByRole('group', { name: 'Order safety' }).getByRole('status')
+  await expect(box('inst-Future')).not.toBeChecked()
+  await expect(note).toHaveText('Turning off Equity…')
+  await expect(note).toHaveCount(0)
+  await expect(box('inst-Equity')).not.toBeChecked()
+  await expect(box('inst-Future')).not.toBeChecked()
+  expect((await real()).allowedInstrumentTypes).toEqual([])
+
+  proxy.slow(0)
+  await turn(box('agent-enabled'), false)
+  proxy.slow(2300)
+  await set({ enabled: true })
+  await box('agent-enabled').click()
+  const access = dialog.locator('.agent-state').getByRole('status')
+  await expect(access).toHaveText('Turning on…')
+  await expect(box('agent-enabled')).toBeChecked()
+  await expect(access).toHaveText('Turning on…', { timeout: 1 })
+  await expect(access).toHaveCount(0)
+  await expect(box('agent-enabled')).toBeChecked()
+  phone.close()
 })

@@ -65,39 +65,94 @@ test('startup keeps lock, read-only and account changes that race the snapshot',
 
 function delayedReply() {
   let resolve!: (status: unknown) => void
-  const promise = new Promise((done) => (resolve = done))
-  return { promise, resolve }
+  let reject!: (error: Error) => void
+  const promise = new Promise((done, fail) => ((resolve = done), (reject = fail)))
+  return { promise, resolve, reject }
 }
 
-test('late connection and save replies cannot undo newer agent edits', async () => {
+const agent = (settingsVersion: string, settings: Partial<AgentSettings>) => ({ settingsVersion, settings })
+const link = (state: string) => events.emit('status', { sessionId: 1, server: { state } })
+async function connectedStore(status: unknown) {
   const store = await import('../src/renderer/src/store/app')
-  const off = { settings: { enabled: false, permissions: {} } }
-  const on = { settings: { enabled: true, permissions: {} } }
-  const connected = delayedReply()
-  agentStatus.mockReturnValueOnce(connected.promise)
+  agentStatus.mockResolvedValue(status)
   await store.initAppStores()
-  expect(agentStatus).toHaveBeenCalled()
-  events.emit('agentStatus', off)
+  await vi.waitFor(() => expect(store.agentBox.get()).toEqual(status))
+  return store
+}
+const loose = agent('1', { requireApproval: false, maxNotional: 1000 })
+const strict = agent('2', { requireApproval: true, maxNotional: 1000 })
 
-  const enabled = delayedReply()
-  updateAgent.mockReturnValueOnce(enabled.promise)
-  const enabling = store.updateAgent({ enabled: true })
-  connected.resolve(off)
-  await connected.promise
-  expect(store.agentBox.get()?.settings.enabled).toBe(true)
+test('an agent setting stays as the server has it until the server confirms the change', async () => {
+  const store = await connectedStore(loose)
+  const answer = delayedReply()
+  updateAgent.mockReturnValueOnce(answer.promise)
+  const saving = store.updateAgent({ requireApproval: true })
+  expect(store.agentBox.get()).toEqual(loose)
+  expect(store.agentEdits.get()).toEqual([{ requireApproval: true }])
+  answer.resolve(strict)
+  await saving
+  expect(store.agentBox.get()).toEqual(strict)
+  expect(store.agentEdits.get()).toEqual([])
+})
 
-  const permissions = { 'orders:place': true } as AgentSettings['permissions']
-  const saved = { settings: { enabled: true, permissions } }
-  const placed = delayedReply()
-  updateAgent.mockReturnValueOnce(placed.promise)
-  const permitting = store.updateAgent({ permissions })
-  events.emit('agentStatus', on)
-  expect(store.agentBox.get()?.settings.permissions['orders:place']).toBe(true)
-  enabled.resolve(on)
-  await enabling
-  expect(store.agentBox.get()?.settings.permissions['orders:place']).toBe(true)
-  events.emit('agentStatus', saved)
-  placed.resolve(saved)
-  await permitting
-  expect(store.agentBox.get()?.settings).toEqual(saved.settings)
+test('a change without an answer stays pending until the server is asked what holds, and is unknown if it does not say', async () => {
+  const store = await connectedStore(strict)
+  for (const [says, holds] of [[async () => loose, loose], [async () => Promise.reject(new Error('timeout')), null]] as const) {
+    events.emit('agentStatus', strict)
+    const [answer, read] = [delayedReply(), delayedReply()]
+    updateAgent.mockReturnValueOnce(answer.promise)
+    agentStatus.mockReturnValueOnce(read.promise.then(says))
+    const saving = store.updateAgent({ requireApproval: false })
+    answer.reject(new Error('The server did not answer in time.'))
+    await vi.waitFor(() => expect(agentStatus).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(store.agentEdits.get()).toHaveLength(1)
+    read.resolve(null)
+    await expect(saving).rejects.toThrow('in time')
+    expect(store.agentBox.get()).toEqual(holds)
+    expect(store.agentEdits.get()).toEqual([])
+  }
+})
+
+test('a late answer never replaces a newer push, and an older push never hides what was saved', async () => {
+  const store = await connectedStore(loose)
+  const newer = agent('3', { requireApproval: true, maxNotional: 5 })
+  for (const push of [newer, { ...loose, audit: [] }]) {
+    const answer = delayedReply()
+    updateAgent.mockReturnValueOnce(answer.promise)
+    const saving = store.updateAgent({ requireApproval: true })
+    events.emit('agentStatus', push)
+    agentStatus.mockResolvedValueOnce(newer)
+    answer.resolve(strict)
+    await saving
+    expect(store.agentBox.get()).toEqual(newer)
+  }
+})
+
+test('a first read still under way when the link drops leaves the settings unknown', async () => {
+  const store = await import('../src/renderer/src/store/app')
+  const old = delayedReply()
+  agentStatus.mockReturnValueOnce(old.promise)
+  await store.initAppStores()
+  await vi.waitFor(() => expect(agentStatus).toHaveBeenCalledTimes(1))
+  link('connecting')
+  old.resolve(strict)
+  await old.promise
+  await Promise.resolve()
+  expect(store.agentBox.get()).toBeNull()
+})
+
+test('agent settings are unknown while disconnected, and a read from before does not bring them back', async () => {
+  const store = await connectedStore(strict)
+  const old = delayedReply()
+  agentStatus.mockReturnValueOnce(old.promise)
+  const reading = store.refreshAgent()
+  link('connecting')
+  expect(store.agentBox.get()).toBeNull()
+  old.resolve(strict)
+  await reading
+  expect(store.agentBox.get()).toBeNull()
+  agentStatus.mockResolvedValue(loose)
+  link('connected')
+  await vi.waitFor(() => expect(store.agentBox.get()).toEqual(loose))
 })

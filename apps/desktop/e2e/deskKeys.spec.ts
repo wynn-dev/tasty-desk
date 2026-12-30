@@ -210,6 +210,8 @@ test('a panel shortcut gives the keys to a panel without rows too, and to its ro
   await expect(sales.getByText(/^No trade of/)).toBeVisible()
   await box(page, 'watchlist').click()
   await menu('Time && Sales')
+  // the menu's message reaches the page after item.click() returns
+  await expect(around(page, 'timesales')).toBeFocused()
   expect(await tabIn()).toBe('timesales')
 
   // a ticket in a link group that has no symbol
@@ -221,6 +223,7 @@ test('a panel shortcut gives the keys to a panel without rows too, and to its ro
   await expect(panel(page, 'ticket').getByText(/^Enter a symbol/)).toBeVisible()
   await box(page, 'watchlist').click()
   await menu('Order Ticket')
+  await expect(around(page, 'ticket')).toBeFocused()
   expect(await tabIn()).toBe('ticket')
 
   // a chain whose strikes are not there yet

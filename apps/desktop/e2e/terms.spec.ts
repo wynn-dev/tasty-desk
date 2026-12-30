@@ -295,6 +295,7 @@ for (const unknown of [1, 3])
     await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(720, 480))
     await page.waitForFunction(() => window.innerWidth === 720)
     const group = page.locator('.dv-groupview', { has: page.locator('[data-panel="orders"]') })
+    const noticeGutter = () => orders.locator('.notices').evaluate((el: HTMLElement) => el.offsetWidth - el.clientWidth)
     const reachable = async (where: string) => {
       const room = await orders.evaluate((p) => {
         const row = p.querySelector('.orders tbody tr')!.getBoundingClientRect().height
@@ -316,6 +317,8 @@ for (const unknown of [1, 3])
       await expect.poll(() => orders.locator('.notices').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
     }
     await reachable('720x480')
+    // The scrollbar has its own track beside the notice buttons, even on a Mac.
+    expect(await noticeGutter()).toBe(8)
     const g = (await group.boundingBox())!
     await page.mouse.move(g.x + g.width / 2, g.y)
     await page.mouse.down()
@@ -345,6 +348,7 @@ for (const unknown of [1, 3])
       await notices.first().getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: 3000 })
     }
     expect(await group.evaluate((el) => el.clientWidth)).toBe(160)
+    expect(await noticeGutter()).toBe(0)
     await orders.locator('.notices').evaluate((n) => n.scrollTo(0, 0))
     await page.screenshot({ path: test.info().outputPath('160x120.png') })
     // and they work there

@@ -14,7 +14,6 @@ import type {
   AccountSnapshot,
   AgentApproval,
   AgentSettings,
-  AgentStatus,
   Instrument,
   IntentOutcome,
   LinkColor,
@@ -898,28 +897,6 @@ function setupLink() {
   })
 }
 
-/** Without a server, agent settings show as off and read-only. */
-function offlineAgentStatus(): AgentStatus {
-  return {
-    settings: {
-      enabled: false,
-      port: 0,
-      permissions: { 'market:read': false, 'account:read': false, 'orders:read': false, 'orders:preview': false, 'orders:place': false, 'orders:modify': false },
-      requireApproval: true,
-      maxNotional: 0,
-      allowedInstrumentTypes: [],
-      maxActionsPerMinute: 10,
-      accounts: []
-    },
-    running: false,
-    error: 'Not connected to a Tasty Desk server',
-    url: '',
-    forceReadOnly: false,
-    audit: [],
-    canAdmin: false
-  }
-}
-
 function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEvent, ...args: A) => R | Promise<R>) {
   ipcMain.handle(channel, async (e, ...args) => {
     if (channel === IPC.init) reloading.delete(e.sender)
@@ -937,7 +914,6 @@ function bootState(): BootState {
     look: store.look,
     account: shown(),
     link: linkState,
-    agent: link.ready ? null : offlineAgentStatus(),
     quotes: [...quotes],
     userState: userState.all(),
     watchlists: watchlists.view(),
@@ -1212,7 +1188,7 @@ function registerIpc() {
   handle(IPC.moveAlert, (_e, id: string, price: number) => alerts.move(id, price))
   handle(IPC.removeAlerts, (_e, ids: string[]) => alerts.remove(ids))
 
-  handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : offlineAgentStatus()))
+  handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : null))
   handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => updateAgentSettings(lock, client(), patch ?? {}))
   handle(IPC.agentRegenerateToken, () => {
     lock.assertUnlocked()

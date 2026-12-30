@@ -176,6 +176,12 @@ export async function openResults(page: Page) {
   await expect(page.locator('.results-list')).toBeVisible()
 }
 
+/** Press a checkbox of a setting the server keeps: it turns once the server has confirmed it, so not yet at the click. */
+export async function turn(box: ReturnType<Page['locator']>, on: boolean) {
+  await box.click()
+  await expect(box).toBeChecked({ checked: on })
+}
+
 /** Bring a tabbed panel to the front by its tab title. */
 export async function showTab(page: Page, title: string) {
   await page.locator('.dv-tab', { hasText: title }).first().click()

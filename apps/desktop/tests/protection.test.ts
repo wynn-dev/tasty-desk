@@ -64,6 +64,23 @@ describe('loosening the server needs a fresh check (round 3, finding 4)', () => 
     }
   })
 
+  it('sends what can only protect more at once, and reads first for all else', async () => {
+    for (const [patch, sent] of [
+      [{ requireApproval: true }, ['agent.update']],
+      [{ enabled: false }, ['agent.update']],
+      [{ permissions: { 'orders:place': false } }, ['agent.update']],
+      [{ requireApproval: true, enabled: true }, ['agent.status', 'agent.update']],
+      [{ requireApproval: false }, ['agent.status', 'agent.update']],
+      [{ permissions: { 'orders:place': true } }, ['agent.status', 'agent.update']],
+      [{ accounts: [] }, ['agent.status', 'agent.update']],
+      [{ maxNotional: 1 }, ['agent.status', 'agent.update']]
+    ] as [Partial<AgentSettings>, string[]][]) {
+      const { calls, c, lock } = setup()
+      await updateAgentSettings(lock, c, patch)
+      expect(calls, JSON.stringify(patch)).toEqual(sent)
+    }
+  })
+
   it('turning read-only on never asks', async () => {
     const { calls, c, lock } = setup()
     await setServerReadOnly(lock, c, true)

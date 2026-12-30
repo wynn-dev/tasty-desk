@@ -1,11 +1,18 @@
 import { useId, type ReactNode } from 'react'
 
-/** Settings that belong together, under a small heading. */
-export function Group({ title, children }: { title: string; children: ReactNode }) {
+/** Settings that belong together, under a small heading. `note`: what of them is on its way to the server, on the heading's line so that nothing moves for it. */
+export function Group({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   const id = useId()
   return (
     <section className="set-group" role="group" aria-labelledby={id}>
-      <h4 id={id}>{title}</h4>
+      <h4>
+        <span id={id}>{title}</span>
+        {note && (
+          <span className="set-note" role="status" title={note}>
+            {note}
+          </span>
+        )}
+      </h4>
       {children}
     </section>
   )

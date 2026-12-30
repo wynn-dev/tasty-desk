@@ -283,8 +283,8 @@ export interface TastyApi {
   subscribeTimeSales(streamerSymbol: string): void
   unsubscribeTimeSales(streamerSymbol: string): void
 
-  /** Agent access (MCP) on the server. The token itself never reaches the renderer. */
-  agentStatus(): Promise<AgentStatus>
+  /** Agent access (MCP) on the server: null while not connected. The token itself never reaches the renderer. */
+  agentStatus(): Promise<AgentStatus | null>
   updateAgent(patch: Partial<AgentSettings>): Promise<AgentStatus>
   regenerateAgentToken(): Promise<AgentStatus>
   /** Main fetches the token from the server (admin devices only) and writes it, or the Claude Code command, to the clipboard. */

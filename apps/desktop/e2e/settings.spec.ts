@@ -169,7 +169,7 @@ test('each section sets the real thing, and it is still so after a restart', asy
   const now = () =>
     a.page.evaluate(async () => {
       const { boot } = await window.tasty.init()
-      const { settings } = await window.tasty.agentStatus()
+      const { settings } = (await window.tasty.agentStatus())!
       return { look: document.documentElement.dataset.look, lock: boot.lock.settings, readOnly: (await window.tasty.settings()).readOnly, agents: settings.enabled, cap: settings.maxNotional }
     })
   const before = await now()
@@ -188,7 +188,7 @@ test('each section sets the real thing, and it is still so after a restart', asy
   await screen().getByRole('checkbox', { name: /^Play a sound/ }).uncheck()
   await expect(page.locator('.statusbar').getByRole('button', { name: 'Order and alert sound' })).toHaveAttribute('aria-pressed', 'false')
   await to('Agents')
-  await screen().locator('input[name="agent-enabled"]').check()
+  await screen().locator('input[name="agent-enabled"]').click()
   await expect(tab('Agents')).toContainText('On')
   const cap = screen().locator('input[name="agent-max-notional"]')
   await cap.fill('750')

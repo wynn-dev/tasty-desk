@@ -19,6 +19,9 @@ export async function setServerReadOnly(lock: Lock, c: Server, readOnly: boolean
 
 export async function updateAgentSettings(lock: Lock, c: Server, patch: Partial<AgentSettings>): Promise<AgentStatus> {
   lock.assertUnlocked()
+  // What can only protect more, whatever the server has now, does not wait for that to be read.
+  const { enabled, permissions, requireApproval, ...rest } = patch
+  if (enabled !== true && requireApproval !== false && !Object.values(permissions ?? {}).includes(true) && !Object.keys(rest).length) return c.call('agent.update', { patch })
   const { settings, settingsVersion } = await c.call('agent.status')
   // A permission that is already on isn't sent again: it could undo another window's revocation.
   if (patch.permissions) {

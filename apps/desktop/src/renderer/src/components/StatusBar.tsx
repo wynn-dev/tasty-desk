@@ -152,11 +152,12 @@ export function StatusBar({ perf }: { perf: boolean }) {
       <button
         className={`agents-btn${agent?.running ? ' on' : ''}`}
         onClick={() => openSettings('agents')}
-        title={agent?.running ? `Agent access is on: ${agent.url}` : (agent?.error ?? 'Agent access (MCP) is off')}
+        title={agent?.running ? `Agent access is on: ${agent.url}` : agent ? (agent.error ?? 'Agent access (MCP) is off') : 'Agent access (MCP): unknown while not connected'}
       >
         Agents
         {agent?.running && <span className="badge on">ON</span>}
         {!agent?.running && agent?.error && <span className="badge warn">!</span>}
+        {!agent && offline && <span className="badge warn unknown">?</span>}
       </button>
       <AlertsButton />
       <NewsSound />

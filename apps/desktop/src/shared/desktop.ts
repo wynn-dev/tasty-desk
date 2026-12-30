@@ -7,7 +7,7 @@ import type { NewsItem } from './orderNews'
 import type { OrderResult } from './results'
 import type { Updates } from './update'
 import type { WatchlistsView } from './watchlists'
-import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
+import type { AccountSnapshot, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
 
 export type { UserStateEntry }
 
@@ -60,7 +60,6 @@ export interface BootState {
   look: Look
   account: AccountSnapshot
   link: LinkState
-  agent: AgentStatus | null
   /** last known quotes (cache or live), so rows have numbers before the socket is up */
   quotes: [string, Quote][]
   userState: UserStateEntry[]

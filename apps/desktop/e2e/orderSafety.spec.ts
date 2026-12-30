@@ -316,8 +316,8 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   await date.click({ trial: true })
   const past = () =>
     rows.nth(1).evaluate((el) => el.querySelector('.actions button')!.getBoundingClientRect().right - el.closest('.dv-groupview')!.getBoundingClientRect().right)
-  // in columns with little room the date goes under its GTD, so that it takes none from the rest
-  await win.evaluate((w) => w.setSize(1024, 920))
+  // Leave room for columns even with the scrollbar, but little enough that the date goes under GTD.
+  await win.evaluate((w) => w.setSize(1100, 920))
   await expect.poll(() => rows.nth(1).evaluate((el) => getComputedStyle(el).display)).toBe('table-row')
   const under = () =>
     date.evaluate((el) => {

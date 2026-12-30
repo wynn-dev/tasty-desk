@@ -860,9 +860,26 @@ table.grid {
 .grid:not(.stacked) tr.linked > td:first-child {
   box-shadow: inset 3px 0 0 var(--accent);
 }
-/* the room of its scrollbar is there from the start: one that came with a new order would push the buttons aside */
-.orders-list {
-  scrollbar-gutter: stable;
+/* A Mac's overlay scrollbars ignore scrollbar-gutter and take clicks through the edge of a button.
+   Give order controls a separate scrollbar track, with its room there even before the list grows. */
+.orders-list,
+.positions-list,
+.ticket-body,
+:where([data-panel='orders']) :is(.toolbar, .notices),
+.chain-main .sb,
+.order-choice,
+.ctx-menu,
+.modal:is(.confirm-dialog, .approval) {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+  overflow-y: scroll;
+  &::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  &::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+  }
 }
 /* and here that of the one below: it came and went with the width of the numbers, and moved Close under the pointer */
 .positions-list {
@@ -3318,7 +3335,7 @@ body:has(.app.locked) .modal-backdrop {
   outline-offset: 1px;
 }
 /* What a panel says above its rows never takes their place: under half of what the toolbar leaves, the rest scrolls. */
-.notices {
+:where(.notices) {
   flex: none;
   max-height: calc((100cqh - var(--toolbar-h)) * 0.45);
   overflow: hidden auto;

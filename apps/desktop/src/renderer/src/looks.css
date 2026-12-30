@@ -1650,7 +1650,7 @@
     width: 268px;
   }
   /* an empty box is drawn in amber: the system's is grey */
-  input:is([type='checkbox'], [type='radio']):not(:checked) {
+  input:is([type='checkbox']:not(:indeterminate), [type='radio']):not(:checked) {
     appearance: none;
     width: 13px;
     height: 13px;
@@ -1956,7 +1956,7 @@
     .statusbar:has(.order-results.some) {
       column-gap: 5px;
     }
-    .statusbar:has(.order-results.some) .agents-btn .badge.on {
+    .statusbar:has(.order-results.some) .agents-btn .badge:is(.on, .unknown) {
       display: none;
     }
     .statusbar:has(.order-results.some) .agents-btn.on {

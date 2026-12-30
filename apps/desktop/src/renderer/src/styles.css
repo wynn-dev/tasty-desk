@@ -3078,7 +3078,7 @@ body:has(.app.locked) .modal-backdrop {
 /* small windows: the account, connection, Agents and Lock always stay */
 @media (max-width: 760px) {
   /* Agents takes the colour of its ON */
-  .statusbar:has(.order-results.some) .agents-btn .badge.on {
+  .statusbar:has(.order-results.some) .agents-btn .badge:is(.on, .unknown) {
     display: none;
   }
   .statusbar:has(.order-results.some) .agents-btn.on {
@@ -3112,7 +3112,7 @@ body:has(.app.locked) .modal-backdrop {
  */
 @media (max-width: 700px) {
   .statusbar:has(.order-news button) {
-    & :is(.conn-connected, .sound-btn, .agents-btn .badge.on),
+    & :is(.conn-connected, .sound-btn, .agents-btn .badge:is(.on, .unknown)),
     &:has(> .badge.warn) .alerts-btn {
       display: none;
     }

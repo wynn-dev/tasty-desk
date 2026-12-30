@@ -1,7 +1,6 @@
 import type {
   AccountSnapshot,
   AgentApproval,
-  AgentSettings,
   AgentStatus,
   CandleUpdate,
   ConnectionStatus,
@@ -30,7 +29,7 @@ import type { CancelItem, CancelTarget } from './cancels'
 import type { DeskCommand, PanelPlace, PlacedPanel } from './desk'
 import type { Look } from './looks'
 import type { OrderResult } from './results'
-import type { DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
+import type { AgentChange, DesktopInit, Freshness, LockSettings, LockState, NewsState, OrdersToShow, StartupMark, UserStateEntry } from './desktop'
 import type { RestartHold, UpdateHalf, Updates } from './update'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
@@ -283,9 +282,9 @@ export interface TastyApi {
   subscribeTimeSales(streamerSymbol: string): void
   unsubscribeTimeSales(streamerSymbol: string): void
 
-  /** Agent access (MCP) on the server. The token itself never reaches the renderer. */
-  agentStatus(): Promise<AgentStatus>
-  updateAgent(patch: Partial<AgentSettings>): Promise<AgentStatus>
+  /** Agent access (MCP) on the server: null while not connected. The token itself never reaches the renderer. */
+  agentStatus(): Promise<AgentStatus | null>
+  updateAgent(change: AgentChange): Promise<AgentStatus>
   regenerateAgentToken(): Promise<AgentStatus>
   /** Main fetches the token from the server (admin devices only) and writes it, or the Claude Code command, to the clipboard. */
   copyAgent(kind: 'token' | 'command'): Promise<void>

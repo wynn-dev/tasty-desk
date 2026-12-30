@@ -149,7 +149,7 @@ async function agent(page: Page) {
   await page.evaluate(async (acct) => {
     const t = (window as any).tasty
     const { settings } = await t.agentStatus()
-    await t.updateAgent({ enabled: true, requireApproval: true, accounts: [acct], permissions: { ...settings.permissions, 'orders:place': true } })
+    await t.updateAgent({ enabled: true, requireApproval: true, accounts: { [acct]: true }, permissions: { ...settings.permissions, 'orders:place': true } })
     await t.copyAgent('token')
   }, ACCT)
   const token = await a.app.evaluate(({ clipboard }) => clipboard.readText())

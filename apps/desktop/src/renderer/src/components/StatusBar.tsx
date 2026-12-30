@@ -72,6 +72,7 @@ export function StatusBar({ perf }: { perf: boolean }) {
   if (!status) return <div className="statusbar" />
   const server = status.server ?? { state: 'unpaired' as const, permissions: [] }
   const serverUp = server.state === 'connected'
+  const agentUnknown = !agent && server.state !== 'unpaired'
   const offline = !serverUp && server.state !== 'unpaired'
   const updating = offline && !!updates?.server?.restarting
   const refused = server.state === 'error'
@@ -150,14 +151,14 @@ export function StatusBar({ perf }: { perf: boolean }) {
       <Clock />
       <UpdateButton />
       <button
-        className={`agents-btn${agent?.running ? ' on' : ''}`}
+        className={`agents-btn${agent?.running ? ' on' : agentUnknown ? ' unknown' : ''}`}
         onClick={() => openSettings('agents')}
         title={agent?.running ? `Agent access is on: ${agent.url}` : agent ? (agent.error ?? 'Agent access (MCP) is off') : serverUp ? 'Agent access (MCP): unknown, the server has not answered yet' : 'Agent access (MCP): unknown while not connected'}
       >
         Agents
         {agent?.running && <span className="badge on">ON</span>}
         {!agent?.running && agent?.error && <span className="badge warn">!</span>}
-        {!agent && server.state !== 'unpaired' && <span className="badge warn unknown">?</span>}
+        {agentUnknown && <span className="badge warn unknown">?</span>}
       </button>
       <AlertsButton />
       <NewsSound />

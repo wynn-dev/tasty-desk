@@ -1962,6 +1962,9 @@
     .statusbar:has(.order-results.some) .agents-btn.on {
       color: var(--accent);
     }
+    .statusbar:has(.order-results.some) .agents-btn.unknown {
+      color: var(--warn);
+    }
     .statusbar:has(.order-results.some) :is(.env, .reconnect, .agents-btn, .order-results button) {
       padding-inline: 3px;
     }

@@ -676,6 +676,8 @@ test('after scrolling, the right edge of Send, Cancel and Close still takes the 
   await expect(dialog).toContainText(`#${ids[0]}`)
   await dialog.getByRole('button', { name: 'Cancel order', exact: true }).click()
   await showTab(page, 'Positions')
+  // A desk opened on a small display can give Positions enough height for all four rows.
+  await panel(page, 'positions').locator('.positions-list').evaluate((el) => (el.style.maxHeight = '90px'))
   await clickEdge(panel(page, 'positions').locator('tbody tr', { hasText: 'AAPL' }).first().getByRole('button', { name: 'Close' }))
   await expect(ticket.locator('.ticket-actions')).toContainText('SELL TO CLOSE 100 AAPL')
   await onlySent(page, ['place 1', 'place 2', 'place 3', `cancel #${ids[0]}`])

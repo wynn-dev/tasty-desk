@@ -19,6 +19,8 @@ const AUDIT_KEEP = 20
 const INSTRUMENT_TYPES: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
 const PERMS: AgentPermission[] = ['market:read', 'account:read', 'orders:read', 'orders:preview', 'orders:place', 'orders:modify']
 
+const adds = (had: readonly string[], next: unknown) => Array.isArray(next) && next.some((x) => !had.includes(x))
+
 export interface AgentServiceOptions {
   store: Store
   box: SecretBox
@@ -103,9 +105,14 @@ export class AgentService {
     return new Bun.CryptoHasher('sha256').update(JSON.stringify(this.settings)).digest('hex').slice(0, 16)
   }
 
-  /** Would this patch, decided on the settings of `version`, loosen newer ones? Reductions always apply. */
+  /**
+   * Would this patch, decided on the settings of `version`, loosen newer ones? Reductions always apply.
+   * Lists come whole: an older one must not bring back what was taken out meanwhile, also while approval is on.
+   */
   loosensNewer(patch: Partial<AgentSettings>, version: unknown): boolean {
-    return version !== undefined && version !== this.settingsVersion() && loosensUnapproved(this.settings, patch)
+    if (version === undefined || version === this.settingsVersion()) return false
+    const { accounts, allowedInstrumentTypes } = this.settings
+    return loosensUnapproved(this.settings, patch) || adds(accounts, patch.accounts) || adds(allowedInstrumentTypes, patch.allowedInstrumentTypes)
   }
 
   status(canAdmin = false): AgentStatus {

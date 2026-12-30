@@ -60,8 +60,9 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
     // Electron looks for a key store on the Linux session bus before the first pairing. On a machine
     // without a desktop that waits 25 s for a portal that cannot start, so tests stay off the bus.
     if (process.platform === 'linux') childEnv.DBUS_SESSION_BUS_ADDRESS = 'disabled:'
+    // Chromium saves zoom separately from the desk. Keep it with this test's profile too.
     const app = await electron.launch({
-      args: [join(ROOT, opts.packagedMenu ? 'e2e/packaged-menu.cjs' : 'out/main/index.js')],
+      args: [`--user-data-dir=${join(dir, 'chromium')}`, join(ROOT, opts.packagedMenu ? 'e2e/packaged-menu.cjs' : 'out/main/index.js')],
       cwd: ROOT,
       env: { ...childEnv, TASTY_DESK_HOME: dir, TASTY_DESK_TEST_HOOKS: '1', TASTY_DESK_TEST_AUTH: opts.auth ?? 'allow', ...pairEnv, ...(opts.env ?? {}) }
     })
@@ -174,6 +175,12 @@ export const doneResult = (page: Page) => page.locator('.order-results .result.r
 export async function openResults(page: Page) {
   await page.locator('.results-bar .words, .results-more').last().click()
   await expect(page.locator('.results-list')).toBeVisible()
+}
+
+/** Press a checkbox of a setting the server keeps: it turns once the server has confirmed it, so not yet at the click. */
+export async function turn(box: ReturnType<Page['locator']>, on: boolean) {
+  await box.click()
+  await expect(box).toBeChecked({ checked: on })
 }
 
 /** Bring a tabbed panel to the front by its tab title. */

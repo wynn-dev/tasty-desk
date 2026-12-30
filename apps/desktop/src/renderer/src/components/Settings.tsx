@@ -40,8 +40,8 @@ function useStanding(): Record<SettingsSection, string | false | null | undefine
     look: lookOf(look).name,
     connection: link === 'unpaired' ? 'Not paired' : link !== 'connected' || !status ? 'Offline' : { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live', unknown: undefined }[status.env],
     lock: lock && (!lock.enabled ? 'Off' : lock.idleMinutes ? `${lock.idleMinutes} min` : 'On'),
-    orders: settings?.readOnly ? 'Read-only' : undefined,
-    agents: agent && (agent.running ? 'On' : agent.allowed ? 'Not running' : 'Off'),
+    orders: link === 'unpaired' ? undefined : link !== 'connected' ? 'Unknown' : settings?.readOnly && 'Read-only',
+    agents: agent ? (agent.running ? 'On' : agent.settings.enabled ? 'Not running' : 'Off') : link !== 'unpaired' && 'Unknown',
     updates: updates && anyNewer(updates) ? 'New version' : undefined,
     shortcuts: keyText(MENU_KEYS.shortcuts)
   }

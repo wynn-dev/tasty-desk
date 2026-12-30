@@ -7,9 +7,15 @@ import type { NewsItem } from './orderNews'
 import type { OrderResult } from './results'
 import type { Updates } from './update'
 import type { WatchlistsView } from './watchlists'
-import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
+import type { AccountSnapshot, AgentSettings, ConnectionStatus, InstrumentType, LinkState, Quote, Settings, WindowInit } from './types'
 
 export type { UserStateEntry }
+
+/** A change to the agent settings. Of a list, only what is turned on or off: the rest stays as the server has it by then. */
+export type AgentChange = Omit<Partial<AgentSettings>, 'accounts' | 'allowedInstrumentTypes'> & {
+  accounts?: Record<string, boolean>
+  allowedInstrumentTypes?: Partial<Record<InstrumentType, boolean>>
+}
 
 /** When orders need Touch ID: every send/change/cancel, or once per unlock. */
 export type OrderAuthMode = 'every' | 'unlock'
@@ -60,7 +66,6 @@ export interface BootState {
   look: Look
   account: AccountSnapshot
   link: LinkState
-  agent: AgentStatus | null
   /** last known quotes (cache or live), so rows have numbers before the socket is up */
   quotes: [string, Quote][]
   userState: UserStateEntry[]

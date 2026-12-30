@@ -439,12 +439,15 @@ test('chain: a press before moved rows are on the screen stages nothing, not the
   await page.evaluate(chainHands)
   for (const how of ['the header grows', 'back to the money', 'another expiration'] as const) {
     if (how === 'back to the money') {
-      // small enough that the money is out of view at the top
-      await page.evaluate(() => ((document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement).style.marginBottom = '200px'))
+      // Limit the grid itself. On a tall display the money can still be in sight below a 200px header.
+      await chain.locator('.grid-scroll').evaluate((el) => (el.style.maxHeight = '180px'))
       await chain.locator('canvas.grid-canvas').hover()
       await page.mouse.wheel(0, -2000)
       await page.mouse.move(0, 0)
-      await expect.poll(() => chain.locator('canvas.grid-canvas').evaluate((el: any) => el.__grid.visibleRows()[0])).toBe(0)
+      await expect.poll(() => chain.locator('canvas.grid-canvas').evaluate((el: any) => {
+        const [first, last] = el.__grid.visibleRows()
+        return first === 0 && last < el.__grid.levels().atm
+      })).toBe(true)
       await page.evaluate(() => (window as any).hands.frames(2))
     }
     const { was, now } = await page.evaluate(async (how) => {
@@ -642,4 +645,40 @@ test('watchlist: up and down pick the next row for the linked panels, only while
     await shows(names.at(-1)!)
   }
   await onlySent(page, [])
+})
+
+test('after scrolling, the right edge of Send, Cancel and Close still takes the click', async () => {
+  const page = await open()
+  await (await a.app.browserWindow(page)).evaluate((w) => w.setSize(720, 480))
+  await page.waitForFunction(() => innerWidth === 720)
+  const clickEdge = async (button: Locator) => {
+    await expect(button).toBeEnabled()
+    const { x, y, overflow } = await button.evaluate((el) => {
+      const box = el.closest('.scroll')!
+      box.scrollTop = box.scrollTop ? 0 : box.scrollHeight
+      el.scrollIntoView({ block: 'center' })
+      const r = el.getBoundingClientRect()
+      return { x: r.right - 3, y: r.top + r.height / 2, overflow: box.scrollHeight > box.clientHeight }
+    })
+    expect(overflow).toBe(true)
+    // A locator click would retry until the Mac's overlay scrollbar faded.
+    await page.mouse.click(x, y)
+  }
+
+  const { review, send, done, ticket } = await msftTicket(page)
+  await review.click()
+  await clickEdge(send)
+  await expect(done).toBeVisible()
+  const { orders, ids } = await ordersWith(page, [2, 3])
+  const row = orders.locator('tbody tr', { hasText: `#${ids[0]}` })
+  await clickEdge(row.getByRole('button', { name: 'Cancel', exact: true }))
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toContainText(`#${ids[0]}`)
+  await dialog.getByRole('button', { name: 'Cancel order', exact: true }).click()
+  await showTab(page, 'Positions')
+  // A desk opened on a small display can give Positions enough height for all four rows.
+  await panel(page, 'positions').locator('.positions-list').evaluate((el) => (el.style.maxHeight = '90px'))
+  await clickEdge(panel(page, 'positions').locator('tbody tr', { hasText: 'AAPL' }).first().getByRole('button', { name: 'Close' }))
+  await expect(ticket.locator('.ticket-actions')).toContainText('SELL TO CLOSE 100 AAPL')
+  await onlySent(page, ['place 1', 'place 2', 'place 3', `cancel #${ids[0]}`])
 })

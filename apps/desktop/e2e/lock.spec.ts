@@ -189,7 +189,7 @@ test('protection cannot change while locked, and loosening it asks for Touch ID 
   for (const [m, p] of [
     ['updateSettings', { readOnly: false }],
     ['updateAgent', { requireApproval: false }],
-    ['updateAgent', { accounts: ['5WT00001'] }],
+    ['updateAgent', { accounts: { '5WT00001': true } }],
     ['regenerateAgentToken', undefined],
     ['copyAgent', 'token'],
     ['updateLock', { enabled: false }],

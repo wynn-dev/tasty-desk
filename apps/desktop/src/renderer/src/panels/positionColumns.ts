@@ -57,6 +57,17 @@ export const POSITION_COLUMNS: readonly PositionColumn[] = [
     text: (f) => String(daysToExpiry(f.p, f.today) ?? '—'),
     value: (f) => daysToExpiry(f.p, f.today)
   },
+  {
+    id: 'value',
+    head: 'Value',
+    name: 'Market value',
+    title: 'Mark × quantity × multiplier: negative for a short, none for a future',
+    group: 'position',
+    text: (f) => two(f.value),
+    value: (f) => f.value,
+    total: two,
+    without: (p) => p.instrumentType === 'Future'
+  },
   { id: 'open', head: 'Open P/L', name: 'Open P/L', group: 'profit', text: (f) => fmtSigned(f.open), value: (f) => f.open, total: fmtSigned, sign: (f) => f.open },
   { id: 'openPct', head: 'Open %', name: 'Open P/L %', title: 'Open P/L as a share of what the position was opened for', group: 'profit', text: (f) => fmtPct(f.openPct), value: (f) => f.openPct, sign: (f) => f.openPct },
   { id: 'day', head: 'Day P/L', name: 'Day P/L', group: 'profit', text: (f) => fmtSigned(f.day), value: (f) => f.day, total: fmtSigned, sign: (f) => f.day },
@@ -71,17 +82,6 @@ export const POSITION_COLUMNS: readonly PositionColumn[] = [
     text: (f) => fmtPct(dayChange(f.p, f.q)),
     value: (f) => dayChange(f.p, f.q),
     sign: (f) => dayChange(f.p, f.q)
-  },
-  {
-    id: 'value',
-    head: 'Value',
-    name: 'Market value',
-    title: 'Mark × quantity × multiplier: negative for a short, none for a future',
-    group: 'position',
-    text: (f) => two(f.value),
-    value: (f) => f.value,
-    total: two,
-    without: (p) => p.instrumentType === 'Future'
   },
   { id: 'delta', head: 'Δ', name: 'Delta', title: 'Share-equivalent delta', group: 'greeks', muted: true, text: (f) => whole(f.delta), value: (f) => f.delta, total: whole },
   { id: 'gamma', head: 'Gamma', name: 'Gamma', title: 'How much the delta changes for each point the underlying moves', group: 'greeks', muted: true, text: (f) => two(f.gamma), value: (f) => f.gamma, total: two, without: noOption },
@@ -111,7 +111,7 @@ const GROUPS: { id: PositionColumn['group']; label: string }[] = [
 /** As the picker lists them. */
 export const POSITION_GROUPS = GROUPS.map((g) => ({ label: g.label, columns: POSITION_COLUMNS.filter((c) => c.group === g.id) }))
 
-const DEFAULTS: readonly PositionColumnId[] = ['qty', 'open', 'day', 'avg', 'mark', 'delta']
+const DEFAULTS: readonly PositionColumnId[] = ['qty', 'value', 'open', 'day', 'avg', 'mark', 'delta']
 
 /** A stored choice in display order. Unknown ids are dropped; anything that is not a list is the default. */
 export function normalizePositionColumns(saved: unknown): PositionColumnId[] {

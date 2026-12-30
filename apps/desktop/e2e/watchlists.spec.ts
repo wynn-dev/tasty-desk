@@ -176,7 +176,7 @@ test('pairing with another server leaves the lists of the first one behind', asy
   server = await startSimServer()
   phone = await pairPhone(server)
   await page.locator('.statusbar .env').click()
-  const modal = page.locator('.server-dialog')
+  const modal = page.locator('.settings')
   await modal.getByRole('button', { name: /Pair again/ }).click()
   await modal.locator('input[name="pair-input"]').fill(server.pair('all').link)
   await modal.getByRole('button', { name: 'Pair', exact: true }).click()

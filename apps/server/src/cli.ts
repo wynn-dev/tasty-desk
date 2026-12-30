@@ -379,7 +379,7 @@ async function cmdInit(a: Args) {
   if (!listen.ok) out(`\nNote: ${listen.error}`)
   if (switchedOn) {
     out(`\nNote: read-only is still on, so no order can be sent, changed or cancelled. It was switched on in an app, and init only changes the config.`)
-    out(`To turn it off: untick Read-only in the app's server settings (on the Mac: behind the LIVE badge). That needs a device with the admin permission:`)
+    out(`To turn it off: untick Read-only in the app's settings (on the Mac: Settings > Orders & alerts). That needs a device with the admin permission:`)
     out(`  tdsrv devices grant <device-id> admin${configFlag(a)}     and afterwards: tdsrv devices deny <device-id> admin${configFlag(a)}`)
   }
   // What --force put back to its default without being asked: the config is rebuilt from defaults and the options given.

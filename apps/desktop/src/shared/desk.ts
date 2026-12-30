@@ -19,10 +19,13 @@ export interface PlacedPanel {
   place?: PanelPlace
 }
 
+export type SettingsSection = 'look' | 'connection' | 'lock' | 'orders' | 'agents' | 'updates' | 'shortcuts'
+
 /** What the menu asks of the window in front. */
 export type DeskCommand =
   | { do: 'closeTab' }
   | { do: 'go'; kind: PanelKind }
   | { do: 'quantity' }
-  | { do: 'shortcuts' }
+  /** open Settings, at that section */
+  | { do: 'settings'; section?: SettingsSection }
   | { do: 'put'; panel: PlacedPanel }

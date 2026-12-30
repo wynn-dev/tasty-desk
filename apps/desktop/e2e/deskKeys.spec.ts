@@ -1,6 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SHORTCUTS } from '../src/shared/shortcuts'
-import { expectConnected, launch, panel, pickSymbol, type Launched, type TestHooks } from './app'
+import { confirmCancel, expectConnected, launch, panel, pickSymbol, showTab, type Launched, type TestHooks } from './app'
 
 // Typing a symbol anywhere, closing and reopening, one panel filling the
 // window, and the list of shortcuts.
@@ -105,7 +105,7 @@ test('typing goes nowhere from another box, a dialog, a menu or a review', async
   const chart = box(page, 'chart')
   const ticket = panel(page, 'ticket')
 
-  await page.getByRole('button', { name: 'Look', exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.keyboard.type('nv')
   await expect(chart).toHaveValue('SPY')
   await page.keyboard.press('Escape')
@@ -270,21 +270,32 @@ const MOD = process.platform === 'darwin' ? 'meta' : 'control'
 const ENTER = { keyCode: 'Enter', modifiers: [MOD] }
 /** A shortcut as the app gets it: the page has the key first, then the menu bar does what its item says. */
 const cut = (keyCode: string, label: string) => [{ keyCode, modifiers: [MOD] }, label]
-/** Keys, menu items by their names and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
-const press = async (...keys: (typeof ENTER | string | number)[]) =>
-  (await a.app.browserWindow(a.page)).evaluate(async (window, keys) => {
+const SHOW = 'menu-will-show'
+const CLOSE = 'menu-will-close'
+/** An arrow that chose the item by keyboard and is not let go yet. */
+const STILL_DOWN = { keyCode: 'Left', modifiers: ['isautorepeat'] }
+/** An item chosen with the pointer, and keys right after: a Mac has the page take them until the menu is gone, or longer if it was found by the search in Help, and only then runs the item. */
+const chosen = (label: string, ...keys: (typeof ENTER)[]) => [SHOW, ...keys, CLOSE, STILL_DOWN, ...keys, label, ...keys]
+/** Keys, menu items by their names, the menu opening or closing, and pauses in ms, all queued in one go. No key gets to the menu bar by itself. */
+const press = (...keys: (typeof ENTER | string | number)[]) => pressIn(a.page, ...keys)
+const pressIn = async (page: Page, ...keys: (typeof ENTER | string | number)[]) =>
+  (await a.app.browserWindow(page)).evaluate(async (window, keys) => {
     const { Menu } = process.getBuiltinModule('node:module').createRequire(process.cwd() + '/')('electron')
     window.webContents.setIgnoreMenuShortcuts(true)
     for (const one of keys) {
       if (typeof one === 'number') await new Promise((done) => setTimeout(done, one))
+      else if (one === 'menu-will-show' || one === 'menu-will-close') Menu.getApplicationMenu().emit(one)
+      // macOS closes the window by itself: there the item's own click does nothing
+      else if (one === 'Close Window') window.close()
       else if (typeof one === 'string') Menu.getApplicationMenu().items.flatMap((m: any) => m.submenu?.items ?? []).find((i: any) => i.label === one).click({}, window, window.webContents)
-      else for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
+      // a button is pressed by the character Return makes, which only a real key brings by itself
+      else if (!window.isDestroyed()) for (const type of one.modifiers.length ? ['keyDown', 'keyUp'] : ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, ...one } as any)
     }
   }, keys)
 /** Orders that went to the simulator, once whatever was on its way has had its time. */
-async function sent() {
-  await a.page.waitForTimeout(500)
-  return a.page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'place' && i.dispatch !== undefined).length)
+async function sent(page = a.page) {
+  await page.waitForTimeout(500)
+  return page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'place' && i.dispatch !== undefined).length)
 }
 /** The other windows are asked for a panel: that takes `ms`, and they have it or not. */
 const others = (ms: number, have = false) =>
@@ -342,9 +353,292 @@ for (const [key, label, kind] of [['3', 'Option Chain', 'chain'], ['8', 'Time &&
     // the order was there to be sent all along
     await from['a click']()
     await press(ENTER)
-    expect(await sent()).toBe(1)
+    await expect.poll(() => sent()).toBe(1)
   })
 }
+
+for (const [key, label] of [[',', 'Settings…'], ['/', 'Keyboard Shortcuts']]) {
+  test(`⌘${key} and ⌘↵ at once never send the order in the ticket, nor does ⌘↵ once Settings is closed`, async () => {
+    const ticket = await reviewed()
+    const { page } = a
+    const frozen = ticket.locator('.review-frozen')
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    // all but the seconds that are left
+    const text = async () => (await frozen.innerText()).replace(/valid \d+s/, '')
+    const terms = await text()
+    const [pressed, item] = cut(key, label)
+    const ways: [string, Parameters<typeof press>][] = [
+      ['before and with the message of the menu', [pressed, ENTER, item, ENTER, 35, ENTER]],
+      ['chosen in the menu with the pointer', [item, 100, ENTER]]
+    ]
+    for (const [way, keys] of ways)
+      for (const from of [frozen, ticket.locator('.price-row input'), quantity(page)]) {
+        await from.focus()
+        await press(...keys)
+        await expect(settings).toBeVisible()
+        expect(await sent(), way).toBe(0)
+        await page.keyboard.press('Escape')
+        await expect(settings).toHaveCount(0)
+        await expect(around(page, 'ticket')).toBeFocused()
+        await press(ENTER)
+        expect(await sent(), `${way}, closed again`).toBe(0)
+        expect(await text()).toBe(terms)
+      }
+    // the order was there to be sent all along
+    await frozen.focus()
+    await press(ENTER)
+    await expect.poll(() => sent()).toBe(1)
+  })
+}
+
+const SPACE = { keyCode: 'Space', modifiers: [] as string[] }
+const PLAIN = { keyCode: 'Enter', modifiers: [] as string[] }
+
+for (const [label, count] of [['Settings…', 10], ['Option Chain', 10], ['Check for Updates…', 2], ['Keyboard Shortcuts', 2], ['Order Quantity', 2], ['Watchlist', 2]] as const) {
+  test(`${label} chosen in the menu, and no key at that moment sends the order behind it; a deliberate one after it does`, async () => {
+    test.setTimeout(180_000)
+    const ticket = await reviewed()
+    const { page } = a
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    const send = ticket.getByRole('button', { name: /^Send/ })
+    const places: [string, Locator, (typeof ENTER)[]][] = [
+      ['the summary', ticket.locator('.review-frozen'), [ENTER]],
+      ['the price', ticket.locator('.price-row input'), [ENTER]],
+      ['Send', send, [PLAIN, SPACE, ENTER]]
+    ]
+    for (const [name, from, keys] of places)
+      for (let i = 0; i < count; i++) {
+        await from.focus()
+        await press(...chosen(label, ...keys))
+        if (label === 'Order Quantity') await expect(quantity(page)).toBeFocused()
+        else if (label === 'Watchlist') await expect(selected(page)).toHaveText(/^Watchlist/)
+        else if (label === 'Option Chain') await expect(panel(page, 'chain').locator(':focus')).toBeVisible()
+        else await expect(settings).toBeVisible()
+        expect(await sent(), `from ${name}, try ${i + 1}`).toBe(0)
+        if (await settings.count()) await page.keyboard.press('Escape')
+        else if (label === 'Option Chain') await menu('Close Tab')
+        await expect(settings).toHaveCount(0)
+        await expect(send).toBeEnabled()
+      }
+    await ticket.locator('.price-row input').click()
+    await press(ENTER)
+    await expect.poll(() => sent()).toBe(1)
+  })
+}
+
+test('no key sends while a new window opens or a closed tab comes back, nor in a popped-out ticket its menu leads away from', async () => {
+  await reviewed()
+  const { page } = a
+  const frozen = panel(page, 'ticket').locator('.review-frozen')
+  await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+  await tab(page, /^Watchlist/).locator('.dv-default-tab-action').click()
+  await expect(panel(page, 'watchlist')).toHaveCount(0)
+  await frozen.focus()
+  await press(...chosen('Reopen Last Closed', ENTER))
+  await expect(panel(page, 'watchlist')).toBeVisible()
+  expect(await sent()).toBe(0)
+
+  await frozen.focus()
+  const [other] = await Promise.all([a.app.waitForEvent('window'), press(...chosen('New Window', ENTER))])
+  await expectConnected(other)
+  expect(await sent()).toBe(0)
+  await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+  await frozen.click()
+  await press(ENTER)
+  await expect.poll(() => sent()).toBe(1)
+
+  // the ticket alone in a window of its own: the chart asked for is in the first one
+  const [own] = await Promise.all([
+    a.app.waitForEvent('window'),
+    page.locator('.dv-groupview').filter({ has: panel(page, 'ticket') }).getByRole('button', { name: 'Move to a new window' }).click()
+  ])
+  await expectConnected(own)
+  const ticket = panel(own, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await quantity(own).fill('1')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  for (const label of ['Chart', 'Settings…']) {
+    await (await a.app.browserWindow(own)).evaluate((w) => w.focus())
+    await ticket.locator('.review-frozen').focus()
+    await pressIn(own, ...chosen(label, ENTER))
+    expect(await sent(), label).toBe(1)
+  }
+  await expect(own.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+  await own.keyboard.press('Escape')
+  await ticket.locator('.review-frozen').click()
+  await pressIn(own, ENTER)
+  await expect.poll(() => sent()).toBe(2)
+
+  // closing takes a moment, in which the page still gets keys: here the window stays
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  await own.evaluate(() => void (window.close = () => {}))
+  await (await a.app.browserWindow(own)).evaluate((w) => void w.once('close', (e: any) => e.preventDefault()))
+  for (const label of ['Close Tab', 'Close Window']) {
+    await ticket.locator('.review-frozen').focus()
+    await pressIn(own, ...chosen(label, ENTER), 100, ENTER)
+    expect(await sent(), label).toBe(2)
+  }
+})
+
+for (const [name, ...keys] of [
+  ['Close Tab in the menu', ...chosen('Close Tab', ENTER)],
+  ['Close Window in the menu', ...chosen('Close Window', ENTER)],
+  ['⌘W', { keyCode: 'w', modifiers: ['meta'] }, ENTER, 'Close Tab', ENTER],
+  ['⌘N', { keyCode: 'n', modifiers: ['meta'] }, ENTER, 'New Window', ENTER],
+  ['⇧⌘T', { keyCode: 'T', modifiers: ['meta', 'shift'] }, ENTER, 'Reopen Last Closed', ENTER]
+] as [string, ...Parameters<typeof press>][]) {
+  test(`${name} and ⌘↵ at once never send the order in the ticket`, async () => {
+    await reviewed()
+    const { page } = a
+    const [other] = await Promise.all([a.app.waitForEvent('window'), page.evaluate(() => window.tasty.newWindow())])
+    await expectConnected(other)
+    await tab(page, /^Watchlist/).locator('.dv-default-tab-action').click()
+    await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+    await panel(page, 'ticket').locator('.review-frozen').click()
+    await press(...keys)
+    expect(await sent(other)).toBe(0)
+  })
+}
+
+test('the keys come back after a menu command that is ignored, and with the next click or typing after a menu or an Edit item', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  const price = ticket.locator('.price-row input')
+  // a dialog waits for its answer: Return is for that
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  await settings.getByRole('button', { name: 'Close' }).focus()
+  await press('Option Chain', 'Settings…', 'Order Quantity', 'Close Tab')
+  await page.waitForTimeout(300)
+  await press(PLAIN)
+  await expect(settings).toHaveCount(0)
+  await expect(panel(page, 'chain')).toHaveCount(0)
+  expect(await sent()).toBe(0)
+
+  // the page goes away with the command, and the next one is asked before it has its desk
+  await press('Settings…')
+  await page.reload({ waitUntil: 'commit' })
+  await press('Settings…', 'Option Chain')
+  await expectConnected(page)
+  if (await settings.count()) await page.keyboard.press('Escape')
+  await pickSymbol(ticket, 'MSFT')
+  await quantity(page).fill('1')
+  await price.fill('2')
+  await price.fill('1')
+  // Undo in the field, and Return at once reviews what it left there
+  await press('Undo', PLAIN)
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  await price.click()
+  // a menu opened and closed again, or an Edit item: the keys are back with the next click or typing
+  await press(SHOW, ENTER, CLOSE, ENTER, SHOW, CLOSE, 'Copy', ENTER)
+  expect(await sent()).toBe(0)
+  await price.click()
+  await press(ENTER)
+  await expect.poll(() => sent()).toBe(1)
+
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await price.fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeEnabled()
+  await price.focus()
+  await press(SHOW, { keyCode: 'Left', modifiers: [] }, ENTER, CLOSE)
+  expect(await sent()).toBe(1)
+  await press({ keyCode: 'Left', modifiers: [] }, ENTER)
+  await expect.poll(() => sent()).toBe(2)
+})
+
+test('a shortcut and Return at once never press Send in the ticket or Send change in Orders; Return by itself does', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await send.focus()
+  const [quick, item] = cut('j', 'Order Quantity')
+  await press(quick!, PLAIN, item!)
+  await expect(quantity(page)).toBeFocused()
+  expect(await sent()).toBe(0)
+  await send.focus()
+  await press(PLAIN)
+  await expect.poll(() => sent()).toBe(1)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByText('1.00 db').click()
+  await orders.getByLabel('New limit price').fill('1.5')
+  await orders.getByLabel('New limit price').press('Enter')
+  const change = orders.getByRole('button', { name: 'Send change' })
+  const changes = async () => (await sent(), page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'replace' && i.dispatch !== undefined).length))
+  for (const [key, label] of [[',', 'Settings…'], ['/', 'Keyboard Shortcuts'], ['2', 'Chart'], ['4', 'Order Ticket'], ['j', 'Order Quantity']] as const)
+    for (const act of [PLAIN, SPACE]) {
+      await change.focus()
+      const [pressed, item] = cut(key, label)
+      await press(pressed!, act, item!, act)
+      expect(await changes(), `${label}, ${act.keyCode}`).toBe(0)
+      await page.keyboard.press('Escape')
+      await expect(change).toBeEnabled()
+    }
+  await change.focus()
+  await press(PLAIN)
+  await expect.poll(changes).toBe(1)
+})
+
+test('a shortcut and Return at once never press the last button of the question before a cancel; Return by itself does', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  await ticket.locator('.review-frozen').click()
+  await press(ENTER)
+  await expect.poll(() => sent()).toBe(1)
+  await showTab(page, 'Orders')
+  await panel(page, 'orders').locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click()
+  const cancel = await confirmCancel(page)
+  const cancels = async () => (await sent(), page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.operation === 'cancel' && i.dispatch !== undefined).length))
+  for (const [key, label] of [[',', 'Settings…'], ['n', 'New Window']] as const)
+    for (const act of [PLAIN, SPACE]) {
+      await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+      await cancel.focus()
+      const pressed = { keyCode: key, modifiers: ['meta'] }
+      const opens = key === 'n' ? a.app.waitForEvent('window') : undefined
+      await press(pressed, act, label, act)
+      await opens
+      expect(await cancels(), `${label}, ${act.keyCode}`).toBe(0)
+      await expect(cancel).toBeEnabled()
+    }
+  await (await a.app.browserWindow(page)).evaluate((w) => w.focus())
+  await cancel.focus()
+  await press(PLAIN)
+  await expect.poll(cancels).toBe(1)
+})
+
+test('Lock Tasty Desk chosen in the menu sends nothing, and Space or Return alone unlocks right after it', async () => {
+  const ticket = await reviewed()
+  const { page } = a
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  const prompts = () => hooks((t) => t.prompts.length)
+  for (const key of [SPACE, PLAIN]) {
+    await send.focus()
+    const before = await prompts()
+    await press(...chosen('Lock Tasty Desk', ENTER))
+    await expect(page.locator('.lock-unlock')).toBeFocused()
+    expect(await prompts()).toBe(before)
+    await press(key)
+    await expect(page.locator('.lock-screen')).toHaveCount(0)
+    expect(await prompts()).toBe(before + 1)
+    expect(await sent()).toBe(0)
+  }
+  // before the page shows that it is locked, too
+  await send.focus()
+  await press(...chosen('Lock Tasty Desk', PLAIN, SPACE))
+  expect(await sent()).toBe(0)
+  if (await page.locator('.lock-screen').count()) await press(SPACE)
+  await expect(page.locator('.lock-screen')).toHaveCount(0)
+  await ticket.locator('.price-row input').click()
+  await expect(send).toBeEnabled()
+  await press(ENTER)
+  await expect.poll(() => sent()).toBe(1)
+})
 
 test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the order goes out once', async () => {
   const ticket = await reviewed()
@@ -369,7 +663,7 @@ test('⌘4 and ⌘↵ send nothing; with Tab into the ticket between them the or
   await page.waitForTimeout(200)
   await expect(quantity(page)).toBeFocused()
   await press(ENTER)
-  expect(await sent()).toBe(1)
+  await expect.poll(() => sent()).toBe(1)
 })
 
 test('a new chart is a copy of the one beside it', async () => {
@@ -683,7 +977,7 @@ test('Keyboard Shortcuts lists every shortcut of the menu, once each', async () 
   const { page } = a
   await expectConnected(page)
   await menu('Keyboard Shortcuts')
-  const dialog = page.getByRole('dialog', { name: 'Keyboard Shortcuts' })
+  const dialog = page.getByRole('tabpanel', { name: 'Shortcuts' })
   await expect(dialog).toBeVisible()
   const listed = await dialog.locator('dd').allTextContents()
   expect(listed).toEqual(SHORTCUTS.flatMap((g) => g.rows.map(([keys]) => keys)))

@@ -16,19 +16,28 @@ if (look) {
   }
 }
 
+// Chromium shares page zoom across windows, including changes from the View menu.
 // The Mac window buttons stay the same size when the page zooms.
-if (process.platform === 'darwin') {
-  let fullScreen = false
-  const updateInset = () => {
-    document.documentElement.style.setProperty('--titlebar-zoom', String(fullScreen ? 1 : webFrame.getZoomFactor()))
+let fullScreen = false
+let zoom = 0
+function updateZoom() {
+  const factor = webFrame.getZoomFactor()
+  if (factor !== zoom) {
+    zoom = factor
+    ipcRenderer.send(SEND.zoomChanged)
   }
-  window.addEventListener('DOMContentLoaded', updateInset)
-  window.addEventListener('resize', updateInset)
-  ipcRenderer.on(EVT.fullScreen, (_, full: boolean) => {
-    fullScreen = full
-    updateInset()
-  })
+  if (process.platform === 'darwin') {
+    const style = document.documentElement.style
+    style.setProperty('--titlebar-zoom', String(fullScreen ? 1 : zoom))
+    style.setProperty('--window-buttons-height', fullScreen ? '0px' : `${30 / zoom}px`)
+  }
 }
+window.addEventListener('DOMContentLoaded', updateZoom)
+window.addEventListener('resize', updateZoom)
+ipcRenderer.on(EVT.fullScreen, (_, full: boolean) => {
+  fullScreen = full
+  updateZoom()
+})
 
 const events: Record<string, string> = {
   quotes: EVT.quotes,
@@ -67,8 +76,7 @@ const events: Record<string, string> = {
   alarm: EVT.alarm,
   metrics: EVT.metrics,
   surface: EVT.surface,
-  update: EVT.update,
-  showUpdate: EVT.showUpdate
+  update: EVT.update
 }
 
 const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
@@ -158,14 +166,18 @@ const api: TastyApi = {
   checkUpdate: (opened) => ipcRenderer.send(SEND.updateCheck, opened),
   setAutoUpdate: (on) => ipcRenderer.send(SEND.updateAuto, on),
   updateNow: (accepted, only) => invoke(IPC.updateNow, accepted, only),
+  zoom: () => webFrame.getZoomFactor(),
+  stepZoom: (by) => ipcRenderer.send(SEND.zoomStep, by),
   setDraft: (held) => ipcRenderer.send(SEND.draft, held),
 
   setUserState: (key, value, source) => ipcRenderer.send(SEND.userStateSet, key, value, source),
 
-  on: ((evt: string, cb: (p: unknown) => void) => {
+  deskDone: (id) => ipcRenderer.send(SEND.deskDone, id),
+
+  on: ((evt: string, cb: (...payload: unknown[]) => void) => {
     const ch = events[evt]
     if (!ch) throw new Error(`unknown event ${evt}`)
-    const listener = (_e: IpcRendererEvent, payload: unknown) => cb(payload)
+    const listener = (_e: IpcRendererEvent, ...payload: unknown[]) => cb(...payload)
     ipcRenderer.on(ch, listener)
     return () => ipcRenderer.removeListener(ch, listener)
   }) as TastyApi['on']

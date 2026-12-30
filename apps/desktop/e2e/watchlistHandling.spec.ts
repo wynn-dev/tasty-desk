@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { SYNC_LIMITS, type TastyDeskClient } from '@tasty-desk/protocol'
+import { ERR, SYNC_LIMITS, type RpcError, type TastyDeskClient } from '@tasty-desk/protocol'
 import { nameOfSymbol } from '@tasty-desk/core/symbols'
 import { dropProxy } from './dropProxy'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
@@ -579,10 +579,16 @@ test('a list renamed here has its new name in every window and on the phone, and
   await expect(pick).toHaveValue('Chips')
 
   // Both windows and the phone change the same list at once: every change holds.
+  // Each window can get in once before the phone, which then reads the lists and adds to them again.
+  const add = (tries = 3): Promise<void> =>
+    fromPhone(([m, t]) => [{ ...m, items: [...m.items, ...items('TLT')] }, t]).catch((e: RpcError) => {
+      if (e.code !== ERR.conflict || tries === 1) throw e
+      return add(tries - 1)
+    })
   await Promise.all([
     page.evaluate(() => window.tasty.editWatchlists({ op: 'move', list: 'Main', symbol: 'SPY', anchor: 'MSFT', after: true })),
     two.evaluate(() => window.tasty.editWatchlists({ op: 'remove', list: 'Main', symbol: 'IWM' })),
-    fromPhone(([m, t]) => [{ ...m, items: [...m.items, ...items('TLT')] }, t]).catch(() => fromPhone(([m, t]) => [{ ...m, items: [...m.items, ...items('TLT')] }, t]))
+    add()
   ])
   await expect.poll(async () => (await onServer())[0]!.split(' ').sort().join(' ')).toBe('AAPL MSFT Main: QQQ SPY TLT')
 })

@@ -1,7 +1,7 @@
-import { BrowserWindow, screen, shell, type BaseWindow, type Rectangle } from 'electron'
+import { BrowserWindow, screen, shell, type BaseWindow, type Input, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import type { DeskCommand, PanelPlace, PlacedPanel } from '@shared/desk'
-import { EVT } from '@shared/ipc'
+import { EVT, SEND } from '@shared/ipc'
 import { LOOK_ARG, lookOf } from '@shared/looks'
 import type { LinkColor, PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { devRendererUrl, isOwnPage } from './release'
@@ -37,24 +37,41 @@ function visibleOnSomeDisplay(b: Rectangle): boolean {
 export const DESK_MIN = { width: 720, height: 480 }
 export const POPOUT_MIN = { width: 480, height: 380 }
 
+/** The keys that send, change or cancel an order: ⌘↵ in a ticket, and what presses a button. */
+const acts = ({ key, code }: Input) => key === 'Enter' || key === ' ' || code === 'Space'
+
+/** The first half of a shortcut, such as ⌘↵: it does nothing by itself. */
+const MODIFIERS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'FnLock', 'Hyper', 'Meta', 'NumLock', 'ScrollLock', 'Shift', 'Super', 'Symbol', 'SymbolLock'])
+
+/** A key pressed on purpose. One still down from the menu, such as an arrow, goes on repeating into the page. */
+const typed = ({ type, key, isAutoRepeat }: Input) => type === 'keyDown' && !isAutoRepeat && !MODIFIERS.has(key)
+
+/** Return or Space alone: on the lock screen they unlock. */
+const unlocks = (input: Input) => acts(input) && !input.meta && !input.control && !input.alt
+
 /** How many closed tabs and windows Reopen goes back. */
 const KEEP_CLOSED = 20
 
 const panelsIn = (layout: unknown) => (layout as { panels?: Record<string, { contentComponent?: string }> } | undefined)?.panels ?? {}
 
-/** The minimum for a window with this saved layout, or these panels to open. */
-function minimumFor(layout: unknown, seed: PanelSeed[] = []) {
+/** Keep at least the same page area as at actual size, as far as the display allows. */
+function minimumFor(layout: unknown, seed: PanelSeed[] = [], zoom = 1) {
   const panels = (layout as { panels?: Record<string, unknown> } | undefined)?.panels
-  return (panels ? Object.keys(panels).length : seed.length) > 1 ? DESK_MIN : POPOUT_MIN
+  const base = (panels ? Object.keys(panels).length : seed.length) > 1 ? DESK_MIN : POPOUT_MIN
+  const scale = Math.max(1, zoom)
+  return { width: Math.ceil(base.width * scale), height: Math.ceil(base.height * scale) }
 }
 
-/** `b`, no smaller than `min`; when that makes it grow, moved to stay inside its display. */
-function atLeast(b: Rectangle, min: typeof DESK_MIN): Rectangle {
-  if (b.width >= min.width && b.height >= min.height) return b
+/** Cap the minimum on this display and move a window that has to grow back inside it. */
+function fit(b: Rectangle, wanted: typeof DESK_MIN) {
+  const a = screen.getDisplayMatching(b).workArea
+  const min = { width: Math.min(wanted.width, a.width), height: Math.min(wanted.height, a.height) }
+  if (b.width >= min.width && b.height >= min.height) return { min, bounds: b }
   const width = Math.max(b.width, min.width)
   const height = Math.max(b.height, min.height)
-  const a = screen.getDisplayMatching(b).workArea
-  return { x: Math.max(a.x, Math.min(b.x, a.x + a.width - width)), y: Math.max(a.y, Math.min(b.y, a.y + a.height - height)), width, height }
+  const x = Math.max(a.x, Math.min(b.x, a.x + a.width - width))
+  const y = Math.max(a.y, Math.min(b.y, a.y + a.height - height))
+  return { min, bounds: { x, y, width, height } }
 }
 
 function clampToPrimary(b: Rectangle): Rectangle {
@@ -82,6 +99,8 @@ interface Managed {
   seed?: PanelSeed[]
   /** its desk is there and takes commands */
   ready?: boolean
+  /** what the person asked for that is not done yet: until it is, no key that acts reaches the page */
+  waiting: Set<number>
   /** its last panel moved to another window: nothing to reopen */
   movedBack?: boolean
 }
@@ -92,11 +111,20 @@ export class WindowManager {
   private quitting = false
   private profileKey = displayKey()
   private counter = 0
+  private asks = 0
+  /**
+   * A menu was opened, and nobody clicked or typed in a window since. macOS
+   * hands the page the keys pressed while the menu goes before it runs the item
+   * chosen, and a search in Help closes every menu once while Help stays open.
+   * So a menu closing does not end it: that only lets the next typing end it.
+   */
+  menu?: 'open' | 'closed'
   private saveTimer: NodeJS.Timeout | null = null
   /** runs while the screens are changing: nothing is saved, as the system moves windows then */
   private screensSettling?: NodeJS.Timeout
 
-  constructor() {
+  /** `locked`: the app is, and nothing is sent, changed or cancelled whatever the keys do */
+  constructor(private locked: () => boolean) {
     screen.on('display-added', () => this.onDisplaysChanged())
     screen.on('display-removed', () => this.onDisplaysChanged())
     screen.on('display-metrics-changed', () => this.onDisplaysChanged())
@@ -159,11 +187,10 @@ export class WindowManager {
   /** `quietly`: without taking the focus from the window, or the app, being typed in. */
   create(record?: WindowRecord, seed?: PanelSeed[], at?: { x: number; y: number }, quietly = false): BrowserWindow {
     const id = record?.id && !this.windows.has(record.id) ? record.id : this.newId()
-    const min = minimumFor(record?.layout, seed)
-    let bounds: Rectangle =
-      record?.bounds ?? (at ? this.beside({ ...at, width: 720, height: 520 }, min, at) : this.beside(clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 })))
-    if (!visibleOnSomeDisplay(bounds)) bounds = clampToPrimary(bounds)
-    bounds = atLeast(bounds, min)
+    const wanted = minimumFor(record?.layout, seed, this.all()[0]?.webContents.getZoomFactor())
+    const start =
+      record?.bounds ?? (at ? this.beside({ ...at, width: 720, height: 520 }, wanted, at) : this.beside(clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 })))
+    const { bounds, min } = fit(visibleOnSomeDisplay(start) ? start : clampToPrimary(start), wanted)
 
     const win = new BrowserWindow({
       ...bounds,
@@ -198,13 +225,24 @@ export class WindowManager {
         if (this.screensSettling || displayKey() !== this.profileKey) return
         m.record.maximized = win.isMaximized()
         m.record.fullscreen = win.isFullScreen()
-        if (!m.record.maximized && !m.record.fullscreen) m.record.bounds = win.getBounds()
+        if (!m.record.maximized && !m.record.fullscreen) this.sizeWindow(m)
         this.schedulePersist()
       },
-      seed
+      seed,
+      waiting: new Set()
     }
+    // The window in front still has the keys until this one is there.
+    const front = quietly ? undefined : this.front()
+    const ask = ++this.asks
+    front?.waiting.add(ask)
+    const there = () => front?.waiting.delete(ask)
     this.windows.set(id, m)
     this.byWebContents.set(win.webContents.id, m)
+    // Includes Chromium restoring the page zoom at startup.
+    win.webContents.ipc.on(SEND.zoomChanged, () => {
+      this.sizeWindow(m)
+      this.schedulePersist()
+    })
 
     if (record?.maximized) win.maximize()
     if (record?.fullscreen) win.setFullScreen(true)
@@ -213,6 +251,7 @@ export class WindowManager {
     win.once('ready-to-show', () => {
       if (quietly) win.showInactive()
       else win.show()
+      there()
       syncVisibility()
     })
     win.on('show', syncVisibility)
@@ -220,7 +259,19 @@ export class WindowManager {
     win.on('minimize', syncVisibility)
     win.on('restore', syncVisibility)
     win.on('focus', syncVisibility)
-    win.webContents.on('did-navigate', () => { m.visible = undefined })
+    win.webContents.on('did-navigate', () => {
+      m.visible = undefined
+      m.ready = false
+      m.waiting.clear()
+    })
+    win.webContents.on('before-input-event', (e, input) => {
+      if (this.menu === 'closed' && typed(input) && (!acts(input) || (this.locked() && unlocks(input)))) this.menu = undefined
+      if (acts(input) && (this.menu || m.waiting.size)) e.preventDefault()
+    })
+    win.webContents.on('before-mouse-event', (_, mouse) => mouse.type === 'mouseDown' && (this.menu = undefined))
+    win.webContents.once('render-process-gone', there)
+    // It gets keys until it is gone, and nothing stops it from going.
+    win.on('close', () => m.waiting.add(++this.asks))
 
     const { track } = m
     // A window tool sets a size in one step, which ends without `resized`. It is
@@ -235,6 +286,7 @@ export class WindowManager {
     win.on('resized', track)
     win.on('maximize', track)
     win.on('unmaximize', track)
+    win.on('restore', track)
     win.on('enter-full-screen', track)
     win.on('leave-full-screen', track)
     if (process.platform === 'darwin') {
@@ -244,6 +296,7 @@ export class WindowManager {
       win.on('leave-full-screen', syncFullScreen)
     }
     win.on('closed', () => {
+      there()
       this.windows.delete(id)
       this.byWebContents.delete(wcId)
       // A window the user closes is gone from the layout; on quit we keep everything.
@@ -301,16 +354,20 @@ export class WindowManager {
     // Emptied, it closes: what it had last is what Reopen brings back.
     if (this.windows.size > 1 && !Object.keys(panelsIn(layout)).length) return
     m.record.layout = layout
-    // A second panel makes a popout a desk; back to one, it may shrink again.
-    const min = minimumFor(layout)
-    m.win.setMinimumSize(min.width, min.height)
-    const now = m.win.getBounds()
-    const next = atLeast(now, min)
-    if (next !== now) {
-      m.win.setBounds(next)
-      m.record.bounds = next
-    }
+    this.sizeWindow(m)
     this.schedulePersist()
+  }
+
+  /** Recheck after a zoom, a move between displays, or a panel joining or leaving a window. */
+  private sizeWindow(m: Managed, restore?: Rectangle) {
+    const { win, record } = m
+    const now = restore ?? win.getBounds()
+    const { min, bounds } = fit(now, minimumFor(record.layout, m.seed, win.webContents.getZoomFactor()))
+    const [width, height] = win.getMinimumSize()
+    if (width !== min.width || height !== min.height) win.setMinimumSize(min.width, min.height)
+    if (!restore && (win.isMaximized() || win.isFullScreen() || win.isMinimized())) return
+    if (restore || bounds !== now) win.setBounds(bounds)
+    record.bounds = bounds
   }
 
   /** Close an emptied window (all its panels were popped out or closed). */
@@ -319,9 +376,24 @@ export class WindowManager {
     if (m && this.windows.size > 1) m.win.close()
   }
 
-  sendToFocused(channel: string, payload: unknown) {
-    const w = BrowserWindow.getFocusedWindow() ?? this.all()[0]
-    w?.webContents.send(channel, payload)
+  private front(): Managed | undefined {
+    const w = BrowserWindow.getFocusedWindow()
+    return w ? this.byWebContents.get(w.webContents.id) : undefined
+  }
+
+  /**
+   * Asks something of a window's desk. The next key can reach the page before this does, and would still act on what
+   * has the focus there, so the keys that act wait until the page says it is done. A page still loading takes no commands.
+   */
+  private tell(m: Managed, command: DeskCommand) {
+    const id = ++this.asks
+    if (m.ready) m.waiting.add(id)
+    m.win.webContents.send(EVT.desk, command, id)
+  }
+
+  /** The page did what it was asked, or will not. */
+  done(webContentsId: number, id: number) {
+    this.byWebContents.get(webContentsId)?.waiting.delete(id)
   }
 
   /** The window to show a panel of this kind in: `from` or else the one in front, unless only another has one. */
@@ -333,12 +405,14 @@ export class WindowManager {
   }
 
   command(command: DeskCommand) {
-    this.sendToFocused(EVT.desk, command)
+    const m = this.front() ?? [...this.windows.values()][0]
+    if (m) this.tell(m, command)
   }
 
   /** Only in the window in front: with none there, nothing closes unseen. */
   closeTab(front: BaseWindow | undefined) {
-    if (front instanceof BrowserWindow) front.webContents.send(EVT.desk, { do: 'closeTab' } satisfies DeskCommand)
+    const m = front instanceof BrowserWindow && this.byWebContents.get(front.webContents.id)
+    if (m) this.tell(m, { do: 'closeTab' })
   }
 
   /** The window's desk has been drawn. */
@@ -382,7 +456,7 @@ export class WindowManager {
   private show(m: Managed, command: DeskCommand) {
     if (m.win.isMinimized()) m.win.restore()
     m.win.show()
-    m.win.webContents.send(EVT.desk, command)
+    this.tell(m, command)
   }
 
   askOther(webContentsId: number, kind: PanelKind, command: DeskCommand): boolean {
@@ -459,7 +533,11 @@ export class WindowManager {
 
   private onDisplaysChanged() {
     if (!this.screensSettling) {
-      if (displayKey() === this.profileKey) return
+      if (displayKey() === this.profileKey) {
+        // The Dock can change the work area without changing the displays.
+        for (const m of this.windows.values()) this.sizeWindow(m)
+        return
+      }
       // as it was left on the screens that were there
       this.persist()
     }
@@ -489,10 +567,7 @@ export class WindowManager {
         m.record.layout = rec.layout
         m.win.webContents.send(EVT.dockLayout, rec.layout)
       }
-      const min = minimumFor(m.record.layout, m.seed)
-      m.win.setMinimumSize(min.width, min.height)
-      m.record.bounds = atLeast(visibleOnSomeDisplay(rec.bounds) ? rec.bounds : clampToPrimary(rec.bounds), min)
-      m.win.setBounds(m.record.bounds)
+      this.sizeWindow(m, visibleOnSomeDisplay(rec.bounds) ? rec.bounds : clampToPrimary(rec.bounds))
       m.record.maximized = rec.maximized
       if (rec.maximized) m.win.maximize()
     }

@@ -31,8 +31,14 @@ describe('the columns of Positions', () => {
     expect(row(option, { gamma: 0.00001 } as Quote).gamma).toBe('0.00')
   })
 
-  it('keeps a stored choice in display order, and starts with the ones it always had', () => {
-    expect(normalizePositionColumns(undefined)).toEqual(['qty', 'open', 'day', 'avg', 'mark', 'delta'])
+  it('shows Value after Qty by default, with DTE beside Qty when chosen', () => {
+    expect(normalizePositionColumns(undefined)).toEqual(['qty', 'value', 'open', 'day', 'avg', 'mark', 'delta'])
+    expect(normalizePositionColumns(['qty', 'dte', 'open', 'mark', 'value'])).toEqual(['qty', 'dte', 'value', 'open', 'mark'])
+  })
+
+  it('keeps a saved choice without adding Value', () => {
+    const previous = ['qty', 'open', 'day', 'avg', 'mark', 'delta']
+    expect(normalizePositionColumns(previous)).toEqual(previous)
     expect(normalizePositionColumns(['iv', 'gone', 'qty'])).toEqual(['qty', 'iv'])
     expect(normalizePositionColumns([])).toEqual([])
   })

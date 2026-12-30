@@ -314,7 +314,7 @@ export function ChartPanel({ clear: covered, pane, testID = 'chart' }: { clear: 
       act()
     }
     return [
-      ...(online && !connWords(c).readOnly
+      ...(online && !connWords(c).noTicket
         ? [{ id: 'order', label: side === 'buy' ? 'Buy limit' : 'Sell limit', icon: side === 'buy' ? ('arrow.down.to.line' as const) : ('arrow.up.to.line' as const), onClick: then(() => openTrade(symbol, { side, price })) }]
         : []),
       ...(alerts.locked ? [] : [{ id: 'alert', label: 'Alert', icon: 'bell' as const, onClick: then(() => void alerts.set(price)) }]),

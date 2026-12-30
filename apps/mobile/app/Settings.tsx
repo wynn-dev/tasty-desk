@@ -58,8 +58,8 @@ export function Settings({ onDiagnostics }: { onDiagnostics?: () => void } = {})
   const live = c.state === 'ready'
   const since = useStore(lastReady)
   const readOnly = !!c.status?.readOnly
-  const fixed = c.status?.readOnlyLocked
-  const needsAdmin = readOnly && !perms.includes('admin')
+  const fixed = live && c.status?.readOnlyLocked
+  const needsAdmin = live && readOnly && !perms.includes('admin')
   // Another device may turn it on while this one asks.
   const asksReadOnly = ask === 'readOnly' && live && !readOnly
   const run = async (row: string, action: () => Promise<void>) => {
@@ -96,14 +96,16 @@ export function Settings({ onDiagnostics }: { onDiagnostics?: () => void } = {})
             <Value label="Status" value={connWords(c, since).trouble ?? 'Offline'} />
           )}
           {!live && c.error ? <iOS.Text text={c.closeCode === 4403 ? 'This iPhone was removed from the server.' : c.error} /> : null}
-          <ToggleRow key={String(asksReadOnly || !!busy)} label="Read only" on={readOnly} testID="readonly"
-            disabled={!live || !!fixed || needsAdmin || asksReadOnly || !!busy}
-            change={() => readOnly ? void run('readonly', () => setReadOnly(false)) : setAsk('readOnly')} />
+          {live ? (
+            <ToggleRow key={String(asksReadOnly || !!busy)} label="Read only" on={readOnly} testID="readonly"
+              disabled={!!fixed || needsAdmin || asksReadOnly || !!busy}
+              change={() => readOnly ? void run('readonly', () => setReadOnly(false)) : setAsk('readOnly')} />
+          ) : <Value label="Read only" value="Unknown" />}
           {fixed || needsAdmin ? <iOS.Text text={fixed ? 'Locked on the server' : 'Needs admin to turn off'} /> : null}
           {feedback('readonly')}
         </iOS.Section>
 
-        <iOS.Section title="This iPhone" footer={allowed}>
+        <iOS.Section title="This iPhone" footer={live && !readOnly ? allowed : undefined}>
           <Value label="Trade key" value={key} testID="settings-tradekey" />
           {c.tradeKey === 'setup' ? (
             <iOS.Button label={`Turn on with ${bio.name}`} swiftStyle={{ ...formRow, disabled: !!busy || !live }} onPress={() => void run('key', setUpTradeKey)} />

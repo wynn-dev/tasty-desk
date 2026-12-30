@@ -35,14 +35,29 @@ vi.mock('../lib/connWords', () => ({ lastReady: { get: () => undefined }, connWo
 vi.mock('../app/ActButton', () => ({ ActButton: () => null }))
 
 const status = { api: 'connected', marketData: 'connected', account: 'connected', env: 'mock', hasCredentials: true }
-const screen = (state: string, changes = {}) => {
-  world.conn = { state, status: { ...status, ...changes }, device: { permissions: ['read', 'preview', 'trade', 'modify'] }, pairing: {}, tradeKey: 'ready' }
+const screen = (state: string, changes = {}, permissions = ['read', 'preview', 'trade', 'modify']) => {
+  world.conn = { state, status: { ...status, ...changes }, device: { permissions }, pairing: {}, tradeKey: 'ready' }
   return renderToStaticMarkup(createElement(Settings))
 }
 
 it.each(['idle', 'connecting', 'failed'])('while %s, the last known tastytrade status is not shown as current', (state) => {
   expect(screen(state)).not.toContain('Connected')
   expect(screen(state)).toContain('Status Offline')
+})
+
+it('does not present a cached server lock as current', () => {
+  const page = screen('idle', { readOnly: true, readOnlyLocked: true })
+  expect(page).toContain('Read only Unknown')
+  expect(page).not.toContain('Locked on the server')
+})
+
+it('distinguishes changing a price from cancelling, and both from placing orders', () => {
+  const cancel = screen('ready', {}, ['read', 'modify'])
+  expect(cancel).toContain('This device cannot place new orders. You can cancel orders.')
+  expect(cancel).toContain('Can approve agent changes and cancellations.')
+  expect(screen('ready', {}, ['read', 'preview', 'modify'])).toContain('You can change or cancel orders.')
+  const locked = screen('ready', { readOnly: true }, ['read', 'modify'])
+  expect(locked).not.toMatch(/Review still works|Can cancel orders/)
 })
 
 it('summarises healthy connections once and names only parts in trouble', () => {

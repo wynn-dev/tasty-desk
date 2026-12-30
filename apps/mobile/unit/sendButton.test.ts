@@ -46,7 +46,7 @@ it('says what it does, and every word that is signed, whole', async () => {
 it('goes on saying it while it is sent, and where trading is off', async () => {
   const label = describeIntent(place)
   expect(await drawn({ kind: 'sending', intent: place, label })).toBe(`Sending${signed(place, label)}`)
-  expect(await drawn({ kind: 'reviewed', intent: place, label }, false)).toBe(`Trading is off${signed(place, label)}`)
+  expect(await drawn({ kind: 'reviewed', intent: place, label }, false)).toBe(`Cannot send${signed(place, label)}`)
 })
 it('a change and a cancel say their own headline, under the review that lists the rest', async () => {
   expect(await drawn({ kind: 'reviewed', intent: change, label: describeSummary(change) }, true, changeHeadline(change))).toBe(`Change with Face ID${signed(change, changeHeadline(change))}`)

@@ -9,6 +9,7 @@ import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
 import { offered, opened } from '../lib/openedLink'
 import { pairWith } from '../lib/pairForm'
+import { orderPermissions, permissionWords } from '../lib/permissions'
 import { useStore } from '../lib/store'
 import { pt, useTextScale } from '../lib/textScale'
 import { PairingArt } from './PairingArt'
@@ -232,10 +233,12 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
   const [error, setError] = useState(c.tradeKeyError)
   const bio = biometry()
   const page = usePage()
-  const prompt = c.device?.permissions.includes('trade') ? (
+  const perms = c.device?.permissions ?? []
+  const may = orderPermissions(perms)
+  const prompt = perms.includes('trade') ? (
     <>
       <span className="strong" style={{ fontSize: pt(26), textAlign: 'center' }}>
-        Confirm every order with {bio.name}
+        {may.place ? 'Confirm every order' : 'Set up the trade key'} with {bio.name}
       </span>
       <span className="muted" style={{ textAlign: 'center', maxWidth: 420 }}>
         This creates a second key in the Secure Enclave that only {bio.name} can use. The server will refuse orders, changes and cancels from this iPhone unless that key signed them.
@@ -261,7 +264,7 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
           }
         }}
       >
-        {busy ? <Busy /> : null}Turn on trading with {bio.name}
+        {busy ? <Busy /> : null}{may.place ? 'Turn on trading' : 'Turn on the trade key'} with {bio.name}
       </button>
       <button type="button" className="btn btnGhost" style={{ minHeight: 44 }} disabled={busy} onClick={onSkip} data-testid="tradekey-later">
         Later
@@ -273,7 +276,7 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
   ) : (
     <>
       <span style={{ textAlign: 'center', maxWidth: 420 }}>
-        You can view your account on this iPhone. To trade, pair again with a code that lists “trade” under Permissions.
+        {permissionWords(perms)} {may.cancel ? 'Set up the trade key in Settings to confirm orders.' : 'To place orders, pair with a code that includes preview and trade.'}
       </span>
       <button type="button" className="btn btnPrimary" style={{ ...main, minWidth: 240 }} onClick={onSkip} data-testid="tradekey-later">
         Continue

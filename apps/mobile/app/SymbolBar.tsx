@@ -5,7 +5,7 @@
 // drag it too (lib/barDrag.ts); each of those has a button as well.
 import type { SERIES_TYPES } from '@tasty-desk/charts'
 import { easternDateOf } from '@tasty-desk/core/options'
-import { nameOf } from '@tasty-desk/core/symbols'
+import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import type { Instrument } from '@tasty-desk/core/types'
 import { iOS } from 'one/ios'
 import { Gestures, useGesture, type GestureControl } from 'one/gestures'
@@ -22,7 +22,7 @@ import { conn } from '../lib/conn'
 import { connWords, lastReady, type ConnWords } from '../lib/connWords'
 import { instrumentOf, watchlists } from '../lib/data'
 import { compact, dayChange, dir, ivPct, px } from '../lib/format'
-import { ems } from '../lib/gridFit'
+import { ems, nameSize } from '../lib/gridFit'
 import { haptic } from '../lib/haptics'
 import { INTERVALS, setInterval, useInterval } from '../lib/intervals'
 import { barSheet, openTicket } from '../lib/nav'
@@ -42,7 +42,7 @@ import './styles'
 import { useDark } from './theme'
 
 /** Points across, as in theme.css: the capsule's ends, the interval, Trade or what stands for it, and between any two. */
-const BAR = { left: 18, right: 6, interval: 46, trade: 72, readOnly: 106, readOnlyWords: 72, gap: 8 }
+const BAR = { left: 18, right: 6, interval: 46, trade: 72, gap: 8 }
 
 export function SymbolBar() {
   const take = useStore(barTakes, firstTake)
@@ -68,19 +68,34 @@ function Following({ said }: { said?: ReactNode }) {
   const contract = useStore(ui, (s) => s.contract)
   const c = useStore(conn)
   const words = connWords(c, useStore(lastReady))
-  const trade = barTrade(useStore(ticket), useStore(ticketPhase), { symbol, contract }, c)
+  const trade = barTrade(useStore(ticket), useStore(ticketPhase), { symbol, contract }, words.review)
   const box = useRef<HTMLDivElement | null>(null)
   const { w } = useSize(box)
   /** the one a drag is at: followed once the finger lifts */
   const [next, setNext] = useState<Instrument | undefined>()
-  const away = !!words.trouble && words.trouble !== 'No quotes'
+  const away = c.state !== 'ready'
   // a symbol with neither bars nor a price yet: its ticket would open on nothing
   const priced = useFresh(symbol.streamerSymbol)
   const empty = useLoading() && !priced
   // Resume is longer than Trade, and larger text needs more
-  const tradeW = Math.max(BAR.trade, Math.ceil(ems(trade.label) * 15 * barText(useTextScale())) + 18)
+  const text = barText(useTextScale())
+  const rest = w - BAR.left - BAR.right - BAR.interval - 2 * BAR.gap
+  // A long contract with its date and the test-money tag needs 132 points.
+  const contractName = isOption((next ?? symbol).instrumentType)
+  const space = contractName && w ? Math.max(BAR.trade, rest - 132) : Infinity
+  const tradeW = Math.min(words.review ? space : Infinity, Math.max(BAR.trade, Math.ceil(ems(trade.label) * 15 * text) + 18))
+  // A phone with both review and change access needs the ticket button too.
+  // Its note takes the place of the day's change, leaving room for the SIM tag.
+  const access = words.review ? undefined : words.access
+  const readOnly = access === 'Read only'
+  const lines = access === 'Cancel & approve' ? ['Cancel &', 'approve'] : [access ?? '']
+  const size = Math.max(11, Math.min(...lines.map((line) => nameSize(line, space - 8, 13 * text))))
+  const width = Math.ceil(Math.max(...lines.map(ems)) * size) + 8
+  const lock = readOnly && rest - width - 24 >= 160
+  const note = access ? width + (lock ? 24 : 0) : 0
+  const end = words.noTicket ? note : tradeW
   const until = useRef(0)
-  until.current = w - BAR.right - (said ? UNDO + BAR.gap : (words.readOnly ? 0 : tradeW + BAR.gap) + (away ? 0 : BAR.interval))
+  until.current = w - BAR.right - (said ? UNDO + BAR.gap : (words.noTicket ? 0 : tradeW + BAR.gap) + (away ? 0 : BAR.interval))
   const gesture = useGesture(
     useMemo(() => {
       const now: { control?: GestureControl; next?: Instrument } = {}
@@ -116,10 +131,6 @@ function Following({ said }: { said?: ReactNode }) {
       return Gestures.pan({ manualActivation: true, cancelsWhenOutside: false, onPointers: pointers, onPointersBeforeStart: pointers })
     }, [])
   )
-  const rest = w - BAR.left - BAR.right - BAR.interval - 2 * BAR.gap
-  // its lock gives way to the symbol first
-  const lock = rest - BAR.readOnly >= 160
-  const end = words.readOnly ? (lock ? BAR.readOnly : BAR.readOnlyWords) : tradeW
   return (
     <div ref={(el: HTMLDivElement | null) => {
       box.current = el
@@ -127,7 +138,7 @@ function Following({ said }: { said?: ReactNode }) {
     }} className="barRow" style={{ padding: `0 ${BAR.right}px 0 ${BAR.left}px`, gap: BAR.gap }}>
       {said ?? (
         <>
-          <Quote inst={next ?? symbol} words={next ? {} : words} room={rest - end} />
+          <Quote inst={next ?? symbol} words={next && !words.review ? {} : words} room={rest - end} />
           {away ? (
             <span className="barQuiet" style={{ width: BAR.interval }} data-testid="conn-sign">
               {words.busy ? <Busy /> : <Sign name="wifi.slash" size={15} />}
@@ -135,13 +146,18 @@ function Following({ said }: { said?: ReactNode }) {
           ) : (
             <IntervalButton symbol={symbol.symbol} />
           )}
-          {words.readOnly ? (
-            <span className="barQuiet" style={{ width: end }} data-testid="bar-read-only">
+          {access ? (
+            <span className="barQuiet" style={{ width: note, fontSize: size }} aria-label={access} data-testid={readOnly ? 'bar-read-only' : 'bar-access'}>
               {lock ? <Sign name="lock.fill" size={12} /> : null}
-              Read only
+              {lines.length === 1 ? access : (
+                <span className="col" style={{ textAlign: 'center', lineHeight: 1.1 }}>
+                  {lines.map((line) => <span key={line}>{line}</span>)}
+                </span>
+              )}
             </span>
-          ) : (
-            <button type="button" className="barTrade" style={{ width: tradeW }} disabled={away || empty} aria-label={trade.says} data-testid="bar-trade" onClick={openTicket}>
+          ) : null}
+          {words.noTicket ? null : (
+            <button type="button" className="barTrade" style={{ width: tradeW, fontSize: words.review ? nameSize(trade.label, tradeW - 12, 15 * text) : undefined }} disabled={away || empty} aria-label={trade.says} data-testid="bar-trade" onClick={openTicket}>
               {trade.label}
             </button>
           )}
@@ -156,7 +172,7 @@ const Sign = ({ name, size }: { name: 'lock.fill' | 'wifi.slash'; size: number }
 )
 
 /** The symbol over its price, and more of the quote beside them where the bar is long. */
-function Quote({ inst, words: { trouble, short = [] }, room }: { inst: Instrument; words: ConnWords; room: number }) {
+function Quote({ inst, words: { trouble, short = [], review, access }, room }: { inst: Instrument; words: ConnWords; room: number }) {
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   useQuoteSubs([inst.streamerSymbol])
@@ -166,10 +182,14 @@ function Quote({ inst, words: { trouble, short = [] }, room }: { inst: Instrumen
   // that orders are not real money is said here, on every tab, and nowhere else but on the chart and in the ticket
   const env = useStore(conn, (c) => c.status?.env)
   const tag = env && env !== 'production' ? env : undefined
-  const lines = trouble ? [trouble, ...short] : [`${last.widest} ${percent.widest}`, last.widest, '']
-  const fit = barFit({ name, then: trouble && last.text, lines, tags: tag && (tag === 'sandbox' ? [envLabel(tag), 'TEST'] : [envLabel(tag)]), room: room > 0 ? room : Infinity, text })
-  const free = room - fit.width
-  const said = [name, last.text, trouble ?? percent.text, tag && envLabel(tag)].filter(Boolean).join(', ')
+  // The contract may already need two lines, and a quote warning must stay visible.
+  const limit = review && access
+  const third = limit && (!!trouble || isOption(inst.instrumentType))
+  const message = trouble || (!third && limit)
+  const lines = message ? [message, ...short] : [`${last.widest} ${percent.widest}`, last.widest, '']
+  const fit = barFit({ name, then: message ? last.text : undefined, lines, tags: tag && (tag === 'sandbox' ? [envLabel(tag), 'TEST'] : [envLabel(tag)]), room: room > 0 ? room : Infinity, text: third ? 0.9 : text })
+  const free = room - Math.max(fit.width, third ? ems(limit) * 11 : 0)
+  const said = [name, last.text, trouble ?? percent.text, tag && envLabel(tag), limit].filter(Boolean).join(', ')
   const sign = tag ? <EnvTag env={tag} label={fit.tag} size={fit.size.tag} testID="bar-env" /> : null
   return (
     <button type="button" className="barSymbol" onClick={() => barSheet.set('find')} aria-label={`${said}. Change symbol`} data-testid="symbol-strip">
@@ -182,13 +202,14 @@ function Quote({ inst, words: { trouble, short = [] }, room }: { inst: Instrumen
         </span>
         <span className="barTop">
           {fit.up ? null : sign}
-          <span className={trouble ? 'barPrice muted' : 'barPrice'} style={{ fontSize: fit.size.line }}>
+          <span className={message ? 'barPrice muted' : 'barPrice'} style={{ fontSize: fit.size.line }}>
             {fit.date ? <span className="muted">{fit.date}</span> : null}
-            {trouble ? <span data-testid="conn-label">{lines[fit.line]}</span> : null}
-            {!trouble && fit.line < 2 ? <span className={fresh ? '' : 'stale'}>{last.text}</span> : null}
-            {!trouble && fit.line < 1 ? <span className={fresh ? dir(dayChange(q)) : 'stale'}>{percent.text}</span> : null}
+            {message ? <span data-testid={trouble ? 'conn-label' : 'bar-access'}>{lines[fit.line]}</span> : null}
+            {!message && fit.line < 2 ? <span className={fresh ? '' : 'stale'}>{last.text}</span> : null}
+            {!message && fit.line < 1 ? <span className={fresh ? dir(dayChange(q)) : 'stale'}>{percent.text}</span> : null}
           </span>
         </span>
+        {third ? <span className="muted" style={{ fontSize: 11, lineHeight: 1.1 }} data-testid="bar-access">{limit}</span> : null}
       </span>
       {!trouble && free > 60 ? <More inst={inst} room={free / text} /> : null}
     </button>

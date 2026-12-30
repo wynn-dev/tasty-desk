@@ -34,7 +34,8 @@ vi.mock('../app/theme', () => ({ useDark: () => true }))
 vi.mock('../app/styles', () => ({}))
 vi.mock('../app/bits', () => ({ EnvTag: () => null }))
 vi.mock('../app/Busy', () => ({ Busy: () => null }))
-vi.mock('../app/size', () => ({ useSize: () => ({ w: 0, h: 0 }) }))
+const bar = vi.hoisted(() => ({ w: 290, h: 48 }))
+vi.mock('../app/size', () => ({ useSize: () => bar }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, select() {} } }))
 vi.mock('../lib/analytics', () => ({ useMetrics: () => undefined, useSpot: () => undefined }))
@@ -61,6 +62,7 @@ const button = (id = 'bar-trade') => screen!.root.findAll((x) => x.type === 'but
 const says = (text: string) => JSON.stringify(screen!.toJSON()).includes(text)
 
 beforeEach(() => {
+  bar.w = 290
   conn.set(ready(all) as never)
   ui.set((s) => ({ ...s, symbol: SPY, contract: undefined }))
   ticketPhase.set({ kind: 'editing' })
@@ -118,22 +120,76 @@ describe('the button of the bar', () => {
   })
 
   it('is Read only before anything else: on a read-only server', async () => {
+    bar.w = 390
     conn.set(ready(all, true) as never)
     order(option(685))
     await show()
     expect(button()).toBeUndefined()
     expect(says('Read only')).toBe(true)
+    expect(says('lock.fill')).toBe(true)
   })
 
-  it('is Read only on a phone that may not even preview, and says no more on one that may not trade', async () => {
-    order(option(685))
-    conn.set(ready(['read']) as never)
+  // The server checks preview + trade for a new order, preview + modify
+  // for a change, and modify alone for a cancel. Approvals also need read.
+  const table: [string[], string | undefined, string | undefined][] = [
+    [[], 'Read only', undefined],
+    [['read'], 'Read only', undefined],
+    [['trade'], 'Read only', undefined],
+    [['read', 'trade'], 'Can approve', undefined],
+    [['modify'], 'Can cancel', undefined],
+    [['read', 'modify'], 'Can cancel', undefined],
+    [['trade', 'modify'], 'Can cancel', undefined],
+    [['read', 'trade', 'modify'], 'Cancel & approve', undefined],
+    [['preview'], undefined, 'Review'],
+    [['read', 'preview'], undefined, 'Review'],
+    [['preview', 'modify'], 'Change or cancel', 'Review'],
+    [['read', 'preview', 'modify'], 'Change or cancel', 'Review'],
+    [['preview', 'trade'], undefined, 'Trade'],
+    [['read', 'preview', 'trade'], undefined, 'Trade'],
+    [['preview', 'trade', 'modify'], undefined, 'Trade'],
+    [all, undefined, 'Trade']
+  ]
+  it.each(table)('shows the order access for %j, including when the server goes away', async (perms, access, action) => {
+    const check = (status?: string, label?: string) => {
+      const note = screen!.root.findAll((x) => x.type === 'span' && ['bar-access', 'bar-read-only'].includes(x.props['data-testid']))
+      expect(note.map((n) => n.props['aria-label'] ?? n.props.children)).toEqual(status ? [status] : [])
+      if (label && status) expect(screen!.root.findAll((x) => x.props['data-testid'] === 'symbol-strip')[0].props['aria-label']).toContain(status)
+      expect(says('lock.fill')).toBe(status === 'Read only')
+      expect(button()?.children).toBe(label)
+    }
+    bar.w = 390
+    conn.set(ready(perms) as never)
     await show()
+    check(access, action)
+    await act(async () => conn.set(ready(perms, true) as never))
+    check('Read only')
+    for (const status of [ready(perms, true).status, ready(perms).status, null]) {
+      await act(async () => conn.set({ ...ready(perms), state: 'offline', status } as never))
+      expect(says('Offline')).toBe(true)
+      check()
+    }
+  })
+
+  it('keeps the contract and quote warning alongside change access on the folded Duo', async () => {
+    const phone = ready(['read', 'preview', 'modify'])
+    phone.status.marketData = 'disconnected'
+    conn.set(phone as never)
+    ui.set((s) => ({ ...s, symbol: option(685) }))
+    await show()
+    expect(says('Change or cancel')).toBe(true)
+    expect(says('No quotes')).toBe(true)
+    expect(says('685C')).toBe(true)
+    expect(button().children).toBe('Review')
+    await act(async () => button().onClick())
+    expect(ticketOpen.get()).toBe(true)
+  })
+
+  it('does not promise cancellations before the phone can sign', async () => {
+    conn.set({ ...ready(['read', 'modify']), tradeKey: 'setup' } as never)
+    await show()
+    expect(says('Key needed')).toBe(true)
+    expect(says('lock.fill')).toBe(false)
     expect(button()).toBeUndefined()
-    expect(says('Read only')).toBe(true)
-    await act(async () => conn.set(ready(['read', 'preview']) as never))
-    expect(button().children).toBe('Trade')
-    expect(says('Read only')).toBe(false)
   })
 })
 

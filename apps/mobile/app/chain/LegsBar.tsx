@@ -58,9 +58,9 @@ export function LegsBar() {
   const said = legWords(draft, followed)
   const second = priceWords(draft, net?.mid, said.date)
   // one of another underlying waits here still, as the symbol's bar says it
-  const label = draft.legs.every((l) => underlyingSymbol(l.instrument.symbol) === followed) ? 'Trade' : 'Resume'
+  const label = words.review ? 'Review' : draft.legs.every((l) => underlyingSymbol(l.instrument.symbol) === followed) ? 'Trade' : 'Resume'
   const tradeW = Math.max(BAR.trade, Math.ceil(ems(label) * 15 * text) + 18)
-  const room = w - BAR.left - BAR.right - (words.readOnly ? 0 : tradeW + BAR.gap) - (undo ? BAR.undo + BAR.gap : 0)
+  const room = w - BAR.left - BAR.right - (words.noTicket ? 0 : tradeW + BAR.gap) - (undo ? BAR.undo + BAR.gap : 0)
   const whole = ems(said.legs) * 16.5 * text
   const first = !w || whole <= room ? said.legs : said.short
   const taken = Math.max(ems(first) * 16.5, ems(second) * 13.5) * text
@@ -97,7 +97,7 @@ export function LegsBar() {
           Undo
         </button>
       ) : null}
-      {words.readOnly ? null : (
+      {words.noTicket ? null : (
         <button type="button" className="barTrade" style={{ width: tradeW }} disabled={away} data-testid="open-ticket" onClick={toTicket}>
           {label}
         </button>

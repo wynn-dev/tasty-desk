@@ -13,7 +13,8 @@ it('a phone that can send but not cancel says which permission is missing, and t
 
 it('the command that turns trading on turns cancelling on too', () => {
   expect(phone(['read', 'preview']).reason).toMatch(/grant dev_1 trade modify$/)
-  // one that can cancel already is asked for trade alone
+  expect(phone(['read', 'modify'])).toMatchObject({ canPreview: false, canTrade: false, canModify: true, reason: expect.stringMatching(/You can cancel orders.*grant dev_1 preview trade$/) })
+  // one that can preview and cancel already is asked for trade alone
   expect(phone(['read', 'preview', 'modify'])).toMatchObject({ canModify: true, modifyReason: undefined, reason: expect.stringMatching(/grant dev_1 trade$/) })
 })
 

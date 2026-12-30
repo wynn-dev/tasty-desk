@@ -1,6 +1,7 @@
 // What this device may do right now, and why not. The server enforces all of
 // it again; this is so the UI can say clearly why a control is disabled.
 import type { Conn } from './conn'
+import { orderPermissions } from './permissions'
 
 export interface Gate {
   canPreview: boolean
@@ -45,19 +46,21 @@ export function tradeGate(c: Conn): Gate {
   if (c.state !== 'ready') return no('Offline. Orders need a live connection to the server.', 'Offline')
   const st = c.status
   if (st && (!st.hasCredentials || st.api !== 'connected')) return no('The server is not logged in to tastytrade (tdsrv login).', 'The server is not logged in to tastytrade')
-  const previewReason = perms.includes('preview') ? undefined : `This device cannot preview orders. ${grant(c, 'preview')}`
-  if (st?.readOnly)
-    return no(
-      st.readOnlyLocked
-        ? 'Read-only is locked on the server (config or --read-only). Review still works.'
-        : 'Read-only is on. An admin device can turn it off in Settings. Review still works.',
-      previewReason
-    )
+  const may = orderPermissions(perms)
+  const previewReason = may.preview ? undefined : `This device cannot preview orders. ${grant(c, 'preview')}`
+  if (st?.readOnly) {
+    const why = st.readOnlyLocked
+      ? 'Read-only is locked on the server (config or --read-only).'
+      : 'Read-only is on. An admin device can turn it off in Settings.'
+    return no(may.preview ? why + ' Review still works.' : why, previewReason)
+  }
   const keyReason = tradeKeyReason(c)
   const canTrade = perms.includes('trade') && !keyReason
   const canModify = perms.includes('modify') && !keyReason
   // both named: an older server's `grant trade` does not bring `modify`
-  const reason = keyReason ?? (perms.includes('trade') ? undefined : `This device cannot trade. ${grant(c, perms.includes('modify') ? 'trade' : 'trade modify')}`)
+  const working = may.change ? ' You can change or cancel orders.' : may.cancel ? ' You can cancel orders.' : ''
+  const need = (may.preview ? '' : 'preview ') + (may.cancel ? 'trade' : 'trade modify')
+  const reason = keyReason ?? (perms.includes('trade') ? undefined : `This device cannot place new orders.${working} ${grant(c, need)}`)
   const modifyReason = keyReason ?? (perms.includes('modify') ? undefined : `This device cannot change or cancel orders: it does not have the "modify" permission. ${grant(c, 'modify')}`)
   return { canPreview: !previewReason, canTrade, canModify, reason, modifyReason, previewReason }
 }

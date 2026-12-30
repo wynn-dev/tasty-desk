@@ -60,6 +60,7 @@ it('explains an empty paste without discarding the other choices', async () => {
 
 it.each([
   { permissions: ['read', 'preview'], canTrade: false },
+  { permissions: ['read', 'modify'], canTrade: false },
   { permissions: ['read', 'preview', 'trade'], canTrade: true }
 ])('after pairing with $permissions, offers trading only with trade permission', async ({ permissions, canTrade }) => {
   source.device.permissions = permissions
@@ -72,7 +73,7 @@ it.each([
     expect(JSON.stringify(view.toJSON())).not.toContain('pair again')
   } else {
     expect(labels).toEqual(['Continue'])
-    expect(JSON.stringify(view.toJSON())).toContain('pair again with a code that lists “trade” under Permissions')
+    expect(JSON.stringify(view.toJSON())).toContain(permissions.includes('modify') ? 'Can cancel orders.' : 'To place orders, pair with a code that includes preview and trade.')
     await act(async () => buttons[0].props.onClick())
     expect(onSkip).toHaveBeenCalledOnce()
   }

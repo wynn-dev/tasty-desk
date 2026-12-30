@@ -1,6 +1,15 @@
 // What this device may do, and what read-only does, in words.
 import type { DevicePermission } from '@tasty-desk/core/types'
 
+/** As in the server's ORDER_POWERS. Agent requests have already been previewed. */
+export function orderPermissions(has: readonly DevicePermission[]) {
+  const preview = has.includes('preview')
+  const trade = has.includes('trade')
+  const modify = has.includes('modify')
+  const read = has.includes('read')
+  return { preview, place: preview && trade, change: preview && modify, cancel: modify, approveTrade: read && trade, approveChange: read && modify }
+}
+
 /** Granted capabilities only. Changing a price or placing an order also needs a preview. */
 export function permissionWords(has: readonly DevicePermission[]): string {
   const abilities = []
@@ -9,15 +18,15 @@ export function permissionWords(has: readonly DevicePermission[]): string {
   const sentences = []
   if (abilities.length) sentences.push('Can ' + abilities.join(' and ') + '.')
   const orders = []
-  if (has.includes('preview')) {
-    orders.push('preview')
-    if (has.includes('trade')) orders.push('place')
-    if (has.includes('modify')) orders.push('change')
-  }
-  if (has.includes('modify')) orders.push('cancel')
+  const may = orderPermissions(has)
+  if (may.preview) orders.push('preview')
+  if (may.place) orders.push('place')
+  if (may.change) orders.push('change')
+  if (may.cancel) orders.push('cancel')
   const last = orders.pop()
   if (last) sentences.push('Can ' + (orders.length ? orders.join(', ') + ' and ' : '') + last + ' orders.')
-  if (has.includes('read') && has.includes('trade') && !has.includes('preview')) sentences.push('Can approve agent trades.')
+  if (!may.preview && may.approveTrade) sentences.push('Can approve agent trades.')
+  if (!may.preview && may.approveChange) sentences.push('Can approve agent changes and cancellations.')
   return sentences.join(' ') || 'No access granted.'
 }
 

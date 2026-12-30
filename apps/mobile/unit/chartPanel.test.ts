@@ -294,10 +294,10 @@ it('a price held offers an order below or above the last one, an alert, a line a
   expect(world.copy).toHaveBeenCalledWith('110.00')
 })
 
-it('offline and read-only offer no order', () => {
+it('offline, read-only and cancel access without preview offer no order', () => {
   const panel = open()
   world.candles(bars(0, 100), true)
-  for (const c of [{ state: 'offline' }, { status: { readOnly: true } }]) {
+  for (const c of [{ state: 'offline' }, { status: { readOnly: true } }, { device: { permissions: ['read', 'modify'] } }]) {
     const was = world.conn
     world.conn = { ...was, ...c }
     panel.render()

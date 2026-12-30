@@ -1168,6 +1168,8 @@ test("the menus of an underlying and of a heading say so when it is another acco
   await (await a.app.browserWindow(page)).evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions: [] } })
   await expect(heldRow(page, 'MSFT')).toHaveClass(/dim/)
   await item(page, 'Choose columns…').click()
+  // The menu can close over the list. Its faded rows stay put until the pointer leaves.
+  await page.mouse.move(2, 2)
   await expect(panel(page, 'positions').locator('table')).toHaveCount(0)
   await expect(page.getByLabel('Market value', { exact: true })).not.toBeChecked()
 })

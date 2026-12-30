@@ -210,7 +210,7 @@ test('locked windows ignore menu shortcuts and incoming panel commands until Spa
 })
 
 /**
- * Two screens made out of the real one, side by side: the "laptop" is its first 600 px. Every change comes as
+ * Two 600px screens side by side, starting at the real one's origin. Every change comes as
  * several events, as it does when a laptop is docked.
  */
 async function plugIn(...steps: (1 | 2)[]) {
@@ -220,9 +220,12 @@ async function plugIn(...steps: (1 | 2)[]) {
       const at = (r: Electron.Rectangle) => ({ ...r, x: real.workArea.x + from, width: to - from })
       return { ...real, id, bounds: at(real.bounds), workArea: at(real.workArea) }
     }
-    const both = [part(1, 0, 600), part(2, 600, real.workArea.width)]
+    const both = [part(1, 0, 600), part(2, 600, 1200)] as const
     for (const n of steps) {
       screen.getAllDisplays = () => both.slice(0, n)
+      // A displaced window is centred on the primary display, which must be the simulated laptop too.
+      screen.getPrimaryDisplay = () => both[0]
+      screen.getDisplayMatching = (b) => both[n === 2 && b.x + b.width / 2 >= both[1].workArea.x ? 1 : 0]
       for (const e of ['display-metrics-changed', n === 2 ? 'display-added' : 'display-removed']) (screen as any).emit(e, {}, both[1], [])
       await new Promise((r) => setTimeout(r, 50))
     }
@@ -259,7 +262,7 @@ async function undocked(auth?: 'wait') {
   await expect.poll(() => savedDocked(at.chain), { message: 'saved for two screens' }).toEqual([6, 1])
   await plugIn(1)
   // the system has no such screen any more: the chain comes to the one left
-  await expect.poll(async () => (await bounds(chain)).x).toBeLessThan(at.chain.x)
+  await expect.poll(async () => (await bounds(chain)).x).toBe(x + (600 - at.chain.width) / 2)
   await expect.poll(() => layouts().length, { message: 'saved for the laptop alone' }).toBe(3)
   return { chain, at, docked }
 }
